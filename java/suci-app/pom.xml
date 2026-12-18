@@ -18,4 +18,51 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-mcp</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-eval</artifactId><version>${project.version}</version></dependency>
   </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <!-- F-OPS-01 supply chain: one CycloneDX SBOM for the whole server: this module holds every other (suci-app/target/bom.json, bom.xml) -->
+        <groupId>org.cyclonedx</groupId>
+        <artifactId>cyclonedx-maven-plugin</artifactId>
+        <executions>
+          <execution><id>sbom</id><phase>verify</phase><goals><goal>makeBom</goal></goals></execution>
+        </executions>
+        <configuration><projectType>application</projectType><outputFormat>all</outputFormat><outputName>bom</outputName></configuration>
+      </plugin>
+      <plugin>
+        <!-- licence scan: every third-party dependency's licence is listed; a copyleft licence fails the build (a proprietary product) -->
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>license-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>licence-scan</id>
+            <phase>verify</phase>
+            <goals><goal>add-third-party</goal></goals>
+            <configuration>
+              <excludedGroups>^com\.ash\.suci</excludedGroups>
+              <failOnBlacklist>true</failOnBlacklist>
+              <failOnMissing>true</failOnMissing>
+              <includedScopes>compile,runtime</includedScopes>
+              <licenseMerges>
+                <licenseMerge>Apache-2.0|Apache License, Version 2.0|The Apache Software License, Version 2.0|Apache License 2.0|Apache 2.0|Apache-2.0 License</licenseMerge>
+                <licenseMerge>MIT|MIT License|The MIT License|The MIT License (MIT)</licenseMerge>
+                <licenseMerge>BSD-2-Clause|BSD-2-Clause License|BSD 2-Clause License|The BSD 2-Clause License</licenseMerge>
+                <licenseMerge>BSD-3-Clause|BSD License 3|The BSD 3-Clause License|BSD 3-Clause License|New BSD License|BSD-3-Clause License|Revised BSD</licenseMerge>
+              </licenseMerges>
+              <excludedLicenses>
+                <excludedLicense>GPL</excludedLicense>
+                <excludedLicense>GNU General Public License</excludedLicense>
+                <excludedLicense>AGPL</excludedLicense>
+                <excludedLicense>GNU Affero General Public License</excludedLicense>
+                <excludedLicense>LGPL</excludedLicense>
+                <excludedLicense>GNU Lesser General Public License</excludedLicense>
+                <excludedLicense>SSPL</excludedLicense>
+                <excludedLicense>Server Side Public License</excludedLicense>
+              </excludedLicenses>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

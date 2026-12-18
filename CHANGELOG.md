@@ -11,6 +11,17 @@
   All in the schema `suci` (the extensions too), never `public`, with a check that fails the build otherwise. Tested by building a fresh
   PostgreSQL 17 + pgvector database from it.
 
+- `suci.yaml` (F-OPS-01): `SuciConfig` reads node, database, lake and cluster sections. The path is explicit (`-Dsuci.config`). Placeholders
+  for secrets come from Sūci Tools' resolver. An unknown key is an error, and the password is never shown.
+- The database: `Database` opens the pool with `search_path=suci` and checks `schema_info` against the schema version the server expects.
+  `SchemaFile` packages `db/suci-schema.sql` and builds a database from it.
+- The Directory: `DirectoryStore` adds a node under an existing parent of a type that may hold it, finds a node, and lists a subtree or children
+  (ltree). When several cluster nodes add the same node at once, exactly one succeeds.
+- Supply chain: a CycloneDX SBOM of the server (`suci-app/target/bom.json`, `bom.xml`) and a licence scan that fails on GPL, LGPL, AGPL or SSPL.
+  Third-party licences today: Apache-2.0, BSD-2-Clause, MIT.
+- Tests: 30 in `suci-core`. The database tests build a fresh PostgreSQL database from the schema file and are skipped without
+  `SUCI_TEST_DB_URL`.
+
 ## 0.1.0-SNAPSHOT (Sprint 0, 2026-12-18)
 
 - The skeleton: a Java 25 Maven reactor of eleven modules, on Sūci Lake 0.1.0 and Sūci Tools 0.1.0. A wiring test proves every module and

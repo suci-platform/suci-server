@@ -6,4 +6,17 @@
   <artifactId>suci-core</artifactId>
   <name>Sūci Server: core</name>
   <description>Call Numbers (LDAP DN in ltree), the Library Card, bitemporal ACLs, ethical walls.</description>
+  <dependencies>
+    <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
+    <dependency><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></dependency>
+  </dependencies>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <!-- the one schema file (ADR-019) lives at the repository root, db/suci-schema.sql; it is packaged, never copied by hand -->
+      <resource><directory>${project.basedir}/../../db</directory><targetPath>db</targetPath><includes><include>suci-schema.sql</include></includes></resource>
+    </resources>
+  </build>
 </project>

@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.core.config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class SuciConfigTest {
+
+    private static final String GOOD = """
+            node: { id: suci-1, address: "https://suci-1:8443" }
+            database:
+              url: jdbc:postgresql://db:5432/suci
+              user: suci
+              password: ${SUCI_DB_PASSWORD}
+              pool-size: 20
+            lake: { root: "s3://bank-suci-lake/", format: iceberg }
+            cluster: { heartbeat-seconds: 5, lease-seconds: 15 }
+            """;
+
+    private static final Map<String, String> ENV = Map.of("SUCI_DB_PASSWORD", "s3cret");
+
+    @Test
+    void readsEverySection() {
+        SuciConfig c = SuciConfig.parse(GOOD, ENV::get);
+        assertEquals("suci-1", c.node().id());
+        assertEquals("s3cret", c.database().password());
+        assertEquals(20, c.database().poolSize());
+        assertEquals("iceberg", c.lake().format());
+        assertEquals(15, c.cluster().leaseSeconds());
+    }
+
+    @Test
+    void defaults() {
+        SuciConfig c = SuciConfig.parse("""
+                node: { id: n1, address: "https://n1:8443" }
+                database: { url: "jdbc:postgresql://db/suci", user: suci }
+                lake: { root: /data/lake }
+                """, Map.<String, String>of()::get);
+        assertEquals(10, c.database().poolSize());
+        assertEquals("delta", c.lake().format());
+        assertEquals(5, c.cluster().heartbeatSeconds());
+    }
+
+    @Test
+    void neverShowsThePassword() {
+        String shown = SuciConfig.parse(GOOD, ENV::get).toString();
+        assertFalse(shown.contains("s3cret"), shown);
+        assertTrue(shown.contains("••••"));
+    }
+
+    @Test
+    void refusesUnknownKeys() {
+        var e = assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("pool-size", "poolsize"), ENV::get));
+        assertTrue(e.getMessage().contains("database.poolsize"), e.getMessage());
+    }
+
+    @Test
+    void refusesAMissingSecret() {
+        var e = assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD, Map.<String, String>of()::get));
+        assertTrue(e.getMessage().startsWith("database.password"), e.getMessage());
+    }
+
+    @Test
+    void refusesBadValues() {
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("suci-1,", "Suci_1,"), ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("format: iceberg", "format: parquet"), ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("lease-seconds: 15", "lease-seconds: 10"), ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("jdbc:postgresql:", "jdbc:mysql:"), ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse("node: [", ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse("- a list", ENV::get));
+    }
+
+    @Test
+    void theSchemaIsSuciAndNotConfigurable() {
+        assertEquals("suci", SuciConfig.SCHEMA);
+    }
+}
