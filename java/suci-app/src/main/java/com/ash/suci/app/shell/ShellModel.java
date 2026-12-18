@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.shell;
+
+import com.ash.suci.core.identity.UserProfile;
+import java.util.List;
+
+/** Everything the page chrome draws for one person, as plain data (Drishti's shell model). A separator item has {@code separator} true. */
+public record ShellModel(UserProfile user, boolean admin, List<Menu> menus, List<Tile> tiles) {
+
+    public record Menu(String label, List<Item> items) {
+    }
+
+    public record Item(String href, String icon, String label, String note, boolean separator) {
+        static final Item SEPARATOR = new Item(null, null, null, null, true);
+    }
+
+    public record Tile(String href, String icon, String title, String text) {
+    }
+}

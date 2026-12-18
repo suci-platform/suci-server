@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.shell;
+
+import com.ash.suci.core.identity.UserProfile;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.springframework.stereotype.Component;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+
+/**
+ * The sitemap ({@code shell/sitemap.yaml}): menus and tiles with the power each needs. {@link #modelFor} keeps what one person may see:
+ * empty menus disappear, separators never lead, trail or double.
+ */
+@Component
+public class Sitemap {
+
+    private final List<Map<String, Object>> menus;
+    private final List<Map<String, Object>> tiles;
+
+    @SuppressWarnings("unchecked")
+    public Sitemap() throws IOException {
+        try (InputStream in = Sitemap.class.getResourceAsStream("/shell/sitemap.yaml")) {
+            Map<String, Object> doc = new Yaml(new SafeConstructor(new LoaderOptions())).load(in);
+            this.menus = (List<Map<String, Object>>) doc.get("menus");
+            this.tiles = (List<Map<String, Object>>) doc.get("tiles");
+        }
+    }
+
+    public ShellModel modelFor(UserProfile u) {
+        List<ShellModel.Menu> out = new ArrayList<>();
+        for (Map<String, Object> m : menus) {
+            List<ShellModel.Item> items = new ArrayList<>();
+            for (Object o : (List<?>) m.get("items")) {
+                if ("-".equals(o)) {
+                    if (!items.isEmpty() && !items.getLast().separator()) {
+                        items.add(ShellModel.Item.SEPARATOR);
+                    }
+                } else if (o instanceof Map<?, ?> i && holds(u, i.get("requires"))) {
+                    items.add(new ShellModel.Item(s(i, "href"), s(i, "icon"), s(i, "label"), s(i, "note"), false));
+                }
+            }
+            if (!items.isEmpty() && items.getLast().separator()) {
+                items.removeLast();
+            }
+            if (!items.isEmpty()) {
+                out.add(new ShellModel.Menu(String.valueOf(m.get("label")), items));
+            }
+        }
+        List<ShellModel.Tile> ts = tiles.stream().filter(t -> holds(u, t.get("requires")))
+                .map(t -> new ShellModel.Tile(s(t, "href"), s(t, "icon"), s(t, "title"), s(t, "text"))).toList();
+        return new ShellModel(u, u.admin(), out, ts);
+    }
+
+    static boolean holds(UserProfile u, Object power) {
+        return power == null || u.powers().contains("*") || u.powers().contains(String.valueOf(power));
+    }
+
+    private static String s(Map<?, ?> m, String k) {
+        Object v = m.get(k);
+        return v == null ? "" : String.valueOf(v);
+    }
+}

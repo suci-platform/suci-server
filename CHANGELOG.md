@@ -17,7 +17,15 @@
 - **Visibility windows**: an Edition (signed, fixed) and a document (`volume_windows`, bitemporal) may have an optional effective time
   and expiry. Readers see the newest Edition already effective; an expired one is hidden, never deleted, and never brings back the one
   it replaced. `reader_edition(volume, at, known_at)` answers for the Time Machine too.
-- Next: the Spring Boot 3.5 server application (as Drishti's server): `/api/v1/auth/*`, `/api/v1/me`, `/api/v1/shell`, health.
+- **The server application: Spring Boot 3.5.16, as Drishti's server** (`suci-app`, one executable jar,
+  `java -Dsuci.config=/etc/suci/suci.yaml -jar suci-app.jar`, port 17490, virtual threads). Drishti's layout and names:
+  `SuciApplication`, `ServerConfiguration`, `NodeLifecycle` (join, ready on schema check, heartbeat, leave);
+  `security/` `TokenFilter` (HS256 bearer from the console; health and the cluster map open), `Principal`, `Entitlements`;
+  `api/` `AuthController` (`POST /api/v1/auth/login`, service only), `SessionController` (`/api/v1/auth/sessions`),
+  `MeController` (`/api/v1/me`), `ShellController` (`/api/v1/shell`: menus and tiles decided by the person's powers from
+  `shell/sitemap.yaml`), `ClusterController` (`/api/v1/cluster`, `Suci-Cluster-Epoch`), `HealthController` (live, ready),
+  `ApiExceptionHandler` (problem JSON with `SUC-nnnn` codes, as Drishti's `DRS-nnnn`). 7 end-to-end tests on PostgreSQL.
+- The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 
 ## Unreleased (Sprint 1)
 

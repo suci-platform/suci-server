@@ -1,0 +1,18 @@
+# Spring Boot settings of the Sūci server; Sūci's own settings are in suci.yaml (-Dsuci.config).
+server:
+  port: ${SUCI_PORT:17490}
+  shutdown: graceful
+spring:
+  application:
+    name: suci-server
+  threads:
+    virtual:
+      enabled: true          # Java 25 virtual threads for every request
+  mvc:
+    problemdetails:
+      enabled: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

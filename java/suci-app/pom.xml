@@ -6,7 +6,19 @@
   <artifactId>suci-app</artifactId>
   <name>Sūci Server: app</name>
   <description>The server: REST (OpenAPI 3.1), events and wiring of every module.</description>
+  <properties>
+    <!-- the same Spring Boot line as Drishti's server -->
+    <spring-boot.version>3.5.16</spring-boot.version>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId><version>${spring-boot.version}</version><type>pom</type><scope>import</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
   <dependencies>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
@@ -21,6 +33,14 @@
   </dependencies>
   <build>
     <plugins>
+      <plugin>
+        <!-- one executable jar: java -Dsuci.config=/etc/suci/suci.yaml -jar suci-app.jar -->
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <version>${spring-boot.version}</version>
+        <executions><execution><goals><goal>repackage</goal></goals></execution></executions>
+        <configuration><mainClass>com.ash.suci.app.SuciApplication</mainClass></configuration>
+      </plugin>
       <plugin>
         <!-- F-OPS-01 supply chain: one CycloneDX SBOM for the whole server: this module holds every other (suci-app/target/bom.json, bom.xml) -->
         <groupId>org.cyclonedx</groupId>
