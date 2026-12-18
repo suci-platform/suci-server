@@ -106,7 +106,8 @@ class SuciServerTest {
 
     @Test
     void healthAndTheClusterMapAreOpen() throws Exception {
-        mvc.perform(get("/api/v1/health/live")).andExpect(status().isOk()).andExpect(jsonPath("$.node").value("test-1"));
+        mvc.perform(get("/api/v1/health/live")).andExpect(status().isOk()).andExpect(jsonPath("$.node").value("test-1"))
+                .andExpect(header().string("Suci-Node", "test-1"));
         mvc.perform(get("/api/v1/health/ready")).andExpect(status().isOk()).andExpect(jsonPath("$.schema").value("ok"));
         mvc.perform(get("/api/v1/cluster")).andExpect(status().isOk()).andExpect(header().exists("Suci-Cluster-Epoch"))
                 .andExpect(jsonPath("$.members[*].node_id", hasItem("test-1")));
