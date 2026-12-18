@@ -32,6 +32,10 @@
 - Schema 0.2.0: the graph tables `rdf_terms`, `rdf_graphs`, `rdf_quads` (16 hash partitions, SPO, POS and OSP indexes), `graph_outbox` and
   `graph_positions`.
 
+- Schema 0.3.0: RBAC (F-RBAC). It adds principals, bitemporal group membership, a permission vocabulary, built-in roles,
+  separation-of-duties conflicts, scoped bitemporal role assignments, maker-checker `admin_changes` (approver ≠ proposer, enforced by the
+  database) and an append-only `audit_log`.
+
 ## 0.1.0-SNAPSHOT (Sprint 0, 2026-12-18)
 
 - The skeleton: a Java 25 Maven reactor of eleven modules, on Sūci Lake 0.1.0 and Sūci Tools 0.1.0. A wiring test proves every module and

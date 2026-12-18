@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.2.0');
+INSERT INTO schema_info (version) VALUES ('0.3.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -39,6 +39,143 @@ CREATE TABLE library_nodes (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (nlevel(ltree_path) = cardinality(rdn_types)));
 CREATE INDEX library_nodes_path_gist ON library_nodes USING GIST (ltree_path);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Principals and RBAC (F-RBAC-01..07, §6.5). Effective access = (direct ALLOW + role grants) - DENY, evaluated as of any date.
+
+CREATE TABLE principals (
+  principal_id  TEXT PRIMARY KEY,                     -- stable id: the IdP subject, a group id, an agent id
+  kind          TEXT NOT NULL CHECK (kind IN ('USER','GROUP','AGENT','SERVICE')),
+  display_name  TEXT NOT NULL,
+  external_id   TEXT,                                 -- SCIM / IdP id
+  library       TEXT,                                 -- the Library it belongs to (several Libraries per installation); null: platform
+  active        BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deactivated_at TIMESTAMPTZ);
+
+-- Group membership, bitemporal (a leaver's memberships end at once, and the past stays answerable)
+CREATE TABLE group_members (
+  group_id      TEXT NOT NULL REFERENCES principals(principal_id),
+  member_id     TEXT NOT NULL REFERENCES principals(principal_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  source        TEXT NOT NULL DEFAULT 'SCIM',         -- SCIM, IDP_CLAIM, MANUAL
+  PRIMARY KEY (group_id, member_id, tx_from),
+  CHECK (group_id <> member_id));
+
+-- Permissions: the fixed vocabulary the server enforces (content and administration)
+CREATE TABLE permissions (
+  permission    TEXT PRIMARY KEY,
+  area          TEXT NOT NULL CHECK (area IN ('CONTENT','ADMIN','OPERATIONS','AUDIT')),
+  description   TEXT NOT NULL);
+INSERT INTO permissions VALUES
+  ('content.read','CONTENT','Read Editions, chunks, facts and graphs'),
+  ('content.write','CONTENT','Acquire new Editions'),
+  ('content.curate','CONTENT','Approve, quarantine, release; manage Shelves'),
+  ('directory.manage','ADMIN','Create and move Directory nodes'),
+  ('acl.manage','ADMIN','Change Library Card ACLs'),
+  ('role.manage','ADMIN','Define roles'),
+  ('role.assign','ADMIN','Assign roles to principals'),
+  ('wall.manage','ADMIN','Manage information barriers'),
+  ('ontology.publish','ADMIN','Publish ontology Editions and packs'),
+  ('retention.manage','ADMIN','Retention schedules and disposition'),
+  ('hold.manage','ADMIN','Legal holds'),
+  ('keys.manage','ADMIN','Key custody and crypto-shredding'),
+  ('change.approve','ADMIN','Approve administrative changes (checker)'),
+  ('cluster.operate','OPERATIONS','Drain, resume and inspect nodes, queues and stores'),
+  ('audit.read','AUDIT','Search and export the audit log'),
+  ('exam.host','AUDIT','Open and run an Exam Room');
+
+CREATE TABLE roles (
+  role_id       TEXT PRIMARY KEY,                     -- e.g. wing-admin, curator, auditor
+  display_name  TEXT NOT NULL,
+  built_in      BOOLEAN NOT NULL DEFAULT FALSE,
+  description   TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE role_permissions (
+  role_id       TEXT NOT NULL REFERENCES roles(role_id),
+  permission    TEXT NOT NULL REFERENCES permissions(permission),
+  PRIMARY KEY (role_id, permission));
+
+INSERT INTO roles (role_id, display_name, built_in, description) VALUES
+  ('system-admin','System Administrator',TRUE,'Runs the platform; no content access'),
+  ('library-admin','Library Administrator',TRUE,'Administers one Library'),
+  ('wing-admin','Wing Administrator',TRUE,'Administers a Wing and its subtree'),
+  ('curator','Curator',TRUE,'Curates content in its scope'),
+  ('contributor','Contributor',TRUE,'Adds content in its scope'),
+  ('reader','Reader',TRUE,'Reads content in its scope'),
+  ('auditor','Auditor',TRUE,'Reads the audit log'),
+  ('compliance-officer','Compliance Officer',TRUE,'Holds, retention, approvals'),
+  ('examiner','Examiner',TRUE,'External examiner in an Exam Room, time-boxed'),
+  ('key-custodian','Key Custodian',TRUE,'Key custody and crypto-shredding'),
+  ('agent','Agent',TRUE,'An AI agent; acts within the intersection with its principal');
+INSERT INTO role_permissions VALUES
+  ('system-admin','cluster.operate'),('system-admin','role.manage'),('system-admin','audit.read'),
+  ('library-admin','directory.manage'),('library-admin','acl.manage'),('library-admin','role.assign'),('library-admin','wall.manage'),('library-admin','ontology.publish'),
+  ('wing-admin','directory.manage'),('wing-admin','acl.manage'),('wing-admin','role.assign'),
+  ('curator','content.read'),('curator','content.write'),('curator','content.curate'),
+  ('contributor','content.read'),('contributor','content.write'),
+  ('reader','content.read'),
+  ('auditor','audit.read'),
+  ('compliance-officer','hold.manage'),('compliance-officer','retention.manage'),('compliance-officer','change.approve'),('compliance-officer','audit.read'),
+  ('examiner','content.read'),('examiner','audit.read'),
+  ('key-custodian','keys.manage'),
+  ('agent','content.read');
+
+-- Separation of duties: one principal may not hold both roles over overlapping scopes
+CREATE TABLE role_conflicts (
+  role_a        TEXT NOT NULL REFERENCES roles(role_id),
+  role_b        TEXT NOT NULL REFERENCES roles(role_id),
+  reason        TEXT NOT NULL,
+  PRIMARY KEY (role_a, role_b),
+  CHECK (role_a < role_b));
+INSERT INTO role_conflicts VALUES
+  ('key-custodian','system-admin','Who runs the platform must not hold the keys'),
+  ('auditor','library-admin','Who administers must not audit themselves'),
+  ('auditor','system-admin','Who runs the platform must not audit themselves');
+
+-- Role assignments: at a Call Number (its subtree), dated, bitemporal
+CREATE TABLE role_assignments (
+  assignment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  role_id       TEXT NOT NULL REFERENCES roles(role_id),
+  scope_path    ltree NOT NULL,                       -- the Directory subtree it applies to
+  valid_from    TIMESTAMPTZ NOT NULL, valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  granted_by    TEXT NOT NULL,
+  change_id     UUID,                                 -- the approved admin_changes row
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX role_assignments_principal ON role_assignments (principal_id) WHERE tx_to IS NULL;
+CREATE INDEX role_assignments_scope ON role_assignments USING GIST (scope_path);
+
+-- Maker-checker: every administrative change is proposed, approved by another person, then applied
+CREATE TABLE admin_changes (
+  change_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind          TEXT NOT NULL,                        -- role.assign, acl.change, wall.change, retention.change, key.shred, ...
+  payload       JSONB NOT NULL,
+  proposed_by   TEXT NOT NULL REFERENCES principals(principal_id),
+  proposed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reason        TEXT NOT NULL,
+  state         TEXT NOT NULL DEFAULT 'PROPOSED' CHECK (state IN ('PROPOSED','APPROVED','REJECTED','APPLIED','EXPIRED')),
+  decided_by    TEXT REFERENCES principals(principal_id),
+  decided_at    TIMESTAMPTZ,
+  applied_at    TIMESTAMPTZ,
+  CHECK (decided_by IS NULL OR decided_by <> proposed_by));    -- four eyes
+
+-- The audit log: every admin action and access decision; append-only, sealed into the Merkle log like receipts
+CREATE TABLE audit_log (
+  audit_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  principal_id  TEXT NOT NULL,
+  on_behalf_of  TEXT,                                 -- an agent's human
+  action        TEXT NOT NULL,
+  target        TEXT,                                 -- a Call Number, a role, a change id
+  outcome       TEXT NOT NULL CHECK (outcome IN ('ALLOWED','DENIED','FAILED')),
+  detail        JSONB,
+  node_id       TEXT NOT NULL);
+CREATE INDEX audit_log_principal ON audit_log (principal_id, at);
 
 -- ACLs: an append-only bitemporal history (F-DIR-02, Time Machine)
 CREATE TABLE library_acl_history (
@@ -256,6 +393,7 @@ END $$;
 CREATE TRIGGER answer_receipts_append_only BEFORE UPDATE OR DELETE ON answer_receipts FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER merkle_tree_heads_append_only BEFORE UPDATE OR DELETE ON merkle_tree_heads FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_cards FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
