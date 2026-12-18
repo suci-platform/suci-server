@@ -1,0 +1,261 @@
+-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+--
+-- THE Sūci database schema (ADR-019). This one file builds the whole Card Catalog database, from an empty database, in one transaction.
+-- There are no migrations: a change to the schema is a change to this file. An existing database is never altered in place; a new database
+-- is built from this file and filled (rebuilt from Sūci Lake, FR-29, or copied), then the cluster switches to it (product document §8.16).
+--
+--   psql -v ON_ERROR_STOP=1 -d <empty database> -f db/suci-schema.sql
+--
+-- Needs PostgreSQL 17+ with the extensions ltree (contrib) and vector (pgvector). A BM25 extension (e.g. pg_search) is added by
+-- db/suci-schema-bm25.sql when installed (ADR-016).
+
+\set ON_ERROR_STOP on
+BEGIN;
+
+CREATE EXTENSION ltree;
+CREATE EXTENSION vector;
+
+CREATE SCHEMA suci;
+SET search_path = suci, public;
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Schema identity: every node checks it on start (ready only when its build expects this version).
+CREATE TABLE schema_info (
+  singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+  version      TEXT NOT NULL,
+  built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
+INSERT INTO schema_info (version) VALUES ('0.1.0');
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
+CREATE TABLE library_nodes (
+  node_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  call_number   TEXT UNIQUE NOT NULL,                 -- canonical RFC 4514 text, most specific first
+  ltree_path    ltree UNIQUE NOT NULL,                -- root first, reversible labels
+  rdn_types     TEXT[] NOT NULL,                      -- attribute types root first, to rebuild the name from the path
+  node_type     TEXT NOT NULL CHECK (node_type IN ('LIBRARY','WING','STACK','VOLUME')),
+  display_name  TEXT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (nlevel(ltree_path) = cardinality(rdn_types)));
+CREATE INDEX library_nodes_path_gist ON library_nodes USING GIST (ltree_path);
+
+-- ACLs: an append-only bitemporal history (F-DIR-02, Time Machine)
+CREATE TABLE library_acl_history (
+  acl_event_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  principal_id  TEXT NOT NULL,                        -- user, group or agent
+  permission    TEXT NOT NULL CHECK (permission IN ('READ','WRITE','CURATE','ADMIN')),
+  effect        TEXT NOT NULL CHECK (effect IN ('ALLOW','DENY')),
+  purpose       TEXT,                                 -- optional purpose binding
+  valid_from    TIMESTAMPTZ NOT NULL, valid_to TIMESTAMPTZ,              -- when the grant applies
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,  -- when Sūci recorded it
+  granted_by    TEXT NOT NULL,
+  reason        TEXT,
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX library_acl_principal ON library_acl_history (principal_id, node_id);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Editions: immutable rows; "current" is derived, never updated in place
+CREATE TABLE catalog_cards (
+  card_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),
+  version_num        INT  NOT NULL CHECK (version_num > 0),
+  edition_dn         TEXT UNIQUE NOT NULL,
+  valid_from         TIMESTAMPTZ, valid_to TIMESTAMPTZ,  -- effective dates from the document
+  committed_at       TIMESTAMPTZ NOT NULL DEFAULT now(), -- transaction time
+  sha256             TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  signature          BYTEA NOT NULL,                     -- ML-DSA + Ed25519
+  key_id             TEXT NOT NULL,                      -- envelope key (crypto-shredding)
+  lake_format        TEXT NOT NULL CHECK (lake_format IN ('delta','iceberg')),
+  lake_snapshot_ref  TEXT NOT NULL,
+  classification     TEXT NOT NULL DEFAULT 'INTERNAL',
+  collected_meta     JSONB NOT NULL DEFAULT '{}',
+  extracted_meta     JSONB NOT NULL DEFAULT '{}',
+  edition_graph_uri  TEXT NOT NULL,
+  domain_kg_uris     TEXT[] NOT NULL DEFAULT '{}',
+  UNIQUE (volume_node_id, version_num));
+
+-- Lifecycle as events: supersession, quarantine, release, holds, shredding
+CREATE TABLE edition_events (
+  event_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id    UUID NOT NULL REFERENCES catalog_cards(card_id),
+  kind       TEXT NOT NULL CHECK (kind IN ('PUBLISHED','SUPERSEDED','QUARANTINED','RELEASED','HELD','UNHELD','SHREDDED')),
+  at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  actor      TEXT NOT NULL,
+  detail     JSONB);
+CREATE INDEX edition_events_card ON edition_events (card_id, at);
+
+-- The current Edition of each Volume: derived from the cards and their events (refreshed, never edited)
+CREATE MATERIALIZED VIEW current_editions AS
+  SELECT DISTINCT ON (c.volume_node_id) c.volume_node_id, c.card_id, c.version_num, c.edition_dn
+  FROM catalog_cards c
+  WHERE NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = c.card_id AND e.kind IN ('SUPERSEDED','QUARANTINED','SHREDDED'))
+  ORDER BY c.volume_node_id, c.version_num DESC
+WITH NO DATA;
+CREATE UNIQUE INDEX current_editions_volume ON current_editions (volume_node_id);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Chunks and vectors: several embedding models side by side
+CREATE TABLE catalog_chunks (
+  chunk_id       TEXT PRIMARY KEY,
+  card_id        UUID NOT NULL REFERENCES catalog_cards(card_id),
+  ltree_path     ltree NOT NULL,                      -- denormalised for ACL pushdown
+  edition_graph  TEXT NOT NULL,
+  heading        TEXT,
+  content        TEXT NOT NULL);
+CREATE INDEX catalog_chunks_path_gist ON catalog_chunks USING GIST (ltree_path);
+
+CREATE TABLE chunk_vectors (
+  chunk_id   TEXT NOT NULL REFERENCES catalog_chunks(chunk_id),
+  model_id   TEXT NOT NULL,                           -- e.g. emb-v4; per model card
+  embedding  vector NOT NULL,                         -- dimension fixed per model by a partial index (added with the model)
+  PRIMARY KEY (chunk_id, model_id));
+
+-- Facts as data
+CREATE TABLE facts (
+  fact_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id      UUID NOT NULL REFERENCES catalog_cards(card_id),
+  subject_uri  TEXT,
+  predicate    TEXT NOT NULL,
+  op           TEXT,
+  value        NUMERIC,
+  unit         TEXT,
+  currency     TEXT,
+  scope        JSONB,
+  span_ref     TEXT NOT NULL);
+CREATE INDEX facts_predicate ON facts (predicate, subject_uri);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Shelves, Shelf members, ontology bindings: bitemporal, for the Time Machine
+CREATE TABLE shelves (
+  shelf_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name          TEXT NOT NULL,
+  owner         TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('SHELF','READING_ROOM','STUDY_TABLE','EXAM_ROOM')),
+  definition    JSONB NOT NULL DEFAULT '{}',
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
+
+CREATE TABLE shelf_members (
+  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  pinned_card   UUID REFERENCES catalog_cards(card_id), -- null: follow the current Edition
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  PRIMARY KEY (shelf_id, node_id, tx_from));
+
+CREATE TABLE ontology_bindings (
+  binding_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  ontology_iri  TEXT NOT NULL,
+  version_iri   TEXT NOT NULL,                        -- the ontology Edition (owl:versionIRI)
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Answer Receipts: an append-only log; Merkle leaves are sealed by the Merkle-log lease holder (§8.16)
+CREATE SEQUENCE receipt_leaf_seq AS BIGINT MINVALUE 0 START WITH 0;   -- Merkle leaves are numbered from 0
+CREATE TABLE answer_receipts (
+  receipt_id   TEXT PRIMARY KEY,
+  asked_at     TIMESTAMPTZ NOT NULL,
+  as_of        TIMESTAMPTZ NOT NULL,
+  principal    TEXT NOT NULL,
+  agent        TEXT,
+  scope_hash   TEXT NOT NULL,
+  evidence     JSONB NOT NULL,
+  claims       JSONB NOT NULL,
+  models       JSONB NOT NULL,
+  prompt_hash  TEXT NOT NULL,
+  signature    BYTEA NOT NULL,
+  merkle_leaf  BIGINT UNIQUE NOT NULL DEFAULT nextval('receipt_leaf_seq'),
+  node_id      TEXT NOT NULL);                       -- the cluster node that answered
+
+CREATE TABLE merkle_tree_heads (
+  tree_size    BIGINT PRIMARY KEY,                   -- leaves 0 .. tree_size-1
+  root_hash    BYTEA NOT NULL,
+  signature    BYTEA NOT NULL,
+  timestamp_token BYTEA,                             -- RFC 3161 / eIDAS
+  sealed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  fencing_token BIGINT NOT NULL);
+
+-- Receipts and Editions are never changed or deleted (shredding destroys keys, not rows)
+CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'suci: % is append-only', TG_TABLE_NAME;
+END $$;
+CREATE TRIGGER answer_receipts_append_only BEFORE UPDATE OR DELETE ON answer_receipts FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER merkle_tree_heads_append_only BEFORE UPDATE OR DELETE ON merkle_tree_heads FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_cards FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Cluster (F-OPS-04, §8.16): coordination through PostgreSQL alone
+
+CREATE TABLE cluster_members (
+  node_id        TEXT PRIMARY KEY,
+  address        TEXT NOT NULL,
+  version        TEXT NOT NULL,
+  started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ready          BOOLEAN NOT NULL DEFAULT FALSE);
+
+-- Singleton jobs: one holder per lease; the fencing token only ever grows, so a stale holder's writes are refused
+CREATE SEQUENCE fencing_token_seq AS BIGINT;
+CREATE TABLE cluster_leases (
+  lease_name     TEXT PRIMARY KEY,                   -- e.g. merkle-seal, retention-sweep, graph-writer, outbox-relay-3
+  holder         TEXT REFERENCES cluster_members(node_id) ON DELETE SET NULL,
+  fencing_token  BIGINT NOT NULL DEFAULT nextval('fencing_token_seq'),
+  expires_at     TIMESTAMPTZ NOT NULL);
+
+-- Shared work: claimed with SELECT ... FOR UPDATE SKIP LOCKED; a dead node's claims expire and return to the queue
+CREATE TABLE work_queue (
+  work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, stale-answer-recall
+  partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
+  payload        JSONB NOT NULL,
+  state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),
+  attempts       INT NOT NULL DEFAULT 0,
+  claimed_by     TEXT,
+  claim_expires  TIMESTAMPTZ,
+  available_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at    TIMESTAMPTZ,
+  error          TEXT);
+CREATE INDEX work_queue_ready ON work_queue (kind, available_at, work_id) WHERE state = 'READY';
+CREATE INDEX work_queue_claimed ON work_queue (claim_expires) WHERE state = 'CLAIMED';
+
+-- Retries on another node take effect once: the result of each mutating call, by idempotency key
+CREATE TABLE idempotency_keys (
+  principal      TEXT NOT NULL,
+  idem_key       TEXT NOT NULL,
+  request_hash   TEXT NOT NULL,                      -- the same key with another request is refused
+  status         INT,
+  response       JSONB,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (principal, idem_key));
+
+-- Cache epochs: a change bumps the epoch and NOTIFYs every node; a node checks the epoch on read
+CREATE TABLE cache_epochs (
+  cache_name     TEXT PRIMARY KEY,                   -- acl, library-card-scope, ontology
+  epoch          BIGINT NOT NULL DEFAULT 1);
+INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology');
+
+CREATE FUNCTION bump_epoch(name TEXT) RETURNS BIGINT LANGUAGE plpgsql AS $$
+DECLARE e BIGINT;
+BEGIN
+  UPDATE cache_epochs SET epoch = epoch + 1 WHERE cache_name = name RETURNING epoch INTO e;
+  IF e IS NULL THEN RAISE EXCEPTION 'suci: unknown cache %', name; END IF;
+  PERFORM pg_notify('suci_epoch', name || ':' || e);
+  RETURN e;
+END $$;
+
+-- Progress streams (SSE): stored events, so a client resumes on any node from Last-Event-ID
+CREATE TABLE progress_events (
+  event_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  stream         TEXT NOT NULL,                      -- e.g. dock:<acquisition id>
+  at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  body           JSONB NOT NULL);
+CREATE INDEX progress_events_stream ON progress_events (stream, event_id);
+
+COMMIT;

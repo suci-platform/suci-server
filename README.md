@@ -52,6 +52,15 @@ cd java
 The platform build in [suci-platform](https://github.com/suci-platform/suci-platform) installs **Sūci Tools → Sūci Lake → Sūci Server** in that order.
 The enforcer rule requires JDK 25 and fails the build if any Drishti artifact reaches the class path.
 
+## Database
+
+The whole PostgreSQL schema is **one file**, [`db/suci-schema.sql`](db/suci-schema.sql) (ADR-019). It builds the Card Catalog database from
+an empty database in one transaction. There are no migrations: a schema change is a change to this file, and a new database is built from it.
+
+```bash
+createdb suci && psql -v ON_ERROR_STOP=1 -d suci -f db/suci-schema.sql     # PostgreSQL 17+, ltree and pgvector
+```
+
 ## Status
 
 Sprint 0 is a skeleton: modules, wiring and the build. Release 1 begins in Sprint 1 (January 2027) with the Directory, the Card Catalog
