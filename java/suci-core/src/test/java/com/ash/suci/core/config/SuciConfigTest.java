@@ -20,9 +20,10 @@ class SuciConfigTest {
               pool-size: 20
             lake: { root: "s3://bank-suci-lake/", format: iceberg }
             cluster: { heartbeat-seconds: 5, lease-seconds: 15 }
+            auth: { token-secret: "${SUCI_TOKEN_SECRET}", session-hours: 8 }
             """;
 
-    private static final Map<String, String> ENV = Map.of("SUCI_DB_PASSWORD", "s3cret");
+    private static final Map<String, String> ENV = Map.of("SUCI_DB_PASSWORD", "s3cret", "SUCI_TOKEN_SECRET", "0123456789abcdef0123456789abcdef-token");
 
     @Test
     void readsEverySection() {
@@ -32,6 +33,16 @@ class SuciConfigTest {
         assertEquals(20, c.database().poolSize());
         assertEquals("iceberg", c.lake().format());
         assertEquals(15, c.cluster().leaseSeconds());
+        assertTrue(c.auth().enabled());
+        assertEquals(8, c.auth().sessionHours());
+    }
+
+    @Test
+    void signInIsOnByDefaultAndThenNeedsALongSecret() {
+        var e = assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("  auth: { token-secret: \"${SUCI_TOKEN_SECRET}\", session-hours: 8 }\n", "")
+                .replace("auth: { token-secret: \"${SUCI_TOKEN_SECRET}\", session-hours: 8 }\n", ""), ENV::get));
+        assertTrue(e.getMessage().contains("auth.token-secret"), e.getMessage());
+        assertFalse(SuciConfig.parse(GOOD, ENV::get).toString().contains("-token"), "the token secret is never shown");
     }
 
     @Test
@@ -40,6 +51,7 @@ class SuciConfigTest {
                 node: { id: n1, address: "https://n1:8443" }
                 database: { url: "jdbc:postgresql://db/suci", user: suci }
                 lake: { root: /data/lake }
+                auth: { enabled: false }
                 """, Map.<String, String>of()::get);
         assertEquals(10, c.database().poolSize());
         assertEquals("delta", c.lake().format());

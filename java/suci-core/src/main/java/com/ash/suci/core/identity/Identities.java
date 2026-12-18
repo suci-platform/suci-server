@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.core.identity;
+
+import java.time.Duration;
+import java.util.Optional;
+
+/**
+ * Users, passwords and sign-in sessions (the server's side of sign-in; Drishti's {@code drishti-identity}). The console never sees a
+ * password hash: it asks {@link #verify}, then {@link #openSession}, and on later requests {@link #session}.
+ */
+public interface Identities {
+
+    /** The profile when the password is right and the user may sign in (active); empty otherwise, without saying which. */
+    Optional<UserProfile> verify(String username, String password);
+
+    /** Sets a password (PBKDF2, see {@link Passwords}). */
+    void setPassword(String username, String password, boolean mustChange);
+
+    /** The profile as it is now; empty for an unknown or inactive user. */
+    Optional<UserProfile> profile(String username);
+
+    /** Opens a session for a user just verified. */
+    AuthSession openSession(String username, Duration length);
+
+    /** The session if it still stands (not ended, not expired, user still active). */
+    Optional<AuthSession> session(String sessionId);
+
+    /** Ends a session (sign-out). */
+    void endSession(String sessionId);
+}

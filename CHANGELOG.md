@@ -1,6 +1,15 @@
 <!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
 # Changelog
 
+## Unreleased: sign-in on the server (Drishti's thin-console design)
+
+- Schema 0.4.0: `principal_passwords` (development and break-glass accounts; production uses the bank's OIDC provider) and
+  `auth_sessions` (shared by every console instance; sign-out or deactivation ends a session everywhere at once).
+- `core.identity`: `Identities`, `UserProfile` (roles, powers and `admin` are the server's decision), `AuthSession`, `Passwords`
+  (PBKDF2-HMAC-SHA256, 600,000 iterations, JDK only), `Tokens` (the console's short-lived HS256 tokens; HS256 only).
+- `PgIdentities`; `suci.yaml` gains `auth: { enabled, token-secret, session-hours }` (sign-in on by default; secret ≥ 32 characters).
+- Next: the Spring Boot 3.5 server application (as Drishti's server): `/api/v1/auth/*`, `/api/v1/me`, `/api/v1/shell`, health.
+
 ## Unreleased (Sprint 1)
 
 - F-DIR-01: `CallNumber` in `suci-core`. It parses LDAP distinguished names (RFC 4514 escapes, one attribute per RDN), writes a canonical

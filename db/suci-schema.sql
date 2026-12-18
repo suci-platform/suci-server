@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.3.0');
+INSERT INTO schema_info (version) VALUES ('0.4.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -52,6 +52,23 @@ CREATE TABLE principals (
   active        BOOLEAN NOT NULL DEFAULT TRUE,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   deactivated_at TIMESTAMPTZ);
+
+-- Sign-in (as Drishti's server keeps it): local passwords for development and break-glass accounts (production signs in through the
+-- bank's OpenID Connect provider and has no row here), and the sessions every console instance shares. The console never reads a hash.
+CREATE TABLE principal_passwords (
+  principal_id  TEXT PRIMARY KEY REFERENCES principals(principal_id),
+  hash          TEXT NOT NULL,                        -- pbkdf2-sha256$<iterations>$<salt>$<hash> (Passwords.java)
+  must_change   BOOLEAN NOT NULL DEFAULT FALSE,
+  changed_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE auth_sessions (
+  session_id    TEXT PRIMARY KEY,                     -- 256 random bits, base64url
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  ended_at      TIMESTAMPTZ,                          -- sign-out: ends it on every console at once
+  CHECK (expires_at > created_at));
+CREATE INDEX auth_sessions_principal ON auth_sessions (principal_id) WHERE ended_at IS NULL;
 
 -- Group membership, bitemporal (a leaver's memberships end at once, and the past stays answerable)
 CREATE TABLE group_members (

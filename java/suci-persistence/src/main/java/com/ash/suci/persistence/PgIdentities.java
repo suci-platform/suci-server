@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static com.ash.suci.persistence.PgAccessControl.bind;
+import static com.ash.suci.persistence.PgAccessControl.instant;
+
+import com.ash.suci.core.identity.AuthSession;
+import com.ash.suci.core.identity.Identities;
+import com.ash.suci.core.identity.IdentityException;
+import com.ash.suci.core.identity.Passwords;
+import com.ash.suci.core.identity.UserProfile;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import javax.sql.DataSource;
+
+/**
+ * Users, passwords and sessions in PostgreSQL ({@code principal_passwords}, {@code auth_sessions}). A profile's roles and powers are the
+ * principal's current role assignments (any scope); {@code admin} is the server's answer: it holds a permission of area ADMIN.
+ */
+public final class PgIdentities implements Identities {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String DUMMY = Passwords.hash("timing-equaliser-not-a-password");
+    private static final String CURRENT_ROLES = "SELECT DISTINCT ra.role_id, rp.permission, p.area FROM role_assignments ra "
+            + "LEFT JOIN role_permissions rp ON rp.role_id = ra.role_id LEFT JOIN permissions p ON p.permission = rp.permission "
+            + "WHERE ra.principal_id = ? AND ra.tx_to IS NULL AND ra.valid_from <= now() AND (ra.valid_to IS NULL OR ra.valid_to > now())";
+
+    private final DataSource ds;
+
+    public PgIdentities(DataSource ds) {
+        this.ds = ds;
+    }
+
+    @Override
+    public Optional<UserProfile> verify(String username, String password) {
+        Optional<String> hash = one("SELECT pw.hash FROM principal_passwords pw JOIN principals p USING (principal_id) "
+                + "WHERE p.principal_id = ? AND p.active AND p.kind = 'USER'", rs -> rs.getString(1), username);
+        boolean ok = Passwords.matches(password, hash.orElse(DUMMY)) && hash.isPresent();   // the same work for unknown users
+        return ok ? profile(username) : Optional.empty();
+    }
+
+    @Override
+    public void setPassword(String username, String password, boolean mustChange) {
+        String hash = Passwords.hash(password);
+        if (count("INSERT INTO principal_passwords (principal_id, hash, must_change) SELECT principal_id, ?, ? FROM principals "
+                + "WHERE principal_id = ? AND kind = 'USER' ON CONFLICT (principal_id) DO UPDATE SET hash = EXCLUDED.hash, "
+                + "must_change = EXCLUDED.must_change, changed_at = now()", hash, mustChange, username) != 1) {
+            throw new IdentityException("not a user: " + username);
+        }
+    }
+
+    @Override
+    public Optional<UserProfile> profile(String username) {
+        record Head(String name, String kind, boolean mustChange) {
+        }
+        Optional<Head> head = one("SELECT p.display_name, p.kind, COALESCE(pw.must_change, FALSE) FROM principals p "
+                + "LEFT JOIN principal_passwords pw USING (principal_id) WHERE p.principal_id = ? AND p.active",
+                rs -> new Head(rs.getString(1), rs.getString(2), rs.getBoolean(3)), username);
+        if (head.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> roles = new ArrayList<>(), powers = new ArrayList<>();
+        boolean[] admin = {false};
+        all(CURRENT_ROLES, rs -> {
+            String role = rs.getString(1), permission = rs.getString(2);
+            if (!roles.contains(role)) {
+                roles.add(role);
+            }
+            if (permission != null && !powers.contains(permission)) {
+                powers.add(permission);
+            }
+            admin[0] |= "ADMIN".equals(rs.getString(3));
+            return null;
+        }, username);
+        roles.sort(null);
+        powers.sort(null);
+        Head h = head.get();
+        return Optional.of(new UserProfile(username, h.name(), h.kind(), roles, powers, admin[0], h.mustChange()));
+    }
+
+    @Override
+    public AuthSession openSession(String username, Duration length) {
+        byte[] id = new byte[32];
+        RANDOM.nextBytes(id);
+        return one("INSERT INTO auth_sessions (session_id, principal_id, expires_at) VALUES (?, ?, now() + ? * interval '1 second') "
+                + "RETURNING session_id, principal_id, created_at, expires_at", PgIdentities::session,
+                Base64.getUrlEncoder().withoutPadding().encodeToString(id), username, length.toSeconds()).orElseThrow();
+    }
+
+    @Override
+    public Optional<AuthSession> session(String sessionId) {
+        return one("SELECT s.session_id, s.principal_id, s.created_at, s.expires_at FROM auth_sessions s JOIN principals p USING (principal_id) "
+                + "WHERE s.session_id = ? AND s.ended_at IS NULL AND s.expires_at > now() AND p.active", PgIdentities::session, sessionId);
+    }
+
+    @Override
+    public void endSession(String sessionId) {
+        count("UPDATE auth_sessions SET ended_at = now() WHERE session_id = ? AND ended_at IS NULL", sessionId);
+    }
+
+    private static AuthSession session(ResultSet rs) throws SQLException {
+        return new AuthSession(rs.getString(1), rs.getString(2), instant(rs, 3), instant(rs, 4));
+    }
+
+    interface Row<T> {
+        T read(ResultSet rs) throws SQLException;
+    }
+
+    private <T> Optional<T> one(String sql, Row<T> row, Object... args) {
+        List<T> out = all(sql, row, args);
+        return out.isEmpty() ? Optional.empty() : Optional.ofNullable(out.getFirst());
+    }
+
+    private <T> List<T> all(String sql, Row<T> row, Object... args) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            List<T> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(row.read(rs));
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IdentityException("identity storage failed: " + e.getMessage(), e);
+        }
+    }
+
+    private int count(String sql, Object... args) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            return ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IdentityException("identity storage failed: " + e.getMessage(), e);
+        }
+    }
+}

@@ -42,7 +42,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  *     endpoint: https://...:8182
  * </pre>
  */
-public record SuciConfig(Node node, Database database, Lake lake, Cluster cluster, Graph graph) {
+public record SuciConfig(Node node, Database database, Lake lake, Cluster cluster, Graph graph, Auth auth) {
 
     /** The system property that names the file. */
     public static final String PROPERTY = "suci.config";
@@ -101,6 +101,24 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         }
     }
 
+    /**
+     * Sign-in (as Drishti's server and console do it): the server keeps users and sessions; the console proves each call with a short-lived
+     * HS256 token signed with {@code token-secret}, a secret the two share. {@code enabled: false} (development only) lets every call act as
+     * the development user. {@code session-hours}: how long a sign-in lasts.
+     */
+    public record Auth(boolean enabled, String tokenSecret, int sessionHours) {
+        public Auth {
+            require(!enabled || (tokenSecret != null && tokenSecret.length() >= 32), "auth.token-secret must be at least 32 characters when auth is enabled");
+            require(sessionHours >= 1 && sessionHours <= 24, "auth.session-hours must be 1..24: " + sessionHours);
+        }
+
+        /** Never shows the secret. */
+        @Override
+        public String toString() {
+            return "Auth[enabled=" + enabled + ", tokenSecret=••••, sessionHours=" + sessionHours + "]";
+        }
+    }
+
     /** Reads the file named by {@code -Dsuci.config}. */
     public static SuciConfig load() {
         String path = System.getProperty(PROPERTY);
@@ -128,18 +146,20 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
             throw new SuciConfigException("suci.yaml is not valid YAML: " + e.getMessage());
         }
         Map<String, Object> root = map(doc, "the document");
-        allow(root, "", Set.of("node", "database", "lake", "cluster", "graph"));
+        allow(root, "", Set.of("node", "database", "lake", "cluster", "graph", "auth"));
         Map<String, Object> n = section(root, "node", Set.of("id", "address"));
         Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size"));
         Map<String, Object> l = section(root, "lake", Set.of("root", "format"));
         Map<String, Object> c = root.containsKey("cluster") ? section(root, "cluster", Set.of("heartbeat-seconds", "lease-seconds")) : Map.of();
+        Map<String, Object> a = root.containsKey("auth") ? section(root, "auth", Set.of("enabled", "token-secret", "session-hours")) : Map.of();
         return new SuciConfig(
                 new Node(str(n, "node.id", null, view), str(n, "node.address", null, view)),
                 new Database(str(d, "database.url", null, view), str(d, "database.user", null, view),
                         str(d, "database.password", "", view), num(d, "database.pool-size", 10, view)),
                 new Lake(str(l, "lake.root", null, view), str(l, "lake.format", "delta", view)),
                 new Cluster(num(c, "cluster.heartbeat-seconds", 5, view), num(c, "cluster.lease-seconds", 15, view)),
-                graph(root, view));
+                graph(root, view),
+                new Auth(bool(a, "auth.enabled", true, view), str(a, "auth.token-secret", "", view), num(a, "auth.session-hours", 10, view)));
     }
 
     private static Graph graph(Map<String, Object> root, Function<String, String> view) {
@@ -201,6 +221,12 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         } catch (NumberFormatException e) {
             throw new SuciConfigException(key + " must be a whole number: " + s);
         }
+    }
+
+    private static boolean bool(Map<String, Object> m, String key, boolean dflt, Function<String, String> view) {
+        String s = str(m, key, String.valueOf(dflt), view).strip().toLowerCase(java.util.Locale.ROOT);
+        require(s.equals("true") || s.equals("false"), key + " must be true or false: " + s);
+        return Boolean.parseBoolean(s);
     }
 
     private static void require(boolean ok, String message) {
