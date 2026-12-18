@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sūci Server · the Sūci platform's Java 25 back end.
+  Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Proprietary and confidential: see LICENSE.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.ash.suci.server</groupId>
+  <artifactId>suci-parent</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>Sūci Server (reactor)</name>
+
+  <modules>
+    <module>suci-core</module>
+    <module>suci-graph-spi</module>
+    <module>suci-ontology</module>
+    <module>suci-dock</module>
+    <module>suci-query</module>
+    <module>suci-trust</module>
+    <module>suci-records</module>
+    <module>suci-shelves</module>
+    <module>suci-mcp</module>
+    <module>suci-eval</module>
+    <module>suci-app</module>
+  </modules>
+
+  <properties>
+    <maven.compiler.release>25</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <suci.tools.version>0.1.0</suci.tools.version>
+    <suci.lake.version>0.1.0</suci.lake.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!-- the platform's own libraries, each from its release tag: Sūci Tools -> Sūci Lake -> Sūci Server -->
+      <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-bom</artifactId><version>${suci.tools.version}</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-bom</artifactId><version>${suci.lake.version}</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.12.2</version></dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+  </dependencies>
+
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+        <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>
+        <plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+        <plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
+        <plugin><artifactId>maven-install-plugin</artifactId><version>3.1.3</version></plugin>
+        <plugin><artifactId>maven-enforcer-plugin</artifactId><version>3.5.0</version></plugin>
+      </plugins>
+    </pluginManagement>
+    <plugins>
+      <plugin>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>platform-rules</id>
+            <goals><goal>enforce</goal></goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion><version>[25,)</version></requireJavaVersion>
+                <!-- Sūci has its own libraries: nothing from Drishti on any class path -->
+                <bannedDependencies><excludes><exclude>com.ash.drishti*:*</exclude><exclude>com.ash.lake:*</exclude><exclude>com.ash.tools:*</exclude></excludes></bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
