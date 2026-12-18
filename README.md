@@ -61,6 +61,10 @@ an empty database in one transaction. There are no migrations: a schema change i
 createdb suci && psql -v ON_ERROR_STOP=1 -d suci -f db/suci-schema.sql     # PostgreSQL 17+, ltree and pgvector
 ```
 
+Everything is in the PostgreSQL schema **`suci`**: the tables, the functions, and the `ltree` and `vector` extensions. **Nothing is ever
+created in `public`.** The file refuses to finish if anything lands there. Every connection sets `search_path=suci`: the server sets it on its
+data source, and for psql use `PGOPTIONS='-c search_path=suci' psql -d suci`.
+
 ## Status
 
 Sprint 0 is a skeleton: modules, wiring and the build. Release 1 begins in Sprint 1 (January 2027) with the Directory, the Card Catalog

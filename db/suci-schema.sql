@@ -6,17 +6,18 @@
 --
 --   psql -v ON_ERROR_STOP=1 -d <empty database> -f db/suci-schema.sql
 --
--- Needs PostgreSQL 17+ with the extensions ltree (contrib) and vector (pgvector). A BM25 extension (e.g. pg_search) is added by
+-- Needs PostgreSQL 17+ with the extensions ltree (contrib) and vector (pgvector). All objects are created in the schema suci, never public. A BM25 extension (e.g. pg_search) is added by
 -- db/suci-schema-bm25.sql when installed (ADR-016).
 
 \set ON_ERROR_STOP on
 BEGIN;
 
-CREATE EXTENSION ltree;
-CREATE EXTENSION vector;
-
+-- Everything lives in the schema suci, the extensions too: nothing is created in public, which Sūci never uses.
+-- Every Sūci connection sets search_path = suci (the server's data source does it; for psql see the README).
 CREATE SCHEMA suci;
-SET search_path = suci, public;
+SET LOCAL search_path = suci;
+CREATE EXTENSION ltree SCHEMA suci;
+CREATE EXTENSION vector SCHEMA suci;
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Schema identity: every node checks it on start (ready only when its build expects this version).
@@ -257,5 +258,15 @@ CREATE TABLE progress_events (
   at             TIMESTAMPTZ NOT NULL DEFAULT now(),
   body           JSONB NOT NULL);
 CREATE INDEX progress_events_stream ON progress_events (stream, event_id);
+
+-- Guard: the build fails (and rolls back) if anything was created in public
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public')
+     OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public')
+     OR EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public') THEN
+    RAISE EXCEPTION 'suci: objects were created in the public schema';
+  END IF;
+END $$;
 
 COMMIT;

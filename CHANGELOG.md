@@ -8,7 +8,8 @@
 - `db/suci-schema.sql`: the **one full schema file** (ADR-019, no migrations). It covers the Directory, bitemporal ACLs, Editions and their
   events, chunks and vectors, facts, Shelves, ontology bindings, Answer Receipts with Merkle tree heads (append-only triggers), and the cluster
   tables (members, leases with fencing tokens, the SKIP LOCKED work queue, idempotency keys, cache epochs with NOTIFY, progress events).
-  Tested by building a fresh PostgreSQL 17 + pgvector database from it.
+  All in the schema `suci` (the extensions too), never `public`, with a check that fails the build otherwise. Tested by building a fresh
+  PostgreSQL 17 + pgvector database from it.
 
 ## 0.1.0-SNAPSHOT (Sprint 0, 2026-12-18)
 
