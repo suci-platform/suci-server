@@ -197,7 +197,7 @@ CREATE INDEX library_acl_principal ON library_acl_history (principal_id, node_id
 -- Editions: immutable rows; "current" is derived, never updated in place
 CREATE TABLE catalog_cards (
   card_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),
+  volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),   -- a document is exactly one Volume: it belongs to one node only
   version_num        INT  NOT NULL CHECK (version_num > 0),
   edition_dn         TEXT UNIQUE NOT NULL,
   valid_from         TIMESTAMPTZ, valid_to TIMESTAMPTZ,  -- effective dates from the document
@@ -271,7 +271,7 @@ CREATE TABLE shelves (
   name          TEXT NOT NULL,
   owner         TEXT NOT NULL,
   kind          TEXT NOT NULL CHECK (kind IN ('SHELF','READING_ROOM','STUDY_TABLE','EXAM_ROOM')),
-  definition    JSONB NOT NULL DEFAULT '{}',
+  definition    JSONB NOT NULL DEFAULT '{}',          -- members by node, by rule or by ontology; the ontology lens (F-SHELF-02)
   valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
 
@@ -290,6 +290,8 @@ CREATE TABLE ontology_bindings (
   version_iri   TEXT NOT NULL,                        -- the ontology Edition (owl:versionIRI)
   valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
+-- Several ontologies may apply to one node at once (F-ONT-04), each bound once at a time; bindings add up down the tree
+CREATE UNIQUE INDEX ontology_bindings_current ON ontology_bindings (node_id, ontology_iri) WHERE tx_to IS NULL AND valid_to IS NULL;
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Knowledge graphs (ADR-020): RDF quads in PostgreSQL, the default graph provider. Built for billions of statements: every term is
