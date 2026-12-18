@@ -15,6 +15,7 @@ class WiringTest {
         List<String> modules = List.of(
                 com.ash.suci.core.CoreModule.ARTIFACT,
                 com.ash.suci.graph.GraphModule.ARTIFACT,
+                com.ash.suci.persistence.PersistenceModule.ARTIFACT,
                 com.ash.suci.ontology.OntologyModule.ARTIFACT,
                 com.ash.suci.dock.DockModule.ARTIFACT,
                 com.ash.suci.query.QueryModule.ARTIFACT,
@@ -24,7 +25,7 @@ class WiringTest {
                 com.ash.suci.mcp.McpModule.ARTIFACT,
                 com.ash.suci.eval.EvalModule.ARTIFACT,
                 AppModule.ARTIFACT);
-        assertEquals(11, modules.stream().distinct().count());
+        assertEquals(12, modules.stream().distinct().count());
     }
 
     @Test

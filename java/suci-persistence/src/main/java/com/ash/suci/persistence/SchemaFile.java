@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.core.db;
+package com.ash.suci.persistence;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 public final class SchemaFile {
 
     /** The schema version this build of Sūci Server expects in {@code suci.schema_info}. */
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.2.0";
 
     private static final String RESOURCE = "/db/suci-schema.sql";
 

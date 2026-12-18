@@ -5,8 +5,9 @@
   <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
   <artifactId>suci-graph-spi</artifactId>
   <name>Sūci Server: graph</name>
-  <description>The Graph SPI and its Oxigraph adapter; the per-hop ACL SPARQL rewriter.</description>
+  <description>The Graph SPI: the RDF model, the query algebra and the provider contract (PostgreSQL by default; Neptune and SPARQL stores by configuration).</description>
   <dependencies>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
   </dependencies>
 </project>

@@ -23,7 +23,8 @@ The design is in the [product document](https://github.com/suci-platform/suci-do
 | Module | Package | Responsibility |
 |---|---|---|
 | `suci-core` | `com.ash.suci.core` | Call Numbers (LDAP DN in ltree), the Library Card, bitemporal ACLs, ethical walls. |
-| `suci-graph-spi` | `com.ash.suci.graph` | The Graph SPI and its Oxigraph adapter; the per-hop ACL SPARQL rewriter. |
+| `suci-graph-spi` | `com.ash.suci.graph` | The Graph SPI: the RDF model, the query algebra and the provider contract (PostgreSQL by default; Neptune and SPARQL stores by configuration). |
+| `suci-persistence` | `com.ash.suci.persistence` | All PostgreSQL code: the pool on schema `suci`, the schema file, the stores, the PostgreSQL graph provider. |
 | `suci-ontology` | `com.ash.suci.ontology` | Ontology inheritance, the SHACL gate, ontology Editions. |
 | `suci-dock` | `com.ash.suci.dock` | The ingestion saga (outbox), Tier 1 extraction, Editions written to Sūci Lake. |
 | `suci-query` | `com.ash.suci.query` | The hybrid router, reciprocal rank fusion, claim-level grounding. |
@@ -33,6 +34,10 @@ The design is in the [product document](https://github.com/suci-platform/suci-do
 | `suci-mcp` | `com.ash.suci.mcp` | The MCP server (official MCP Java SDK): Sūci's tools for agents, under the reader's Library Card. |
 | `suci-eval` | `com.ash.suci.eval` | The Library Exam harness and the leakage suite. |
 | `suci-app` | `com.ash.suci.app` | The server: REST (OpenAPI 3.1), events and wiring of every module. |
+
+`suci-persistence` holds all PostgreSQL code: no other module talks to the database. `suci-core` defines interfaces such as `Directory`, and
+`suci-persistence` implements them. The knowledge graph is in PostgreSQL by default; `graph.provider` in `suci.yaml` switches it to Neptune
+or another SPARQL store through `suci-graph-spi` (ADR-020).
 
 All the logic and every access decision live here. The UI ([suci-ui](https://github.com/suci-platform/suci-ui)) is a back-end-for-frontend only. The ML
 workers ([suci-ml](https://github.com/suci-platform/suci-ml)) are stateless and are called over gRPC.

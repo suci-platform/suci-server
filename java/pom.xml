@@ -14,6 +14,7 @@
   <modules>
     <module>suci-core</module>
     <module>suci-graph-spi</module>
+    <module>suci-persistence</module>
     <module>suci-ontology</module>
     <module>suci-dock</module>
     <module>suci-query</module>

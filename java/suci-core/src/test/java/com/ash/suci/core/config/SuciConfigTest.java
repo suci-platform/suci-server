@@ -76,6 +76,21 @@ class SuciConfigTest {
     }
 
     @Test
+    void theGraphIsInPostgresUnlessConfigured() {
+        assertEquals("postgres", SuciConfig.parse(GOOD, ENV::get).graph().provider());
+        SuciConfig c = SuciConfig.parse(GOOD + """
+                graph:
+                  provider: neptune
+                  options: { endpoint: "https://g:8182", region: "${AWS_REGION:eu-central-1}" }
+                """, ENV::get);
+        assertEquals("neptune", c.graph().provider());
+        assertEquals("eu-central-1", c.graph().options().get("region"));
+        assertFalse(c.graph().toString().contains("https://g"), c.graph().toString());
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD + "graph: { provider: Neptune }", ENV::get));
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD + "graph: { store: neptune }", ENV::get));
+    }
+
+    @Test
     void theSchemaIsSuciAndNotConfigurable() {
         assertEquals("suci", SuciConfig.SCHEMA);
     }

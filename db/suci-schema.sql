@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.1.0');
+INSERT INTO schema_info (version) VALUES ('0.2.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -153,6 +153,74 @@ CREATE TABLE ontology_bindings (
   version_iri   TEXT NOT NULL,                        -- the ontology Edition (owl:versionIRI)
   valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Knowledge graphs (ADR-020): RDF quads in PostgreSQL, the default graph provider. Built for billions of statements: every term is
+-- stored once in a dictionary and a statement is four 64-bit ids (about 70 bytes a row with PostgreSQL's overhead); three covering
+-- index orders answer any bound position with one index range; the quads are hash-partitioned by graph, so vacuum, index builds and
+-- bulk loads run per partition. ltree is NOT used for edges: it holds the Directory (Call Numbers), which is millions of rows, not billions.
+-- Another provider (Neptune, a SPARQL store) is chosen in suci.yaml; these tables then stay empty and graph_outbox feeds that store.
+
+-- The term dictionary: IRIs, blank nodes, literals, quoted triples. Looked up by hash (fixed size, whatever the literal's length).
+CREATE TABLE rdf_terms (
+  term_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind         SMALLINT NOT NULL CHECK (kind IN (1, 2, 3, 4)),     -- 1 IRI, 2 blank node, 3 literal, 4 quoted triple (RDF-star)
+  lexical      TEXT NOT NULL,                       -- the IRI, the blank label, the literal's lexical form, or the triple's ids "s p o"
+  datatype_id  BIGINT REFERENCES rdf_terms(term_id),-- literals only
+  lang         TEXT,                                -- rdf:langString only, lower case
+  term_hash    BYTEA NOT NULL UNIQUE CHECK (octet_length(term_hash) = 16),  -- first 128 bits of SHA-256 of the canonical form
+  CHECK ((kind = 3) = (datatype_id IS NOT NULL)));
+
+-- Named graphs: every quad is in one; access (Library Card) and the Time Machine are decided per graph, in the catalog
+CREATE TABLE rdf_graphs (
+  graph_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  iri          TEXT UNIQUE NOT NULL,                -- urn:dn:... (Edition), urn:kg:... (domain), urn:focus:... (Shelf)
+  tier         TEXT NOT NULL CHECK (tier IN ('EDITION','DOMAIN','SHELF')),
+  card_id      UUID REFERENCES catalog_cards(card_id),            -- the Edition an EDITION graph belongs to
+  ltree_path   ltree,                               -- the Directory node whose ACLs govern the graph
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  dropped_at   TIMESTAMPTZ,                         -- shredded or rebuilt; its quads are deleted
+  CHECK ((tier = 'EDITION') = (card_id IS NOT NULL)));
+CREATE INDEX rdf_graphs_path_gist ON rdf_graphs USING GIST (ltree_path);
+
+-- The statements. Edition graphs are written once; domain and Shelf graphs keep history (tx_from/tx_to) for as-of reads.
+CREATE TABLE rdf_quads (
+  g        BIGINT NOT NULL,                         -- rdf_graphs.graph_id
+  s        BIGINT NOT NULL,                         -- rdf_terms.term_id
+  p        BIGINT NOT NULL,
+  o        BIGINT NOT NULL,
+  tx_from  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  tx_to    TIMESTAMPTZ,                             -- null: current
+  CHECK (tx_to IS NULL OR tx_to > tx_from)
+) PARTITION BY HASH (g);
+DO $$
+BEGIN
+  FOR i IN 0..15 LOOP
+    EXECUTE format('CREATE TABLE rdf_quads_p%s PARTITION OF rdf_quads FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
+  END LOOP;
+END $$;
+-- One current statement per graph; the three access orders, each with the graph last so the scope filter is answered from the index.
+CREATE UNIQUE INDEX rdf_quads_current ON rdf_quads (g, s, p, o) WHERE tx_to IS NULL;
+CREATE INDEX rdf_quads_spo ON rdf_quads (s, p, o, g);
+CREATE INDEX rdf_quads_pos ON rdf_quads (p, o, s, g);
+CREATE INDEX rdf_quads_osp ON rdf_quads (o, s, p, g);
+
+-- The graph outbox: every graph change, in position order. With the PostgreSQL provider it is the history of what was applied (in the
+-- same transaction as the catalog); with another provider the graph-writer lease holder applies it to that store (§8.16).
+CREATE TABLE graph_outbox (
+  position     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  change_id    TEXT UNIQUE NOT NULL,                -- GraphChange.changeId: applying twice has the effect of once
+  kind         TEXT NOT NULL CHECK (kind IN ('CREATE_GRAPH','ADD_QUADS','REMOVE_QUADS','DROP_GRAPH')),
+  graph_iri    TEXT NOT NULL,
+  body         BYTEA NOT NULL,                      -- the change, as RDF (N-Quads, compressed)
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- How far each graph store has applied the outbox (one row per provider in use)
+CREATE TABLE graph_positions (
+  provider     TEXT PRIMARY KEY,
+  position     BIGINT NOT NULL DEFAULT 0,
+  fencing_token BIGINT NOT NULL DEFAULT 0,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now());
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Answer Receipts: an append-only log; Merkle leaves are sealed by the Merkle-log lease holder (§8.16)

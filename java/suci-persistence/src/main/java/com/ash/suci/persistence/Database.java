@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.core.db;
+package com.ash.suci.persistence;
 
 import com.ash.suci.core.config.SuciConfig;
 import com.zaxxer.hikari.HikariConfig;

@@ -1,5 +1,10 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.core.directory;
+package com.ash.suci.persistence;
+
+import com.ash.suci.core.directory.Directory;
+import com.ash.suci.core.directory.DirectoryException;
+import com.ash.suci.core.directory.DirectoryNode;
+import com.ash.suci.core.directory.NodeType;
 
 import com.ash.suci.core.CallNumber;
 import java.sql.Array;
@@ -15,20 +20,20 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 /**
- * The Directory in the Card Catalog (F-DIR-01). A node is added under an existing parent of a type that may hold it; a Library is the only
+ * The {@link Directory} on PostgreSQL ({@code suci.library_nodes}). A node is added under an existing parent of a type that may hold it; a Library is the only
  * root. Reading a subtree is one indexed {@code ltree} query. Safe on every cluster node at once: the database's unique keys decide a race.
  */
-public final class DirectoryStore {
+public final class PgDirectory implements Directory {
 
     private static final String COLUMNS = "node_id, call_number, ltree_path::text, rdn_types, node_type, display_name, created_at";
 
     private final DataSource ds;
 
-    public DirectoryStore(DataSource ds) {
+    public PgDirectory(DataSource ds) {
         this.ds = ds;
     }
 
-    /** Adds a node. Refused: an existing Call Number, a missing parent, a type that may not sit under its parent. */
+    @Override
     public DirectoryNode add(CallNumber cn, NodeType type, String displayName) {
         if (displayName == null || displayName.isBlank()) {
             throw new DirectoryException("a display name is required: " + cn);
@@ -73,7 +78,7 @@ public final class DirectoryStore {
         }
     }
 
-    /** The node at a Call Number. */
+    @Override
     public Optional<DirectoryNode> find(CallNumber cn) {
         try (Connection c = ds.getConnection()) {
             return find(c, cn, false);
@@ -82,12 +87,12 @@ public final class DirectoryStore {
         }
     }
 
-    /** The node and everything under it, root first (ordered by path). */
+    @Override
     public List<DirectoryNode> subtree(CallNumber cn) {
         return query("SELECT " + COLUMNS + " FROM library_nodes WHERE ltree_path <@ ?::ltree ORDER BY ltree_path", cn.ltree());
     }
 
-    /** The nodes directly under a node. */
+    @Override
     public List<DirectoryNode> children(CallNumber cn) {
         return query("SELECT " + COLUMNS + " FROM library_nodes WHERE ltree_path <@ ?::ltree AND nlevel(ltree_path) = ? ORDER BY ltree_path",
                 cn.ltree(), cn.depth() + 1);

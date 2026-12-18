@@ -1,13 +1,16 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.core.directory;
+package com.ash.suci.persistence;
+
+import com.ash.suci.core.directory.Directory;
+import com.ash.suci.core.directory.DirectoryException;
+import com.ash.suci.core.directory.DirectoryNode;
+import com.ash.suci.core.directory.NodeType;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.core.CallNumber;
-import com.ash.suci.core.TestDatabase;
-import com.ash.suci.core.db.SchemaFile;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,15 +23,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-class DirectoryStoreTest {
+class PgDirectoryTest {
 
     static TestDatabase db;
-    static DirectoryStore dir;
+    static Directory dir;
 
     @BeforeAll
     static void build() throws SQLException {
         db = TestDatabase.create();
-        dir = new DirectoryStore(db.ds);
+        dir = new PgDirectory(db.ds);
         dir.add(cn("o=Bank"), NodeType.LIBRARY, "Bank");
         dir.add(cn("ou=Risk,o=Bank"), NodeType.WING, "Risk");
         dir.add(cn("ou=Credit Risk,ou=Risk,o=Bank"), NodeType.STACK, "Credit Risk");

@@ -22,6 +22,15 @@
 - Tests: 30 in `suci-core`. The database tests build a fresh PostgreSQL database from the schema file and are skipped without
   `SUCI_TEST_DB_URL`.
 
+- `suci-persistence`: a new module for all PostgreSQL code. `Database`, `SchemaFile` and the Directory store (`PgDirectory`, implementing
+  core's new `Directory` interface) moved there.
+- The Graph SPI (ADR-020): the RDF model (`Term`, `Quad`), Sūci's SPARQL algebra (`QueryPlan`, `Expr`), and the provider contract
+  (`GraphProvider`, `GraphStore`, `GraphReader`, `GraphWriter`, `GraphScope`, `GraphChange`, `GraphCapabilities`, `GraphPosition`).
+  Providers are found with `ServiceLoader`.
+- `suci.yaml`: an optional `graph` section (`provider`, default `postgres`, and `options`). Option values are never shown.
+- Schema 0.2.0: the graph tables `rdf_terms`, `rdf_graphs`, `rdf_quads` (16 hash partitions, SPO, POS and OSP indexes), `graph_outbox` and
+  `graph_positions`.
+
 ## 0.1.0-SNAPSHOT (Sprint 0, 2026-12-18)
 
 - The skeleton: a Java 25 Maven reactor of eleven modules, on Sūci Lake 0.1.0 and Sūci Tools 0.1.0. A wiring test proves every module and

@@ -17,7 +17,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
  * {@code suci.yaml}: one node's configuration (F-OPS-01). Its path is given explicitly ({@code -Dsuci.config=/abs/suci.yaml}); it is never
- * searched for. Values may use placeholders ({@code ${SUCI_DB_PASSWORD}}, {@code ${key:default}}), resolved by Sūci Tools' one resolver
+ * searched for. Values may use placeholders (quote one that has a default, {@code "${key:default}"}: YAML reads the colon) ({@code ${SUCI_DB_PASSWORD}}, {@code ${key:default}}), resolved by Sūci Tools' one resolver
  * (system properties, then the environment), so secrets stay out of the file. An unknown key is an error, so a typo never passes silently.
  *
  * <pre>
@@ -35,9 +35,13 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * cluster:
  *   heartbeat-seconds: 5
  *   lease-seconds: 15
+ * graph:                           # optional; default: the graph in PostgreSQL
+ *   provider: neptune               # postgres | neptune | oxigraph | graphdb | ...
+ *   options:                        # the provider's own settings (checked by the provider)
+ *     endpoint: https://...:8182
  * </pre>
  */
-public record SuciConfig(Node node, Database database, Lake lake, Cluster cluster) {
+public record SuciConfig(Node node, Database database, Lake lake, Cluster cluster, Graph graph) {
 
     /** The system property that names the file. */
     public static final String PROPERTY = "suci.config";
@@ -79,6 +83,22 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         }
     }
 
+    /** The graph store (ADR-020): a provider name and its own options, which the provider checks against its declared settings. */
+    public record Graph(String provider, Map<String, String> options) {
+        public static final String DEFAULT_PROVIDER = "postgres";
+
+        public Graph {
+            require(provider != null && provider.matches("[a-z][a-z0-9-]*"), "graph.provider must be a lower-case name: " + provider);
+            options = Map.copyOf(options);
+        }
+
+        /** Never shows option values: they may hold credentials. */
+        @Override
+        public String toString() {
+            return "Graph[provider=" + provider + ", options=" + new TreeSet<>(options.keySet()) + "]";
+        }
+    }
+
     /** Reads the file named by {@code -Dsuci.config}. */
     public static SuciConfig load() {
         String path = System.getProperty(PROPERTY);
@@ -106,7 +126,7 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
             throw new SuciConfigException("suci.yaml is not valid YAML: " + e.getMessage());
         }
         Map<String, Object> root = map(doc, "the document");
-        allow(root, "", Set.of("node", "database", "lake", "cluster"));
+        allow(root, "", Set.of("node", "database", "lake", "cluster", "graph"));
         Map<String, Object> n = section(root, "node", Set.of("id", "address"));
         Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size"));
         Map<String, Object> l = section(root, "lake", Set.of("root", "format"));
@@ -116,7 +136,20 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
                 new Database(str(d, "database.url", null, view), str(d, "database.user", null, view),
                         str(d, "database.password", "", view), num(d, "database.pool-size", 10, view)),
                 new Lake(str(l, "lake.root", null, view), str(l, "lake.format", "delta", view)),
-                new Cluster(num(c, "cluster.heartbeat-seconds", 5, view), num(c, "cluster.lease-seconds", 15, view)));
+                new Cluster(num(c, "cluster.heartbeat-seconds", 5, view), num(c, "cluster.lease-seconds", 15, view)),
+                graph(root, view));
+    }
+
+    private static Graph graph(Map<String, Object> root, Function<String, String> view) {
+        if (!root.containsKey("graph")) {
+            return new Graph(Graph.DEFAULT_PROVIDER, Map.of());
+        }
+        Map<String, Object> g = section(root, "graph", Set.of("provider", "options"));
+        Map<String, String> options = new LinkedHashMap<>();
+        if (g.get("options") != null) {
+            map(g.get("options"), "graph.options").forEach((k, v) -> options.put(k, str(Map.of("x", v), "graph.options." + k, null, view, "x")));
+        }
+        return new Graph(str(g, "graph.provider", Graph.DEFAULT_PROVIDER, view), options);
     }
 
     private static Map<String, Object> section(Map<String, Object> root, String name, Set<String> keys) {
@@ -141,7 +174,11 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
     }
 
     private static String str(Map<String, Object> m, String key, String dflt, Function<String, String> view) {
-        Object v = m.get(key.substring(key.indexOf('.') + 1));
+        return str(m, key, dflt, view, key.substring(key.indexOf('.') + 1));
+    }
+
+    private static String str(Map<String, Object> m, String key, String dflt, Function<String, String> view, String field) {
+        Object v = m.get(field);
         if (v == null) {
             require(dflt != null, key + " is required");
             return dflt;
