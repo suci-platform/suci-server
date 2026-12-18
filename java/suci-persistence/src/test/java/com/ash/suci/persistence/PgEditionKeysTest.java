@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.core.keys.EditionKey;
+import com.ash.suci.core.keys.EncryptionMode;
+import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.core.keys.KeyException;
+import com.ash.suci.core.keys.LocalMasterKey;
+import com.ash.suci.core.keys.Protection;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** Edition keys managed in the database: wrapped data keys, policies down the tree, crypto-shredding and legal hold. */
+class PgEditionKeysTest {
+
+    static final CallNumber BANK = CallNumber.parse("o=Bank");
+    static final CallNumber RISK = CallNumber.parse("ou=Risk,o=Bank");
+    static final CallNumber PUBLIC = CallNumber.parse("ou=Public,o=Bank");
+    static final CallNumber POLICY = CallNumber.parse("cn=Credit Policy,ou=Credit,ou=Risk,o=Bank");
+    static final UUID APPROVED = UUID.randomUUID();
+    static TestDatabase db;
+    static PgEditionKeys keys;
+    static final byte[] MASTER = Envelope.newKey();
+
+    @BeforeAll
+    static void build() throws SQLException {
+        db = TestDatabase.create();
+        PgDirectory dir = new PgDirectory(db.ds);
+        dir.add(BANK, NodeType.LIBRARY, "Bank");
+        dir.add(RISK, NodeType.WING, "Risk");
+        dir.add(PUBLIC, NodeType.WING, "Public");
+        dir.add(POLICY.parent(), NodeType.STACK, "Credit");
+        keys = new PgEditionKeys(db.ds, (provider, ref) -> new LocalMasterKey(ref, MASTER));
+        keys.addRing("bank-2026", "LOCAL", "bank-2026.key", BANK, "setup");
+    }
+
+    @AfterAll
+    static void drop() throws SQLException {
+        if (db != null) {
+            db.close();
+        }
+    }
+
+    @Test
+    void aDataKeyIsStoredOnlyWrappedAndOpensTheContent() throws SQLException {
+        EditionKey k = keys.newEditionKey(POLICY);
+        byte[] sealed = Envelope.seal(k.dataKey(), "Limit: 25% of capital".getBytes(StandardCharsets.UTF_8), POLICY + "@1|" + k.keyId());
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
+             var rs = st.executeQuery("SELECT wrapped_key FROM edition_keys WHERE key_id = '" + k.keyId() + "'")) {
+            rs.next();
+            byte[] stored = rs.getBytes(1);
+            assertFalse(java.util.Arrays.equals(stored, k.dataKey()), "never in the clear");
+            assertTrue(stored.length > 32);
+        }
+        assertArrayEquals(k.dataKey(), keys.open(k.keyId()).dataKey());
+        assertEquals("Limit: 25% of capital", new String(Envelope.open(keys.open(k.keyId()).dataKey(), sealed, POLICY + "@1|" + k.keyId()), StandardCharsets.UTF_8));
+        assertThrows(KeyException.class, () -> Envelope.open(k.dataKey(), sealed, POLICY + "@2|" + k.keyId()), "bound to its Edition");
+        assertFalse(k.toString().contains("[B"), "never printed");
+    }
+
+    @Test
+    void policiesInheritTightenFreelyAndLoosenOnlyWithApproval() {
+        assertEquals(EncryptionMode.REQUIRED, keys.modeAt(POLICY), "secure by default");
+        assertThrows(KeyException.class, () -> keys.setMode(PUBLIC, EncryptionMode.NONE, "admin", null));
+        keys.setMode(PUBLIC, EncryptionMode.NONE, "admin", APPROVED);
+        assertEquals(Protection.NONE, keys.decide(PUBLIC.child("cn", "Basel III text"), true, false));
+        assertThrows(KeyException.class, () -> keys.decide(PUBLIC.child("cn", "Staff list"), false, true), "personal data is always encrypted");
+        keys.setMode(RISK, EncryptionMode.REQUIRED, "admin", null);
+        assertEquals(Protection.ENVELOPE, keys.decide(POLICY, false, false));
+    }
+
+    @Test
+    void shreddingWipesTheKeyForGoodButNotUnderLegalHold() throws SQLException {
+        EditionKey held = keys.newEditionKey(POLICY);
+        UUID card = card("cn=Held Policy,ou=Credit,ou=Risk,o=Bank", held.keyId());
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'HELD', 'legal')");
+        }
+        var e = assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", APPROVED));
+        assertTrue(e.getMessage().contains("legal hold"), e.getMessage());
+        assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", null), "needs approval");
+
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO edition_events (card_id, kind, actor, at) VALUES ('" + card + "', 'UNHELD', 'legal', now() + interval '1 second')");
+        }
+        keys.destroy(held.keyId(), "custodian", APPROVED);
+        assertEquals("DESTROYED", keys.state(held.keyId()).orElseThrow());
+        assertThrows(KeyException.class, () -> keys.open(held.keyId()));
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
+             var rs = st.executeQuery("SELECT count(*) FROM edition_events WHERE card_id = '" + card + "' AND kind = 'SHREDDED'")) {
+            rs.next();
+            assertEquals(1, rs.getInt(1), "the Edition records its shredding");
+        }
+    }
+
+    @Test
+    void oneKeyPerDataSubjectAndErasureIsFinal() {
+        EditionKey a = keys.subjectKey("subject:emp-1042", POLICY);
+        assertEquals(a.keyId(), keys.subjectKey("subject:emp-1042", POLICY).keyId());
+        keys.destroy(a.keyId(), "custodian", APPROVED);
+        assertThrows(KeyException.class, () -> keys.subjectKey("subject:emp-1042", POLICY), "an erased subject is not silently re-keyed");
+    }
+
+    private static UUID card(String volume, String keyId) throws SQLException {
+        CallNumber v = CallNumber.parse(volume);
+        new PgDirectory(db.ds).add(v, NodeType.VOLUME, "Held");
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
+             var rs = st.executeQuery("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, protection, key_id, lake_format, "
+                     + "lake_snapshot_ref, edition_graph_uri) SELECT node_id, 1, 'v=1," + volume.replace("'", "''") + "', repeat('a', 64), '\\x00', 'ENVELOPE', '"
+                     + keyId + "', 'delta', 's1', 'urn:g' FROM library_nodes WHERE call_number = '" + v + "' RETURNING card_id")) {
+            rs.next();
+            return rs.getObject(1, UUID.class);
+        }
+    }
+}

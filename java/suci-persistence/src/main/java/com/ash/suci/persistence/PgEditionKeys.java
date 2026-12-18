@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static com.ash.suci.persistence.PgAccessControl.bind;
+
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.keys.EditionKey;
+import com.ash.suci.core.keys.EditionKeys;
+import com.ash.suci.core.keys.EncryptionMode;
+import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.core.keys.KeyException;
+import com.ash.suci.core.keys.MasterKey;
+import com.ash.suci.core.keys.Protection;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.BiFunction;
+import javax.sql.DataSource;
+
+/**
+ * Edition keys in PostgreSQL ({@code key_rings}, {@code edition_keys}, {@code encryption_policies}). Data keys are stored only wrapped;
+ * the master key is resolved per ring (provider, reference) and never stored. Unwrapped keys are not cached: a shredded key stops
+ * opening on every node at once.
+ */
+public final class PgEditionKeys implements EditionKeys {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final DataSource ds;
+    private final BiFunction<String, String, MasterKey> masters;
+
+    /** {@code masters}: (provider, master reference) to the ring's master key (a KMS / HSM client, or a local key file in development). */
+    public PgEditionKeys(DataSource ds, BiFunction<String, String, MasterKey> masters) {
+        this.ds = ds;
+        this.masters = masters;
+    }
+
+    @Override
+    public EncryptionMode modeAt(CallNumber at) {
+        return one("SELECT ep.mode FROM encryption_policies ep JOIN library_nodes n USING (node_id) WHERE n.ltree_path @> ?::ltree "
+                + "ORDER BY nlevel(n.ltree_path) DESC LIMIT 1", rs -> EncryptionMode.valueOf(rs.getString(1)), at.ltree())
+                .orElse(EncryptionMode.REQUIRED);
+    }
+
+    @Override
+    public void setMode(CallNumber node, EncryptionMode mode, String by, UUID changeId) {
+        EncryptionMode inherited = node.depth() > 1 ? modeAt(node.parent()) : EncryptionMode.REQUIRED;
+        if (mode.looserThan(inherited) && changeId == null) {
+            throw new KeyException("loosening encryption from " + inherited + " to " + mode + " at " + node + " needs an approved change");
+        }
+        if (count("INSERT INTO encryption_policies (node_id, mode, set_by, change_id) SELECT node_id, ?, ?, ? FROM library_nodes "
+                + "WHERE ltree_path = ?::ltree ON CONFLICT (node_id) DO UPDATE SET mode = EXCLUDED.mode, set_by = EXCLUDED.set_by, "
+                + "change_id = EXCLUDED.change_id, set_at = now()", mode.name(), by, changeId, node.ltree()) != 1) {
+            throw new KeyException("no such node: " + node);
+        }
+    }
+
+    @Override
+    public Protection decide(CallNumber at, boolean wantEncrypted, boolean personalData) {
+        EncryptionMode mode = modeAt(at);
+        if (personalData) {
+            if (mode == EncryptionMode.NONE) {
+                throw new KeyException("personal data must be encrypted (it could not be erased otherwise); " + at + " has encryption NONE");
+            }
+            return Protection.ENVELOPE;
+        }
+        return switch (mode) {
+            case REQUIRED -> Protection.ENVELOPE;
+            case NONE -> Protection.NONE;
+            case OPTIONAL -> wantEncrypted ? Protection.ENVELOPE : Protection.NONE;
+        };
+    }
+
+    @Override
+    public EditionKey newEditionKey(CallNumber at) {
+        return create(at, "EDITION", null);
+    }
+
+    @Override
+    public EditionKey subjectKey(String subjectRef, CallNumber at) {
+        Optional<String> existing = one("SELECT key_id FROM edition_keys WHERE key_scope = 'SUBJECT' AND subject_ref = ? AND state = 'ACTIVE'",
+                rs -> rs.getString(1), subjectRef);
+        if (existing.isPresent()) {
+            return open(existing.get());
+        }
+        if (one("SELECT 1 FROM edition_keys WHERE key_scope = 'SUBJECT' AND subject_ref = ? AND state = 'DESTROYED'", rs -> 1, subjectRef).isPresent()) {
+            throw new KeyException("this data subject's key was destroyed (erased); new content about them needs a review first");
+        }
+        try {
+            return create(at, "SUBJECT", subjectRef);
+        } catch (KeyException e) {                       // another node created it first: use theirs
+            return open(one("SELECT key_id FROM edition_keys WHERE key_scope = 'SUBJECT' AND subject_ref = ? AND state = 'ACTIVE'",
+                    rs -> rs.getString(1), subjectRef).orElseThrow(() -> e));
+        }
+    }
+
+    private EditionKey create(CallNumber at, String scope, String subject) {
+        record Ring(String id, String provider, String ref) {
+        }
+        Ring ring = one("SELECT ring_id, provider, master_ref FROM key_rings WHERE active AND scope_path @> ?::ltree "
+                + "ORDER BY nlevel(scope_path) DESC, created_at DESC LIMIT 1", rs -> new Ring(rs.getString(1), rs.getString(2), rs.getString(3)), at.ltree())
+                .orElseThrow(() -> new KeyException("no active key ring covers " + at));
+        byte[] id = new byte[16];
+        RANDOM.nextBytes(id);
+        String keyId = "k-" + Base64.getUrlEncoder().withoutPadding().encodeToString(id);
+        byte[] dataKey = Envelope.newKey();
+        byte[] wrapped = masters.apply(ring.provider(), ring.ref()).wrap(dataKey);
+        count("INSERT INTO edition_keys (key_id, ring_id, key_scope, subject_ref, wrapped_key) VALUES (?, ?, ?, ?, ?)",
+                keyId, ring.id(), scope, subject, wrapped);
+        return new EditionKey(keyId, dataKey);
+    }
+
+    @Override
+    public EditionKey open(String keyId) {
+        record Wrapped(byte[] key, String state, String provider, String ref) {
+        }
+        Wrapped w = one("SELECT k.wrapped_key, k.state, r.provider, r.master_ref FROM edition_keys k JOIN key_rings r USING (ring_id) WHERE k.key_id = ?",
+                rs -> new Wrapped(rs.getBytes(1), rs.getString(2), rs.getString(3), rs.getString(4)), keyId)
+                .orElseThrow(() -> new KeyException("no such key: " + keyId));
+        if (!"ACTIVE".equals(w.state())) {
+            throw new KeyException("key " + keyId + " was destroyed: the content it protected is erased");
+        }
+        return new EditionKey(keyId, masters.apply(w.provider(), w.ref()).unwrap(w.key()));
+    }
+
+    @Override
+    public Optional<String> state(String keyId) {
+        return one("SELECT state FROM edition_keys WHERE key_id = ?", rs -> rs.getString(1), keyId);
+    }
+
+    @Override
+    public void destroy(String keyId, String by, UUID changeId) {
+        if (changeId == null) {
+            throw new KeyException("destroying a key needs an approved change");
+        }
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                String state = query(c, "SELECT state FROM edition_keys WHERE key_id = ? FOR UPDATE", rs -> rs.getString(1), keyId)
+                        .stream().findFirst().orElseThrow(() -> new KeyException("no such key: " + keyId));
+                if (!"ACTIVE".equals(state)) {
+                    throw new KeyException("key " + keyId + " is already destroyed");
+                }
+                // a card is held while its latest HELD/UNHELD event is HELD
+                List<String> held = query(c, "SELECT cc.edition_dn FROM catalog_cards cc WHERE cc.key_id = ? AND (SELECT e.kind FROM edition_events e "
+                        + "WHERE e.card_id = cc.card_id AND e.kind IN ('HELD','UNHELD') ORDER BY e.at DESC LIMIT 1) = 'HELD'", rs -> rs.getString(1), keyId);
+                if (!held.isEmpty()) {
+                    throw new KeyException("refused: under legal hold: " + held);
+                }
+                exec(c, "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = ?, change_id = ? "
+                        + "WHERE key_id = ?", by, changeId, keyId);
+                exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) SELECT card_id, 'SHREDDED', ?, jsonb_build_object('keyId', ?::text, "
+                        + "'changeId', ?::text) FROM catalog_cards WHERE key_id = ?", by, keyId, changeId.toString(), keyId);
+                c.commit();
+            } catch (RuntimeException | SQLException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new KeyException("key storage failed: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void addRing(String ringId, String provider, String masterRef, CallNumber scope, String by) {
+        count("INSERT INTO key_rings (ring_id, provider, master_ref, scope_path, created_by) VALUES (?, ?, ?, ?::ltree, ?)",
+                ringId, provider, masterRef, scope.ltree(), by);
+    }
+
+    interface Row<T> {
+        T read(ResultSet rs) throws SQLException;
+    }
+
+    private static <T> List<T> query(Connection c, String sql, Row<T> row, Object... args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            List<T> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(row.read(rs));
+                }
+            }
+            return out;
+        }
+    }
+
+    private static int exec(Connection c, String sql, Object... args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            return ps.executeUpdate();
+        }
+    }
+
+    private <T> Optional<T> one(String sql, Row<T> row, Object... args) {
+        try (Connection c = ds.getConnection()) {
+            return query(c, sql, row, args).stream().findFirst();
+        } catch (SQLException e) {
+            throw new KeyException("key storage failed: " + e.getMessage(), e);
+        }
+    }
+
+    private int count(String sql, Object... args) {
+        try (Connection c = ds.getConnection()) {
+            return exec(c, sql, args);
+        } catch (SQLException e) {
+            throw new KeyException("key storage failed: " + e.getMessage(), e);
+        }
+    }
+}

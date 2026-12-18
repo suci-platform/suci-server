@@ -8,6 +8,15 @@
 - `core.identity`: `Identities`, `UserProfile` (roles, powers and `admin` are the server's decision), `AuthSession`, `Passwords`
   (PBKDF2-HMAC-SHA256, 600,000 iterations, JDK only), `Tokens` (the console's short-lived HS256 tokens; HS256 only).
 - `PgIdentities`; `suci.yaml` gains `auth: { enabled, token-secret, session-hours }` (sign-in on by default; secret ≥ 32 characters).
+- Schema 0.5.0, **edition keys managed in the database** (ADR-013): `key_rings` (master key references only: KMS, HSM, or LOCAL for
+  development; the master key never enters the database), `edition_keys` (one AES-256 data key per Edition, or per data subject, stored
+  only wrapped), `encryption_policies` (REQUIRED / OPTIONAL / NONE per node, inherited; secure default REQUIRED; loosening needs an
+  approved change). `catalog_cards.protection` (ENVELOPE or NONE, fixed at publish). Personal data is always encrypted.
+  `core.keys` (`Envelope`: AES-256-GCM bound to its place; `MasterKey`; `EditionKeys`) and `PgEditionKeys`: crypto-shredding wipes
+  the wrapped key, refused under legal hold or without approval, and records SHREDDED on every Edition it protected.
+- **Visibility windows**: an Edition (signed, fixed) and a document (`volume_windows`, bitemporal) may have an optional effective time
+  and expiry. Readers see the newest Edition already effective; an expired one is hidden, never deleted, and never brings back the one
+  it replaced. `reader_edition(volume, at, known_at)` answers for the Time Machine too.
 - Next: the Spring Boot 3.5 server application (as Drishti's server): `/api/v1/auth/*`, `/api/v1/me`, `/api/v1/shell`, health.
 
 ## Unreleased (Sprint 1)

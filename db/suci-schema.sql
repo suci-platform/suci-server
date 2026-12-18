@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.4.0');
+INSERT INTO schema_info (version) VALUES ('0.5.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -212,16 +212,60 @@ CREATE INDEX library_acl_principal ON library_acl_history (principal_id, node_id
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Editions: immutable rows; "current" is derived, never updated in place
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Edition keys (F-PRIV-01, ADR-013): envelope encryption, managed in this database.
+-- * key_rings: the master keys (KEKs). Only a reference is kept here: the key itself stays in the bank's KMS or HSM (LOCAL: a key file,
+--   development only), so a copy of this database alone opens nothing.
+-- * edition_keys: one random AES-256 data key per Edition (or per data subject), stored only wrapped by its ring's master key.
+--   Crypto-shredding wipes wrapped_key: the Edition's ciphertext in the WORM lake can never be read again; the row stays as the proof.
+-- * encryption_policies: REQUIRED / OPTIONAL / NONE per node, inherited down the tree; a node may tighten, loosening needs approval.
+CREATE TABLE key_rings (
+  ring_id       TEXT PRIMARY KEY,                     -- e.g. bank-risk-2026
+  provider      TEXT NOT NULL CHECK (provider IN ('KMS','HSM','LOCAL')),
+  master_ref    TEXT NOT NULL,                        -- the KMS key ARN / HSM label / local key file name; never the key
+  scope_path    ltree NOT NULL,                       -- the subtree whose new Editions it wraps (the deepest ring wins)
+  active        BOOLEAN NOT NULL DEFAULT TRUE,        -- rotation: a new ring for new keys; old keys stay readable
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by    TEXT NOT NULL);
+CREATE INDEX key_rings_scope ON key_rings USING GIST (scope_path);
+
+CREATE TABLE edition_keys (
+  key_id        TEXT PRIMARY KEY,                     -- 128 random bits, base64url
+  ring_id       TEXT NOT NULL REFERENCES key_rings(ring_id),
+  key_scope     TEXT NOT NULL CHECK (key_scope IN ('EDITION','SUBJECT')),
+  subject_ref   TEXT,                                 -- the data subject, for SUBJECT keys (erasure of one person everywhere)
+  algorithm     TEXT NOT NULL DEFAULT 'AES-256-GCM',
+  wrapped_key   BYTEA,                                -- the data key wrapped by the ring's master key (IV and tag included)
+  state         TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (state IN ('ACTIVE','DESTROYED')),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  destroyed_at  TIMESTAMPTZ,
+  destroyed_by  TEXT,
+  change_id     UUID,                                 -- the approved admin_changes row that authorised the destruction
+  CHECK ((key_scope = 'SUBJECT') = (subject_ref IS NOT NULL)),
+  CHECK ((state = 'ACTIVE') = (wrapped_key IS NOT NULL)),
+  CHECK ((state = 'DESTROYED') = (destroyed_at IS NOT NULL AND destroyed_by IS NOT NULL)));
+CREATE UNIQUE INDEX edition_keys_subject ON edition_keys (subject_ref) WHERE key_scope = 'SUBJECT' AND state = 'ACTIVE';
+
+CREATE TABLE encryption_policies (
+  node_id       UUID PRIMARY KEY REFERENCES library_nodes(node_id),
+  mode          TEXT NOT NULL CHECK (mode IN ('REQUIRED','OPTIONAL','NONE')),
+  set_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  set_by        TEXT NOT NULL,
+  change_id     UUID);                                -- loosening (e.g. REQUIRED -> NONE below) carries an approved change
+
 CREATE TABLE catalog_cards (
   card_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),   -- a document is exactly one Volume: it belongs to one node only
   version_num        INT  NOT NULL CHECK (version_num > 0),
   edition_dn         TEXT UNIQUE NOT NULL,
-  valid_from         TIMESTAMPTZ, valid_to TIMESTAMPTZ,  -- effective dates from the document
+  effective_at       TIMESTAMPTZ,                        -- optional: readers see it only from then (null: from publication)
+  expires_at         TIMESTAMPTZ,                        -- optional: readers stop seeing it then; it is hidden, never deleted
   committed_at       TIMESTAMPTZ NOT NULL DEFAULT now(), -- transaction time
   sha256             TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   signature          BYTEA NOT NULL,                     -- ML-DSA + Ed25519
-  key_id             TEXT NOT NULL,                      -- envelope key (crypto-shredding)
+  protection         TEXT NOT NULL CHECK (protection IN ('ENVELOPE','NONE')),   -- decided at publish, signed, never changed
+  key_id             TEXT REFERENCES edition_keys(key_id),                     -- the Edition's data key (crypto-shredding)
+  CHECK ((protection = 'ENVELOPE') = (key_id IS NOT NULL)),
   lake_format        TEXT NOT NULL CHECK (lake_format IN ('delta','iceberg')),
   lake_snapshot_ref  TEXT NOT NULL,
   classification     TEXT NOT NULL DEFAULT 'INTERNAL',
@@ -229,7 +273,44 @@ CREATE TABLE catalog_cards (
   extracted_meta     JSONB NOT NULL DEFAULT '{}',
   edition_graph_uri  TEXT NOT NULL,
   domain_kg_uris     TEXT[] NOT NULL DEFAULT '{}',
+  CHECK (expires_at IS NULL OR effective_at IS NULL OR expires_at > effective_at),
   UNIQUE (volume_node_id, version_num));
+
+-- Visibility windows (owner's rule): a document (Volume) and each Edition may have an optional effective time, before which readers do not
+-- see it, and an optional expiry, after which they do not see it. Nothing is deleted: Curators, auditors, the Time Machine and Exam Rooms
+-- still see every Edition. An Edition's window is signed with it (fixed); a document's window can change, so it is kept bitemporally.
+CREATE TABLE volume_windows (
+  volume_node_id UUID NOT NULL REFERENCES library_nodes(node_id),
+  effective_at  TIMESTAMPTZ,
+  expires_at    TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL,
+  PRIMARY KEY (volume_node_id, tx_from),
+  CHECK (expires_at IS NULL OR effective_at IS NULL OR expires_at > effective_at),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX volume_windows_current ON volume_windows (volume_node_id) WHERE tx_to IS NULL;
+
+-- Inside a window at a time: null bounds are open.
+CREATE FUNCTION visible_at(effective TIMESTAMPTZ, expires TIMESTAMPTZ, at TIMESTAMPTZ) RETURNS BOOLEAN
+  LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+  $$ SELECT (effective IS NULL OR effective <= at) AND (expires IS NULL OR expires > at) $$;
+
+-- The Edition a reader sees of a document at a time, as the system knew it then (known_at): among the Editions committed by known_at, the
+-- newest one already effective at `at`. If that one has expired, or the document's own window is shut, the reader sees nothing: an expired
+-- Edition never brings back the one it replaced. A Curator view uses catalog_cards directly.
+CREATE FUNCTION reader_edition(volume UUID, at TIMESTAMPTZ, known_at TIMESTAMPTZ) RETURNS UUID
+  LANGUAGE sql STABLE PARALLEL SAFE AS
+$$
+  WITH newest AS (
+    SELECT card_id, effective_at, expires_at FROM catalog_cards
+     WHERE volume_node_id = volume AND committed_at <= known_at AND (effective_at IS NULL OR effective_at <= at)
+     ORDER BY version_num DESC LIMIT 1)
+  SELECT n.card_id FROM newest n
+   WHERE visible_at(n.effective_at, n.expires_at, at)
+     AND NOT EXISTS (SELECT 1 FROM volume_windows w WHERE w.volume_node_id = volume
+                        AND w.tx_from <= known_at AND (w.tx_to IS NULL OR w.tx_to > known_at)
+                        AND NOT visible_at(w.effective_at, w.expires_at, at))
+$$;
 
 -- Lifecycle as events: supersession, quarantine, release, holds, shredding
 CREATE TABLE edition_events (
