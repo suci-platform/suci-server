@@ -72,7 +72,7 @@ data source, and for psql use `PGOPTIONS='-c search_path=suci' psql -d suci`.
 
 ## Status
 
-Sprint 0 is a skeleton: modules, wiring and the build. Release 1 begins in Sprint 1 (January 2027) with the Directory, the Card Catalog
+Sprint 0 is a skeleton: modules, wiring and the build. Release 1 continues with the Directory, the Card Catalog
 and the ingestion saga.
 
 ## Licence
