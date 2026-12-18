@@ -26,8 +26,9 @@
   core's new `Directory` interface) moved there.
 - The Graph SPI (ADR-020): the RDF model (`Term`, `Quad`), Sūci's SPARQL algebra (`QueryPlan`, `Expr`), and the provider contract
   (`GraphProvider`, `GraphStore`, `GraphReader`, `GraphWriter`, `GraphScope`, `GraphChange`, `GraphCapabilities`, `GraphPosition`).
-  Providers are found with `ServiceLoader`.
-- `suci.yaml`: an optional `graph` section (`provider`, default `postgres`, and `options`). Option values are never shown.
+  Providers are found with `ServiceLoader`, on the class path or as **plugins**: one folder per plugin in `graph.plugins-dir`, each in
+  its own class loader. A test builds a plugin jar at test time and loads it.
+- `suci.yaml`: an optional `graph` section (`provider`, default `postgres`; `plugins-dir`, absolute; and `options`). Option values are never shown.
 - Schema 0.2.0: the graph tables `rdf_terms`, `rdf_graphs`, `rdf_quads` (16 hash partitions, SPO, POS and OSP indexes), `graph_outbox` and
   `graph_positions`.
 

@@ -81,9 +81,12 @@ class SuciConfigTest {
         SuciConfig c = SuciConfig.parse(GOOD + """
                 graph:
                   provider: neptune
+                  plugins-dir: /opt/suci/plugins
                   options: { endpoint: "https://g:8182", region: "${AWS_REGION:eu-central-1}" }
                 """, ENV::get);
         assertEquals("neptune", c.graph().provider());
+        assertEquals("/opt/suci/plugins", c.graph().pluginsDir());
+        assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD + "graph: { provider: neo4j, plugins-dir: plugins }", ENV::get));
         assertEquals("eu-central-1", c.graph().options().get("region"));
         assertFalse(c.graph().toString().contains("https://g"), c.graph().toString());
         assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD + "graph: { provider: Neptune }", ENV::get));
