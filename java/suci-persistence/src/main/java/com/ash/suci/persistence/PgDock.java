@@ -1,0 +1,331 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static com.ash.suci.persistence.PgAccessControl.bind;
+
+import com.ash.suci.core.CallNumber;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import javax.sql.DataSource;
+
+/**
+ * The Receiving Dock's storage (F-DOCK-01, §8.7): acquisitions, the saga's steps done ({@code saga_steps}, the outbox), the shared work
+ * queue ({@code work_queue}, claimed with {@code FOR UPDATE SKIP LOCKED}; a claim not finished in time returns to the queue), progress
+ * events ({@code progress_events}) and what extraction found ({@code extractions}).
+ *
+ * <p>A step is finished by {@link #finish}: in one transaction it records the step (once: a second finish of the same step changes
+ * nothing), writes the step's results, the progress event and the next step's work, and closes the claim, but only while the claim is
+ * still this node's (a node that lost its claim to a timeout cannot finish a step another node now owns).
+ */
+public final class PgDock {
+
+    public static final String KIND = "dock.step";
+
+    /** Work claimed from the queue. */
+    public record Work(long id, String payloadJson, int attempts) {
+    }
+
+    public record Step(String step, Instant doneAt, String node, String detailJson) {
+    }
+
+    public record Acquisition(UUID id, UUID cardId, UUID volumeId, CallNumber volume, String editionDn, String acquiredBy, String state,
+            Instant createdAt, Instant finishedAt, String error, Map<String, Step> steps) {
+    }
+
+    public record Event(long id, Instant at, String bodyJson) {
+    }
+
+    public record Extraction(int tier, int ordinal, String kind, String label, String valueJson, String spanRef) {
+    }
+
+    /** Writes a step's results in the step's transaction. */
+    public interface Results {
+        void write(Connection c) throws SQLException;
+    }
+
+    /** This node's claim ran out and another node took the work: what this node did is discarded. */
+    public static final class LostClaim extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        public LostClaim(long work) {
+            super("work " + work + " was taken over by another node");
+        }
+    }
+
+    private final DataSource ds;
+
+    public PgDock(DataSource ds) {
+        this.ds = ds;
+    }
+
+    /**
+     * Inside the Edition's commit: the acquisition, the steps already done ({@code done}: step to detail JSON), their progress events,
+     * and the work for {@code next}.
+     */
+    public static void start(Connection c, UUID acquisition, UUID card, UUID volume, String by, String node, Map<String, String> done,
+            String next) throws SQLException {
+        exec(c, "INSERT INTO acquisitions (acquisition_id, card_id, volume_node_id, acquired_by) VALUES (?, ?, ?, ?)", acquisition, card, volume, by);
+        for (Map.Entry<String, String> d : done.entrySet()) {
+            exec(c, "INSERT INTO saga_steps (card_id, step, node_id, detail) VALUES (?, ?, ?, ?::jsonb)", card, d.getKey(), node, d.getValue());
+            event(c, acquisition, "{\"step\":\"" + d.getKey() + "\",\"state\":\"DONE\",\"node\":\"" + node + "\",\"detail\":" + d.getValue() + "}");
+        }
+        enqueue(c, acquisition, card, next);
+    }
+
+    /** The next piece of work this node may do, if any: ready work, or work whose claim ran out. */
+    public Optional<Work> claim(String node, Duration lease) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'CLAIMED', claimed_by = ?, attempts = attempts + 1, "
+                    + "claim_expires = now() + make_interval(secs => ?) WHERE work_id = (SELECT work_id FROM work_queue WHERE kind = ? AND "
+                    + "((state = 'READY' AND available_at <= now()) OR (state = 'CLAIMED' AND claim_expires < now())) ORDER BY work_id "
+                    + "FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, payload::text, attempts")) {
+                bind(ps, node, (double) lease.toSeconds(), KIND);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(new Work(rs.getLong(1), rs.getString(2), rs.getInt(3))) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    /**
+     * Finishes a step (see the class comment). {@code next}: the following step, or null when this was the last (the acquisition is
+     * then DONE). Returns false when the step had been done already (its results are not written again).
+     */
+    public boolean finish(Work work, String node, UUID acquisition, UUID card, String step, String detailJson, Results results, String next) {
+        return tx(c -> {
+            int mine;
+            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL "
+                    + "WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ?")) {
+                bind(ps, work.id(), node);
+                mine = ps.executeUpdate();
+            }
+            if (mine != 1) {
+                throw new LostClaim(work.id());
+            }
+            int fresh = run(c, "INSERT INTO saga_steps (card_id, step, node_id, detail) VALUES (?, ?, ?, ?::jsonb) ON CONFLICT DO NOTHING",
+                    card, step, node, detailJson);
+            if (fresh == 0) {
+                return false;
+            }
+            results.write(c);
+            event(c, acquisition, "{\"step\":\"" + step + "\",\"state\":\"DONE\",\"node\":\"" + node + "\",\"detail\":" + detailJson + "}");
+            if (next != null) {
+                enqueue(c, acquisition, card, next);
+            } else {
+                exec(c, "UPDATE acquisitions SET state = 'DONE', finished_at = now() WHERE acquisition_id = ?", acquisition);
+                event(c, acquisition, "{\"state\":\"DONE\"}");
+            }
+            return true;
+        });
+    }
+
+    /** A step failed: retried after {@code retryAfter} while attempts remain; otherwise the acquisition fails. */
+    public void failed(Work work, String node, UUID acquisition, String step, String error, boolean retry, Duration retryAfter) {
+        tx(c -> {
+            String reason = error == null ? "failed" : error.length() > 2000 ? error.substring(0, 2000) : error;
+            if (retry) {
+                exec(c, "UPDATE work_queue SET state = 'READY', claimed_by = NULL, claim_expires = NULL, error = ?, "
+                        + "available_at = now() + make_interval(secs => ?) WHERE work_id = ? AND claimed_by = ?", reason, (double) retryAfter.toSeconds(),
+                        work.id(), node);
+                event(c, acquisition, json("step", step, "state", "RETRY", "node", node, "error", reason, "attempt", work.attempts()));
+            } else {
+                exec(c, "UPDATE work_queue SET state = 'FAILED', finished_at = now(), error = ? WHERE work_id = ?", reason, work.id());
+                exec(c, "UPDATE acquisitions SET state = 'FAILED', finished_at = now(), error = ? WHERE acquisition_id = ?", step + ": " + reason, acquisition);
+                event(c, acquisition, json("step", step, "state", "FAILED", "node", node, "error", reason));
+                event(c, acquisition, json("state", "FAILED", "error", step + ": " + reason));
+            }
+            return null;
+        });
+    }
+
+    /** A step has begun on a node (progress only). */
+    public void started(UUID acquisition, String step, String node) {
+        tx(c -> {
+            event(c, acquisition, json("step", step, "state", "STARTED", "node", node));
+            return null;
+        });
+    }
+
+    public List<Event> events(UUID acquisition, long after, int limit) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT event_id, at, body::text FROM progress_events WHERE stream = ? AND event_id > ? "
+                    + "ORDER BY event_id LIMIT ?")) {
+                bind(ps, "dock:" + acquisition, after, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Event> out = new ArrayList<>();
+                    while (rs.next()) {
+                        out.add(new Event(rs.getLong(1), rs.getTimestamp(2).toInstant(), rs.getString(3)));
+                    }
+                    return out;
+                }
+            }
+        });
+    }
+
+    public Optional<Acquisition> acquisition(UUID id) {
+        List<Acquisition> one = list("a.acquisition_id = ?", 1, id);
+        return one.isEmpty() ? Optional.empty() : Optional.of(one.getFirst());
+    }
+
+    public Optional<Acquisition> acquisitionOf(UUID card) {
+        List<Acquisition> one = list("a.card_id = ?", 1, card);
+        return one.isEmpty() ? Optional.empty() : Optional.of(one.getFirst());
+    }
+
+    /** The newest acquisitions by a person, or into a Volume. */
+    public List<Acquisition> recent(String by, UUID volume, int limit) {
+        return by != null ? list("a.acquired_by = ?", limit, by) : list("a.volume_node_id = ?", limit, volume);
+    }
+
+    private List<Acquisition> list(String where, int limit, Object arg) {
+        return tx(c -> {
+            Map<UUID, Acquisition> out = new LinkedHashMap<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT a.acquisition_id, a.card_id, a.volume_node_id, v.call_number, cc.edition_dn, "
+                    + "a.acquired_by, a.state, a.created_at, a.finished_at, a.error FROM acquisitions a JOIN library_nodes v ON v.node_id = a.volume_node_id "
+                    + "JOIN catalog_cards cc ON cc.card_id = a.card_id WHERE " + where + " ORDER BY a.created_at DESC LIMIT ?")) {
+                bind(ps, arg, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        UUID id = rs.getObject(1, UUID.class);
+                        out.put(id, new Acquisition(id, rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), CallNumber.parse(rs.getString(4)),
+                                rs.getString(5), rs.getString(6), rs.getString(7), instant(rs.getTimestamp(8)), instant(rs.getTimestamp(9)),
+                                rs.getString(10), new LinkedHashMap<>()));
+                    }
+                }
+            }
+            for (Acquisition a : out.values()) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT step, done_at, node_id, detail::text FROM saga_steps WHERE card_id = ? ORDER BY done_at")) {
+                    bind(ps, a.cardId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            a.steps().put(rs.getString(1), new Step(rs.getString(1), instant(rs.getTimestamp(2)), rs.getString(3), rs.getString(4)));
+                        }
+                    }
+                }
+            }
+            return new ArrayList<>(out.values());
+        });
+    }
+
+    /** Replaces what a tier found for an Edition (in the step's transaction): running a tier again gives exactly its new result. */
+    public static void writeExtractions(Connection c, UUID card, int tier, List<Extraction> rows) throws SQLException {
+        exec(c, "DELETE FROM extractions WHERE card_id = ? AND tier = ?", card, (short) tier);
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO extractions (card_id, tier, ordinal, kind, label, value, span_ref) "
+                + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)")) {
+            for (Extraction e : rows) {
+                bind(ps, card, (short) tier, e.ordinal(), e.kind(), e.label(), e.valueJson(), e.spanRef());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    public List<Extraction> extractions(UUID card) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT tier, ordinal, kind, label, value::text, span_ref FROM extractions WHERE card_id = ? "
+                    + "ORDER BY tier, ordinal")) {
+                bind(ps, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Extraction> out = new ArrayList<>();
+                    while (rs.next()) {
+                        out.add(new Extraction(rs.getInt(1), rs.getInt(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6)));
+                    }
+                    return out;
+                }
+            }
+        });
+    }
+
+    /** The Edition's PUBLISHED event (the saga's last step). */
+    public static void published(Connection c, UUID card, String actor, String detailJson) throws SQLException {
+        exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) VALUES (?, 'PUBLISHED', ?, ?::jsonb)", card, actor, detailJson);
+    }
+
+    private static void enqueue(Connection c, UUID acquisition, UUID card, String step) throws SQLException {
+        exec(c, "INSERT INTO work_queue (kind, partition_key, payload) VALUES (?, ?, ?::jsonb)", KIND, card.toString(),
+                "{\"acquisition\":\"" + acquisition + "\",\"card\":\"" + card + "\",\"step\":\"" + step + "\"}");
+        exec(c, "SELECT pg_notify('suci_work', ?)", KIND);
+    }
+
+    private static void event(Connection c, UUID acquisition, String bodyJson) throws SQLException {
+        exec(c, "INSERT INTO progress_events (stream, body) VALUES (?, ?::jsonb)", "dock:" + acquisition, bodyJson);
+    }
+
+    /** A flat JSON object from name, value pairs (strings escaped; numbers as they are). */
+    static String json(Object... kv) {
+        StringBuilder b = new StringBuilder("{");
+        for (int i = 0; i < kv.length; i += 2) {
+            if (i > 0) {
+                b.append(',');
+            }
+            b.append('"').append(kv[i]).append("\":");
+            Object v = kv[i + 1];
+            if (v instanceof Number) {
+                b.append(v);
+            } else {
+                b.append('"');
+                for (char ch : String.valueOf(v).toCharArray()) {
+                    if (ch == '"' || ch == '\\') {
+                        b.append('\\').append(ch);
+                    } else if (ch < 0x20) {
+                        b.append(String.format("\\u%04x", (int) ch));
+                    } else {
+                        b.append(ch);
+                    }
+                }
+                b.append('"');
+            }
+        }
+        return b.append('}').toString();
+    }
+
+    private static Instant instant(Timestamp t) {
+        return t == null ? null : t.toInstant();
+    }
+
+    private static void exec(Connection c, String sql, Object... args) throws SQLException {
+        run(c, sql, args);
+    }
+
+    private static int run(Connection c, String sql, Object... args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            if (sql.startsWith("SELECT")) {
+                ps.execute();
+                return 0;
+            }
+            return ps.executeUpdate();
+        }
+    }
+
+    interface Work2<T> {
+        T run(Connection c) throws SQLException;
+    }
+
+    private <T> T tx(Work2<T> work) {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                T out = work.run(c);
+                c.commit();
+                return out;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Dock storage failed: " + e.getMessage(), e);
+        }
+    }
+}

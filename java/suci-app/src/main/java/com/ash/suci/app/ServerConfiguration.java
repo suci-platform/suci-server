@@ -23,6 +23,10 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import com.ash.suci.app.dock.DockService;
+import com.ash.suci.app.dock.DockWorkers;
+import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.persistence.PgDock;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.editions.EditionSettings;
 import com.ash.suci.app.editions.LocalMasterKeys;
@@ -114,6 +118,33 @@ public class ServerConfiguration {
             LOG.info("Created the development key ring 'dev-local' over the whole installation (master key {}/dev-local.key)", settings.keysDir());
         }
         return new EditionService(editions, keys, lake, signer, config.node().id(), settings.maxBytes(), java.time.Clock.systemUTC());
+    }
+
+    @Bean
+    PgDock dockStore(DataSource ds) {
+        return new PgDock(ds);
+    }
+
+    @Bean
+    Tier1 tier1(Environment env) {
+        String extra = env.getProperty("suci.dock.terms-file", "");
+        return Tier1.standard(env.getProperty("suci.dock.control-ids", ""), extra.isBlank() ? null : java.nio.file.Path.of(extra));
+    }
+
+    @Bean
+    DockService dockService(EditionService editions, PgDock dock, Tier1 tier1, SuciConfig config) {
+        return new DockService(editions, dock, tier1, config.node().id());
+    }
+
+    @Bean
+    DockWorkers dockWorkers(DockService dock, Environment env) {
+        int workers = Integer.parseInt(env.getProperty("suci.dock.workers", "4").strip());
+        if (workers < 0 || workers > 64) {
+            throw new IllegalStateException("suci.dock.workers must be between 0 and 64: " + workers);
+        }
+        return new DockWorkers(dock, workers, java.time.Duration.ofMillis(Long.parseLong(env.getProperty("suci.dock.poll-millis", "1000").strip())),
+                java.time.Duration.ofSeconds(Long.parseLong(env.getProperty("suci.dock.claim-seconds", "120").strip())),
+                Integer.parseInt(env.getProperty("suci.dock.max-attempts", "5").strip()));
     }
 
     @Bean

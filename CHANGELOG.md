@@ -66,6 +66,17 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **The Receiving Dock** (Sprint 4: F-DOCK-01, F-EXT-01; schema 0.11.0): every Edition arrives as an acquisition and runs the saga
+  (authorize, resolve, commit, extract, validate, graph, index, publish). Authorize and commit happen on arrival, in the card's
+  transaction with the acquisition and its first queued step; extract and publish are shared work (`work_queue`, `FOR UPDATE SKIP
+  LOCKED`) that any node takes, recorded once in `saga_steps` with their results; a claim left by a stopped node is taken over, and the
+  stopped node can no longer finish it. Steps not built yet are reported as planned with their sprint. Progress is stored
+  (`progress_events`) and served as JSON or Server-Sent Events, resumable with `Last-Event-ID` on any node. `/api/v1/acquisitions`,
+  `/api/v1/acquisitions/{id}`, `/{id}/events`, `/api/v1/editions/{card}/extracts`. Tested with 30 acquisitions across the cluster kit:
+  all done, the steps spread over the three nodes.
+- **Tier 1 extraction** (`suci-dock`): front matter, Markdown tables, identifiers kept only when their check digits hold (LEI, ISIN, IBAN;
+  BIC where named; control ids), dictionary terms by Aho-Corasick (built-in banking dictionary plus `suci.dock.terms-file`) and money
+  amounts; bit-identical on re-run; about 34,000 pages a second on 24 cores.
 - The sitemap marks each page not built yet with the sprint that builds it (`planned:`); the shell model carries it (`planned` on menu
   items and tiles), so the console never links to a page that fails.
 - **Editions in Sūci Lake, signed and sealed** (Sprint 3: F-LAKE-01/02, F-TRU-01, F-PRIV-01; schema 0.10.0): `POST /api/v1/editions`

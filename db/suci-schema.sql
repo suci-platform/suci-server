@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.10.0');
+INSERT INTO schema_info (version) VALUES ('0.11.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -331,6 +331,42 @@ CREATE TABLE catalog_cards (
   domain_kg_uris     TEXT[] NOT NULL DEFAULT '{}',
   CHECK (expires_at IS NULL OR effective_at IS NULL OR expires_at > effective_at),
   UNIQUE (volume_node_id, version_num));
+
+-- The Receiving Dock (F-DOCK-01, §8.7): every Edition arrives as an acquisition and runs the saga's steps. Committing the Edition to the lake
+-- is the point of truth and happens on arrival; the later steps are rows in work_queue that any node takes. A step done is recorded once in
+-- saga_steps, in the same transaction as its results and the next step's work: a step retried after a crash finds its row and does
+-- nothing twice. Progress is written to progress_events (stream dock:<acquisition id>), so a watcher resumes on any node.
+CREATE TABLE acquisitions (
+  acquisition_id  UUID PRIMARY KEY,
+  card_id         UUID UNIQUE NOT NULL REFERENCES catalog_cards(card_id),
+  volume_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
+  acquired_by     TEXT NOT NULL,
+  state           TEXT NOT NULL DEFAULT 'RUNNING' CHECK (state IN ('RUNNING','DONE','FAILED')),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at     TIMESTAMPTZ,
+  error           TEXT);
+CREATE INDEX acquisitions_by ON acquisitions (acquired_by, created_at DESC);
+CREATE INDEX acquisitions_volume ON acquisitions (volume_node_id, created_at DESC);
+
+CREATE TABLE saga_steps (
+  card_id     UUID NOT NULL REFERENCES catalog_cards(card_id),
+  step        TEXT NOT NULL CHECK (step IN ('authorize','resolve','commit','extract','validate','graph','index','publish')),
+  done_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  node_id     TEXT NOT NULL,                          -- the node that did it
+  detail      JSONB NOT NULL DEFAULT '{}',
+  PRIMARY KEY (card_id, step));
+
+-- What extraction found (F-EXT-01): a projection of the Edition, rebuilt by running its tier again (never edited by hand)
+CREATE TABLE extractions (
+  card_id     UUID NOT NULL REFERENCES catalog_cards(card_id),
+  tier        SMALLINT NOT NULL CHECK (tier IN (1, 2, 3)),
+  ordinal     INT NOT NULL,                           -- the order the tier reported them: the same on every run
+  kind        TEXT NOT NULL CHECK (kind IN ('FRONTMATTER','TABLE','IDENTIFIER','TERM','AMOUNT')),
+  label       TEXT NOT NULL,                          -- the key, identifier scheme, concept or currency
+  value       JSONB NOT NULL,
+  span_ref    TEXT NOT NULL,                          -- char=start,end into the Edition's text (RFC 5147)
+  PRIMARY KEY (card_id, tier, ordinal));
+CREATE INDEX extractions_find ON extractions (kind, label);
 
 -- Visibility windows (owner's rule): a document (Volume) and each Edition may have an optional effective time, before which readers do not
 -- see it, and an optional expiry, after which they do not see it. Nothing is deleted: Curators, auditors, the Time Machine and Exam Rooms

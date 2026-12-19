@@ -1,0 +1,55 @@
+# The built-in Tier 1 dictionary: banking and regulatory terms, each with the concept it names (tab-separated). A site adds its own with
+# suci.dock.terms-file; the ontology's labels replace this list when ontologies arrive (Sprint 7).
+Common Equity Tier 1	suci:CET1Capital
+CET1	suci:CET1Capital
+Tier 1 capital	suci:Tier1Capital
+Additional Tier 1	suci:AT1Capital
+Tier 2 capital	suci:Tier2Capital
+risk-weighted assets	suci:RiskWeightedAssets
+RWA	suci:RiskWeightedAssets
+leverage ratio	suci:LeverageRatio
+liquidity coverage ratio	suci:LiquidityCoverageRatio
+LCR	suci:LiquidityCoverageRatio
+net stable funding ratio	suci:NetStableFundingRatio
+NSFR	suci:NetStableFundingRatio
+large exposure	suci:LargeExposure
+large exposures	suci:LargeExposure
+counterparty credit risk	suci:CounterpartyCreditRisk
+credit risk	suci:CreditRisk
+market risk	suci:MarketRisk
+operational risk	suci:OperationalRisk
+liquidity risk	suci:LiquidityRisk
+interest rate risk in the banking book	suci:IRRBB
+IRRBB	suci:IRRBB
+credit valuation adjustment	suci:CVA
+CVA	suci:CVA
+expected credit loss	suci:ExpectedCreditLoss
+ECL	suci:ExpectedCreditLoss
+probability of default	suci:ProbabilityOfDefault
+loss given default	suci:LossGivenDefault
+exposure at default	suci:ExposureAtDefault
+collateral	suci:Collateral
+haircut	suci:Haircut
+haircuts	suci:Haircut
+netting agreement	suci:NettingAgreement
+non-bank financial	suci:NonBankFinancialInstitution
+unsecured limit	suci:UnsecuredLimit
+risk appetite	suci:RiskAppetite
+stress test	suci:StressTest
+stress testing	suci:StressTest
+model risk	suci:ModelRisk
+know your customer	suci:KYC
+KYC	suci:KYC
+anti-money laundering	suci:AML
+AML	suci:AML
+Basel III	suci:BaselIII
+CRR	suci:CRR
+CRD	suci:CRD
+DORA	suci:DORA
+OSFI	suci:OSFI
+Guideline B-13	suci:OSFI-B13
+Guideline E-23	suci:OSFI-E23
+SEC Rule 17a-4	suci:SEC17a4
+GDPR	suci:GDPR
+Credit Risk Committee	suci:CreditRiskCommittee
+Chief Risk Officer	suci:ChiefRiskOfficer

@@ -80,11 +80,22 @@ public final class PgEditions {
      * number, writes the Edition to the lake and returns its card. Anything {@code make} throws leaves no card.
      */
     public Card commit(Volume volume, IntFunction<NewCard> make) {
+        return commit(volume, make, (c, card) -> {
+        });
+    }
+
+    /** What else must be recorded with the card, in its transaction (the Dock's acquisition and first steps). */
+    public interface AfterCard {
+        void run(Connection c, NewCard card) throws SQLException;
+    }
+
+    /** As {@link #commit(Volume, IntFunction)}, with {@code after} run in the card's transaction: both are recorded, or neither. */
+    public Card commit(Volume volume, IntFunction<NewCard> make, AfterCard after) {
         // first in line on this node, then in the cluster: at most one connection per Library per node waits for the cluster lock
         java.util.concurrent.locks.ReentrantLock local = LOCAL.computeIfAbsent(volume.libraryId(), k -> new java.util.concurrent.locks.ReentrantLock(true));
         local.lock();
         try {
-            return commitLocked(volume, make);
+            return commitLocked(volume, make, after);
         } finally {
             local.unlock();
         }
@@ -92,7 +103,7 @@ public final class PgEditions {
 
     private static final java.util.concurrent.ConcurrentHashMap<UUID, java.util.concurrent.locks.ReentrantLock> LOCAL = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private Card commitLocked(Volume volume, IntFunction<NewCard> make) {
+    private Card commitLocked(Volume volume, IntFunction<NewCard> make, AfterCard after) {
         UUID id = tx(c -> {
             try (PreparedStatement lock = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended('suci-lake-editions:' || ?, 0))")) {
                 bind(lock, volume.libraryId().toString());
@@ -115,9 +126,10 @@ public final class PgEditions {
                         n.collectedMetaJson());
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
-                    return rs.getObject(1, UUID.class);
                 }
             }
+            after.run(c, n);
+            return n.cardId();
         });
         return card(id).orElseThrow();
     }

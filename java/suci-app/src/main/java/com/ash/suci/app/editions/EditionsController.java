@@ -43,16 +43,22 @@ public class EditionsController {
     private final Authority authority;
     private final Entitlements entitlements;
     private final PgAudit audit;
+    private final com.ash.suci.app.dock.DockService dock;
 
-    public EditionsController(EditionService editions, Authority authority, Entitlements entitlements, PgAudit audit) {
+    public EditionsController(EditionService editions, Authority authority, Entitlements entitlements, PgAudit audit,
+            com.ash.suci.app.dock.DockService dock) {
+        this.dock = dock;
         this.editions = editions;
         this.authority = authority;
         this.entitlements = entitlements;
         this.audit = audit;
     }
 
-    /** The request body is the document itself; its Content-Type is kept with it. */
-    @PostMapping(path = "/api/v1/editions", consumes = MediaType.ALL_VALUE)
+    /**
+     * The request body is the document itself; its Content-Type is kept with it. Every Edition arrives through the Receiving Dock: it is
+     * committed now and its later steps (extraction, publication) follow; the answer names the acquisition and its progress stream.
+     */
+    @PostMapping(path = {"/api/v1/editions", "/api/v1/acquisitions"}, consumes = MediaType.ALL_VALUE)
     public ResponseEntity<Map<String, Object>> publish(@RequestParam("volume") String volume,
             @RequestParam(name = "fileName", required = false) String fileName,
             @RequestParam(name = "effectiveAt", required = false) String effectiveAt,
@@ -74,10 +80,14 @@ public class EditionsController {
             throw new SuciException(ErrorCode.TOO_LARGE, "an Edition may hold up to " + editions.maxBytes() + " bytes; this one has " + length);
         }
         PgEditions.Volume v = editions.volume(at);
-        PgEditions.Card card = editions.publish(who, v, new EditionService.Upload(body, contentType, fileName, instant("effectiveAt", effectiveAt),
+        var acquired = dock.acquire(who, v, new EditionService.Upload(body, contentType, fileName, instant("effectiveAt", effectiveAt),
                 instant("expiresAt", expiresAt), encrypt, personalData, subject, classification));
+        PgEditions.Card card = acquired.card();
         audit.record(who, "edition.publish", card.editionDn(), "ALLOWED", false);
-        return ResponseEntity.status(HttpStatus.CREATED).body(view(card));
+        Map<String, Object> out = view(card);
+        out.put("acquisition", Map.of("acquisitionId", acquired.acquisition(), "state", "RUNNING",
+                "status", "/api/v1/acquisitions/" + acquired.acquisition(), "stream", "/api/v1/acquisitions/" + acquired.acquisition() + "/events"));
+        return ResponseEntity.status(HttpStatus.CREATED).body(out);
     }
 
     /** A Volume's Editions as cards (no content): readers get the one in effect; curators every one. */
@@ -115,6 +125,28 @@ public class EditionsController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString())
                 .header("Suci-Edition", card.editionDn()).header("Suci-Sha256", card.sha256()).header("X-Content-Type-Options", "nosniff")
                 .header(HttpHeaders.CACHE_CONTROL, "no-store").body(opened.content());
+    }
+
+    /** What extraction found in an Edition (Tier 1 now): the same reach as its content. */
+    @GetMapping("/api/v1/editions/{card}/extracts")
+    public Map<String, Object> extracts(@PathVariable("card") String cardId, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        PgEditions.Card card = visible(who, cardId);
+        boolean privileged = authority.rolesAt(who, card.volume()).contains("system-admin");
+        audit.record(who, "content.read", card.editionDn() + " extracts", "ALLOWED", privileged);
+        List<Map<String, Object>> rows = new java.util.ArrayList<>();
+        for (var e : dock.store().extractions(card.cardId())) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("tier", e.tier());
+            m.put("kind", e.kind());
+            m.put("label", e.label());
+            m.put("value", com.ash.suci.app.dock.DockJson.parse(e.valueJson()));
+            m.put("span", e.spanRef());
+            rows.add(m);
+        }
+        Map<String, Object> out = view(card);
+        out.put("extracts", rows);
+        return out;
     }
 
     @GetMapping("/api/v1/editions/{card}/verify")

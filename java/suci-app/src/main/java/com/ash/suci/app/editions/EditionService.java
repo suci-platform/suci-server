@@ -102,6 +102,12 @@ public final class EditionService {
 
     /** Publishes the next Edition of {@code volume}, acquired by {@code who}. */
     public PgEditions.Card publish(String who, PgEditions.Volume volume, Upload given) {
+        return publish(who, volume, given, (c, card) -> {
+        });
+    }
+
+    /** As {@link #publish(String, PgEditions.Volume, Upload)}, recording {@code after} in the card's transaction (the Dock's saga). */
+    public PgEditions.Card publish(String who, PgEditions.Volume volume, Upload given, PgEditions.AfterCard after) {
         Upload u = new Upload(given.content(), given.contentType(), given.fileName(), micros(given.effectiveAt()), micros(given.expiresAt()),
                 given.encrypt(), given.personalData(), given.subject(), given.classification());   // as PostgreSQL keeps them, so the card matches
         if (u.content() == null || u.content().length == 0) {
@@ -184,7 +190,7 @@ public final class EditionService {
                 return new PgEditions.NewCard(cardId, dn, u.effectiveAt(), u.expiresAt(), sha256, signature, signer.keyId(), manifest,
                         protection.name(), key == null ? null : key.keyId(), lake.format(), LakeEditions.ref(volume.libraryId(), lakeVersion),
                         classification, graphUri(dn), meta);
-            });
+            }, after);
         } catch (KeyException e) {
             throw new SuciException(ErrorCode.UNAVAILABLE, "the Edition's key could not be made: " + e.getMessage());
         }

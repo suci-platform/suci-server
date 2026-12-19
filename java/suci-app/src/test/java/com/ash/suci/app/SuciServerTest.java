@@ -82,7 +82,7 @@ class SuciServerTest {
             ac.addPrincipal("ted", PrincipalKind.USER, "Ted Newcomer");
             ac.addPrincipal("lib-sys", PrincipalKind.USER, "System Admin of one Library");
             ac.addPrincipal("suci-dev-admin", PrincipalKind.USER, "An account that happens to have the stand-in's name");
-            for (String v : List.of("Limits Policy", "Staff File", "Shred Me", "Tampered")) {
+            for (String v : List.of("Limits Policy", "Staff File", "Shred Me", "Tampered", "Counterparty Policy", "Scanned Policy", "Twice")) {
                 dir.add(CallNumber.parse("cn=" + v + ",ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, v);
             }
             ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
@@ -571,5 +571,114 @@ class SuciServerTest {
         pool.shutdown();
         org.junit.jupiter.api.Assertions.assertEquals(6, lakeRefs.size(), "one lake commit per Edition: " + lakeRefs);
         org.junit.jupiter.api.Assertions.assertTrue(versions.size() == 6, "no version taken twice: " + versions);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------- Receiving Dock
+
+    static final String COUNTERPARTY = "cn=Counterparty Policy,ou=Credit,ou=Risk,o=Bank";
+    static final String POLICY_MD = """
+            ---
+            title: Counterparty Credit Policy
+            owner: Chief Risk Officer
+            ---
+            # Counterparty Credit Policy
+
+            The unsecured limit for a non-bank financial group is EUR 50,000,000. Counterparty credit risk is reported to the
+            Credit Risk Committee. Our LEI is HWUPKR0MPOU8FGXBT394; collateral ISIN US0378331005. Control KC-1042 tests this.
+
+            | Tier | Limit |
+            |---|---|
+            | A | EUR 50m |
+            """;
+
+    com.fasterxml.jackson.databind.JsonNode publishDoc(String volume, String text, String type) throws Exception {
+        return json.readTree(mvc.perform(post("/api/v1/acquisitions").param("volume", volume).header("Authorization", bearer("wes"))
+                .contentType(MediaType.parseMediaType(type)).content(text.getBytes(StandardCharsets.UTF_8)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+    }
+
+    com.fasterxml.jackson.databind.JsonNode awaitAcquisition(String id) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            var a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + id).header("Authorization", bearer("wes"))).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString());
+            if (!"RUNNING".equals(a.get("state").asText())) {
+                return a;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("acquisition " + id + " did not finish");
+    }
+
+    static com.fasterxml.jackson.databind.JsonNode step(com.fasterxml.jackson.databind.JsonNode acquisition, String name) {
+        for (var s : acquisition.get("steps")) {
+            if (s.get("step").asText().equals(name)) {
+                return s;
+            }
+        }
+        throw new AssertionError("no step " + name);
+    }
+
+    @Test
+    void anAcquisitionRunsTheSagaAndExtractsWhatTheDocumentSays() throws Exception {
+        var e = publishDoc(COUNTERPARTY, POLICY_MD, "text/markdown");
+        String acq = e.get("acquisition").get("acquisitionId").asText();
+        var a = awaitAcquisition(acq);
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", a.get("state").asText(), a.toString());
+        for (String s : List.of("authorize", "commit", "extract", "publish")) {
+            org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, s).get("state").asText(), s);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("S8", step(a, "graph").get("planned").asText(), "steps not built yet say when they come");
+        org.junit.jupiter.api.Assertions.assertEquals("PLANNED", step(a, "index").get("state").asText());
+        var found = step(a, "extract").get("detail").get("found");
+        org.junit.jupiter.api.Assertions.assertTrue(found.get("IDENTIFIER").asInt() >= 3 && found.get("AMOUNT").asInt() >= 2, found.toString());
+
+        String card = e.get("cardId").asText();
+        var x = json.readTree(mvc.perform(get("/api/v1/editions/" + card + "/extracts").header("Authorization", bearer("priya")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("extracts").toString();
+        org.junit.jupiter.api.Assertions.assertTrue(x.contains("HWUPKR0MPOU8FGXBT394") && x.contains("US0378331005") && x.contains("KC-1042"), x);
+        org.junit.jupiter.api.Assertions.assertTrue(x.contains("\"amount\":\"50000000\"") && x.contains("suci:UnsecuredLimit"), x);
+        org.junit.jupiter.api.Assertions.assertTrue(x.contains("\"label\":\"title\"") && x.contains("Counterparty Credit Policy"));
+        mvc.perform(get("/api/v1/editions/" + card + "/extracts").header("Authorization", bearer("ted"))).andExpect(status().isNotFound());
+
+        var events = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + acq + "/events").header("Authorization", bearer("wes"))
+                .accept(MediaType.APPLICATION_JSON)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", events.get(events.size() - 1).get("body").get("state").asText());
+        long firstId = events.get(0).get("id").asLong();
+        mvc.perform(get("/api/v1/acquisitions/" + acq + "/events").param("after", String.valueOf(firstId)).header("Authorization", bearer("wes"))
+                .accept(MediaType.APPLICATION_JSON)).andExpect(jsonPath("$.length()").value(events.size() - 1));
+
+        // the same events, live, resumed from an id as a reconnecting browser does
+        var started = mvc.perform(get("/api/v1/acquisitions/" + acq + "/events").header("Authorization", bearer("wes"))
+                .header("Last-Event-ID", String.valueOf(firstId)).accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+        started.getAsyncResult(10_000);
+        String sse = started.getResponse().getContentAsString();
+        org.junit.jupiter.api.Assertions.assertTrue(sse.contains("event:progress") && sse.contains("\"state\":\"DONE\"") && !sse.contains("id:" + firstId + "\n"), sse);
+    }
+
+    @Test
+    void theSameDocumentAlwaysExtractsTheSame() throws Exception {
+        String twice = "cn=Twice,ou=Credit,ou=Risk,o=Bank";
+        var a = awaitAcquisition(publishDoc(twice, POLICY_MD, "text/markdown").get("acquisition").get("acquisitionId").asText());
+        var b = awaitAcquisition(publishDoc(twice, POLICY_MD, "text/markdown").get("acquisition").get("acquisitionId").asText());
+        org.junit.jupiter.api.Assertions.assertEquals(step(a, "extract").get("detail").get("resultSha256").asText(),
+                step(b, "extract").get("detail").get("resultSha256").asText(), "Tier 1 is bit-identical on re-run (FR-05)");
+    }
+
+    @Test
+    void whatTier1CannotReadWaitsForTier2AndOnlyTheirOwnersFollowAcquisitions() throws Exception {
+        var e = publishDoc("cn=Scanned Policy,ou=Credit,ou=Risk,o=Bank", "%PDF-1.7 not text", "application/pdf");
+        String acq = e.get("acquisition").get("acquisitionId").asText();
+        var a = awaitAcquisition(acq);
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", a.get("state").asText());
+        var d = step(a, "extract").get("detail");
+        org.junit.jupiter.api.Assertions.assertTrue(d.get("skipped").asBoolean() && d.get("warnings").toString().contains("Tier 2"), d.toString());
+        mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("ted"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("cora"))).andExpect(status().isOk());   // writes there
+        mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("aud"))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/acquisitions").header("Authorization", bearer("wes"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].acquisitionId", hasItem(acq)));
+        mvc.perform(get("/api/v1/acquisitions").param("volume", COUNTERPARTY).header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
     }
 }

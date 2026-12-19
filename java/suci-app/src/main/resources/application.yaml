@@ -58,6 +58,14 @@ suci:
   editions:
     max-bytes: ${SUCI_EDITIONS_MAX_BYTES:16777216}       # the largest Edition accepted (16 MiB)
     work-dir: ${SUCI_EDITIONS_WORK_DIR:}                 # local folder for files handed to the lake; blank: <suci.home>/work
+  dock:
+    # The Receiving Dock (F-DOCK-01): its steps are shared work any node takes; Tier 1 extraction is deterministic.
+    workers: ${SUCI_DOCK_WORKERS:4}                      # virtual threads on this node taking Dock steps (0: this node takes none)
+    poll-millis: ${SUCI_DOCK_POLL_MILLIS:1000}           # how often idle workers look for work queued by other nodes
+    claim-seconds: ${SUCI_DOCK_CLAIM_SECONDS:120}        # a claimed step not finished by then returns to the queue (its node stopped)
+    max-attempts: ${SUCI_DOCK_MAX_ATTEMPTS:5}            # tries before an acquisition fails
+    control-ids: ${SUCI_DOCK_CONTROL_IDS:}               # the bank's control-id pattern (blank: \b(?:CTRL|CTL|KC)-\d{2,6}\b)
+    terms-file: ${SUCI_DOCK_TERMS_FILE:}                 # more Tier 1 terms: a file of "term<TAB>concept" lines
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)
