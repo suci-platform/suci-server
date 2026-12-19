@@ -14,6 +14,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -104,6 +105,49 @@ public final class PgIdentities implements Identities {
     @Override
     public void endSession(String sessionId) {
         count("UPDATE auth_sessions SET ended_at = now() WHERE session_id = ? AND ended_at IS NULL", sessionId);
+    }
+
+    @Override
+    public boolean seedIfEmpty(String username, String displayName, String password, List<String> roles) {
+        String hash = Passwords.hash(password);                      // slow on purpose: before the transaction
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (Statement st = c.createStatement()) {
+                    st.execute("SELECT pg_advisory_xact_lock(hashtext('suci.identity.seed'))");   // one node seeds; the others then see it
+                    try (ResultSet rs = st.executeQuery("SELECT EXISTS (SELECT 1 FROM principal_passwords)")) {
+                        rs.next();
+                        if (rs.getBoolean(1)) {
+                            c.rollback();
+                            return false;
+                        }
+                    }
+                }
+                exec(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES (?, 'USER', ?) "
+                        + "ON CONFLICT (principal_id) DO UPDATE SET active = TRUE, deactivated_at = NULL", username, displayName);
+                exec(c, "INSERT INTO principal_passwords (principal_id, hash) VALUES (?, ?)", username, hash);
+                for (String role : roles) {                          // the whole installation: the empty path contains every node
+                    exec(c, "INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) "
+                            + "VALUES (?, ?, ''::ltree, now(), 'system:seed')", username, role);
+                }
+                exec(c, "INSERT INTO audit_log (principal_id, action, target, outcome, detail, node_id) VALUES ('system', 'user.seeded', ?, 'ALLOWED', "
+                        + "'{\"why\":\"the first administrator: no account had a password\"}'::jsonb, 'seed')", username);
+                c.commit();
+                return true;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IdentityException("seeding the first administrator failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static void exec(Connection c, String sql, Object... args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            ps.executeUpdate();
+        }
     }
 
     private static AuthSession session(ResultSet rs) throws SQLException {

@@ -27,4 +27,15 @@ public interface Identities {
 
     /** Ends a session (sign-out). */
     void endSession(String sessionId);
+
+    /**
+     * Creates the first administrator when no account has a password yet (as Drishti's seed admin): the user, its password and its roles
+     * over the whole installation. Safe when several nodes start at once: only one creates it. Returns true when it did.
+     */
+    boolean seedIfEmpty(String username, String displayName, String password, java.util.List<String> roles);
+
+    /** Whether the account still signs in with this password (the production profile refuses published passwords). */
+    default boolean signsInWith(String username, String password) {
+        return verify(username, password).isPresent();
+    }
 }

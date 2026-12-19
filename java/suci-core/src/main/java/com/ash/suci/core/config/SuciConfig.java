@@ -2,9 +2,6 @@
 package com.ash.suci.core.config;
 
 import com.ash.suci.tools.settings.Placeholders;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,8 +13,11 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
- * {@code suci.yaml}: one node's configuration (F-OPS-01). Its path is given explicitly ({@code -Dsuci.config=/abs/suci.yaml}); it is never
- * searched for. Values may use placeholders (quote one that has a default, {@code "${key:default}"}: YAML reads the colon) ({@code ${SUCI_DB_PASSWORD}}, {@code ${key:default}}), resolved by Sūci Tools' one resolver
+ * One node's configuration (F-OPS-01): the {@code suci.*} properties, managed as Drishti's server manages {@code drishti.*}: defaults in
+ * the server's {@code application.yaml} with {@code ${SUCI_...:default}} placeholders, then the site's {@code application.local.yaml}, then the
+ * settings files ({@code -Dsuci.settings.file=/abs/base.ini,/abs/secrets.ini}, a later file wins), then environment and command line
+ * (Spring's own order). The server binds them and calls {@link #fromProperties}; {@link #parse} reads the same keys from YAML (tools, tests).
+ * Values may use placeholders (quote one that has a default, {@code "${key:default}"}: YAML reads the colon) ({@code ${SUCI_DB_PASSWORD}}, {@code ${key:default}}), resolved by Sūci Tools' one resolver
  * (system properties, then the environment), so secrets stay out of the file. An unknown key is an error, so a typo never passes silently.
  *
  * <pre>
@@ -44,8 +44,11 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  */
 public record SuciConfig(Node node, Database database, Lake lake, Cluster cluster, Graph graph, Auth auth) {
 
-    /** The system property that names the file. */
-    public static final String PROPERTY = "suci.config";
+    /** The prefix of every Sūci server property. */
+    public static final String PREFIX = "suci";
+
+    /** The sections, under {@link #PREFIX}. */
+    public static final Set<String> SECTIONS = Set.of("node", "database", "lake", "cluster", "graph", "auth");
 
     /** The PostgreSQL schema every Sūci object lives in (ADR-019); never public, and not configurable. */
     public static final String SCHEMA = "suci";
@@ -119,22 +122,28 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         }
     }
 
-    /** Reads the file named by {@code -Dsuci.config}. */
-    public static SuciConfig load() {
-        String path = System.getProperty(PROPERTY);
-        require(path != null && !path.isBlank(), "set -D" + PROPERTY + "=/absolute/path/suci.yaml");
-        Path p = Path.of(path);
-        require(p.isAbsolute(), PROPERTY + " must be an absolute path: " + path);
-        return load(p, null);
-    }
-
-    /** Reads a file; {@code view} resolves placeholders (null: system properties, then the environment). */
-    public static SuciConfig load(Path file, Function<String, String> view) {
-        try {
-            return parse(Files.readString(file), view);
-        } catch (IOException e) {
-            throw new SuciConfigException("cannot read " + file + ": " + e.getMessage());
+    /**
+     * From flat properties under {@code suci.}, without the prefix ({@code node.id}, {@code database.pool-size}, {@code graph.options.endpoint}),
+     * as Spring binds them. Blank values count as unset (an unset {@code ${VAR:}} placeholder); keys outside the sections are not this record's.
+     */
+    public static SuciConfig fromProperties(Map<String, String> flat) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : new java.util.TreeMap<>(flat).entrySet()) {
+            String[] parts = e.getKey().split("\\.", 2);
+            if (parts.length < 2 || !SECTIONS.contains(parts[0]) || e.getValue() == null || e.getValue().isBlank()) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> section = (Map<String, Object>) root.computeIfAbsent(parts[0], k -> new LinkedHashMap<String, Object>());
+            if (parts[0].equals("graph") && parts[1].startsWith("options.")) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> options = (Map<String, Object>) section.computeIfAbsent("options", k -> new LinkedHashMap<String, Object>());
+                options.put(parts[1].substring("options.".length()), e.getValue());
+            } else {
+                section.put(parts[1], e.getValue());
+            }
         }
+        return build(root, null);
     }
 
     /** Parses the text of a {@code suci.yaml}. */
@@ -146,7 +155,11 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
             throw new SuciConfigException("suci.yaml is not valid YAML: " + e.getMessage());
         }
         Map<String, Object> root = map(doc, "the document");
-        allow(root, "", Set.of("node", "database", "lake", "cluster", "graph", "auth"));
+        return build(root, view);
+    }
+
+    private static SuciConfig build(Map<String, Object> root, Function<String, String> view) {
+        allow(root, "", SECTIONS);
         Map<String, Object> n = section(root, "node", Set.of("id", "address"));
         Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size"));
         Map<String, Object> l = section(root, "lake", Set.of("root", "format"));

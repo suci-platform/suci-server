@@ -5,23 +5,31 @@ import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.cluster.Cluster;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.identity.Identities;
+import com.ash.suci.app.settings.SecretFiles;
 import com.ash.suci.persistence.Database;
+import com.ash.suci.persistence.PgConfigOverrides;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgCluster;
 import com.ash.suci.persistence.PgIdentities;
+import java.util.Map;
 import javax.sql.DataSource;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.core.env.Environment;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** The server's parts: its configuration ({@code -Dsuci.config}), the database pool and the PostgreSQL stores. */
+/** The server's parts: its configuration (the {@code suci.*} properties), the database pool and the PostgreSQL stores. */
 @Configuration
 public class ServerConfiguration {
 
+    /** The {@code suci.*} properties (application.yaml, the site file, the settings files, environment, command line), checked. */
     @Bean
     @ConditionalOnMissingBean
-    SuciConfig suciConfig() {
-        return SuciConfig.load();
+    SuciConfig suciConfig(Environment env) {
+        Map<String, String> flat = Binder.get(env).bind(SuciConfig.PREFIX, Bindable.mapOf(String.class, String.class)).orElse(Map.of());
+        return SuciConfig.fromProperties(SecretFiles.resolve(flat));
     }
 
     @Bean(destroyMethod = "close")
@@ -40,6 +48,11 @@ public class ServerConfiguration {
     @ConditionalOnMissingBean
     AccessControl accessControl(DataSource ds) {
         return new PgAccessControl(ds);
+    }
+
+    @Bean
+    PgConfigOverrides configOverrides(DataSource ds) {
+        return new PgConfigOverrides(ds);
     }
 
     @Bean

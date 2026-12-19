@@ -109,4 +109,24 @@ class SuciConfigTest {
     void theSchemaIsSuciAndNotConfigurable() {
         assertEquals("suci", SuciConfig.SCHEMA);
     }
+
+    @Test
+    void bindsFlatPropertiesAsSpringGivesThem() {
+        SuciConfig c = SuciConfig.fromProperties(Map.of("node.id", "suci-2", "node.address", "http://suci-2:19490",
+                "database.url", "jdbc:postgresql://db/suci", "database.user", "suci", "database.password", "",
+                "lake.root", "/data/lake", "graph.options.endpoint", "bolt://g:7687", "graph.plugins-dir", "",
+                "auth.token-secret", "0123456789abcdef0123456789abcdef-x", "settings.file", "/etc/suci/base.ini"));
+        assertEquals("suci-2", c.node().id());
+        assertEquals("", c.database().password(), "a blank ${VAR:} is unset");
+        assertEquals("bolt://g:7687", c.graph().options().get("endpoint"));
+        assertEquals(null, c.graph().pluginsDir());
+        assertTrue(c.auth().enabled());
+    }
+
+    @Test
+    void aTypoInAPropertyIsRefused() {
+        var e = assertThrows(SuciConfigException.class, () -> SuciConfig.fromProperties(Map.of("node.id", "n", "database.url", "jdbc:postgresql://d/s",
+                "database.user", "u", "lake.root", "/l", "database.poolsize", "4", "auth.enabled", "false")));
+        assertTrue(e.getMessage().contains("database.poolsize"), e.getMessage());
+    }
 }

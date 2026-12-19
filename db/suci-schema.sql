@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.5.0');
+INSERT INTO schema_info (version) VALUES ('0.6.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -182,6 +182,23 @@ CREATE TABLE admin_changes (
   CHECK (decided_by IS NULL OR decided_by <> proposed_by));    -- four eyes
 
 -- The audit log: every admin action and access decision; append-only, sealed into the Merkle log like receipts
+-- Admin override rows (as Drishti's drishti_override, scope setting): a setting an administrator changed in Admin > Configuration, approved
+-- by a second administrator (admin_changes, kind setting.change). Never a file. A row replaces the files' value below every launch setting:
+-- a settings file, a system property, an environment variable or an argument still wins, so a row never overrides what the operator
+-- launched with. Server keys (suci.*) are read at the next start; console keys (console.*) reach the console at its next start. A reset
+-- ends the row (tx_to) and the file's value is in force again; every earlier value stays and can be restored. Never a secret.
+CREATE TABLE config_overrides (
+  key           TEXT NOT NULL CHECK (key ~ '^(suci|console)\.[a-z0-9_.-]+$'),
+  value         TEXT NOT NULL,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  proposed_by   TEXT NOT NULL,
+  approved_by   TEXT NOT NULL,
+  change_id     UUID NOT NULL REFERENCES admin_changes(change_id),
+  PRIMARY KEY (key, tx_from),
+  CHECK (approved_by <> proposed_by),                 -- four eyes
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX config_overrides_current ON config_overrides (key) WHERE tx_to IS NULL;
+
 CREATE TABLE audit_log (
   audit_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   at            TIMESTAMPTZ NOT NULL DEFAULT now(),

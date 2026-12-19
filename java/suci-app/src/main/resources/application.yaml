@@ -1,18 +1,73 @@
-# Spring Boot settings of the Sūci server; Sūci's own settings are in suci.yaml (-Dsuci.config).
-server:
-  port: ${SUCI_PORT:19490}   # Sūci's own range (19xxx): Drishti uses 17480 (console), 17580 (QA console), 18480 (server)
-  shutdown: graceful
+# Sūci Server configuration, managed as Drishti's server manages its own.
+# Precedence (low -> high), as Drishti's:
+#   this file (in the jar) < application.local.yaml in the install folder (suci.home) < Admin override rows (config_overrides: changed in
+#   Admin > Configuration, approved by a second administrator, read at start) < the settings files (-Dsuci.settings.file=/abs/base.ini,
+#   /abs/secrets.ini, applied as system properties; a later file wins; an explicit -D beats every file) < environment variables < --arguments.
+# Two kinds of environment variable: named placeholders (SUCI_DB_URL in ${...} below) and Spring's relaxed names for any key
+# (SUCI_DATABASE_URL for suci.database.url; SUCI_CLUSTER_HEARTBEATSECONDS for suci.cluster.heartbeat-seconds).
+# Named resources: [db.catalog] and [lake.editions] sections of a settings file move the database and the lake.
+# Secrets (passwords, token secrets) belong only in secrets.ini, a <key>-file twin or the environment; the server shows them as ••••.
+# What is in effect, and where each value came from: GET /api/v1/admin/settings (Admin > Configuration).
 spring:
   application:
-    name: suci-server
+    name: suci-server        # the application's name in logs and metrics
+  main:
+    banner-mode: off         # no Spring banner at start
   threads:
     virtual:
-      enabled: true          # Java 25 virtual threads for every request
+      enabled: true          # every request runs on a Java 25 virtual thread
   mvc:
     problemdetails:
-      enabled: true
+      enabled: true          # refusals as RFC 9457 problem JSON (with Sūci's SUC-nnnn code)
+  config:
+    import:
+      - optional:file:${suci.home:.}/application.local.yaml   # the site's own overrides, key by key; never committed
+server:
+  port: ${SUCI_PORT:19490}   # Sūci's own range (19xxx): Drishti uses 17480 (console), 17580 (QA console), 18480 (server)
+  shutdown: graceful         # finish requests in flight on a stop
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health      # Spring's own health; Sūci's are /api/v1/health/live and /ready
+
+suci:
+  home: ${SUCI_HOME:.}                                   # the install folder: application.local.yaml is read from it
+  # The profile (as Drishti's drishti.profile): blank = development; production refuses to start with sign-in off, a short token
+  # secret, or an account that still signs in with its published password (suchi-dev-admin / suchi-dev-admin123). The console reads the same name.
+  profile: ${SUCI_PROFILE:}
+  node:
+    id: ${SUCI_NODE_ID:suci-1}                           # unique in the cluster: 1-63 lower-case letters, digits or '-'
+    address: ${SUCI_NODE_ADDRESS:http://127.0.0.1:19490}  # how the console and the other nodes reach this one
+  database:
+    # the named database "catalog" (as Drishti's [db.<name>] sections): [db.catalog] url= / user= / password= in a settings file move it;
+    # the variables still work under it. password-file= (or db.catalog.password-file) names a mounted secret file instead.
+    url: ${db.catalog.url:${SUCI_DB_URL:jdbc:postgresql://127.0.0.1:5432/suci}}   # PostgreSQL 17+ with pgvector; schema suci only (ADR-019)
+    user: ${db.catalog.user:${SUCI_DB_USER:suci}}
+    password: ${db.catalog.password:${SUCI_DB_PASSWORD:}}   # secret: secrets.ini ([db.catalog] password=...) or the environment
+    password-file: ${db.catalog.password-file:${SUCI_DB_PASSWORD_FILE:}}   # a file whose first line is the password (a mounted secret)
+    pool-size: ${SUCI_DB_POOL_SIZE:10}                   # connections per node (1..500)
+  lake:
+    root: ${lake.editions.root:${SUCI_LAKE_ROOT:./data/lake}}   # the named lake "editions" ([lake.editions] root=): a folder, s3://, abfss://, gs://
+    format: ${SUCI_LAKE_FORMAT:delta}                    # delta | iceberg
+  cluster:
+    heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
+    lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)
+  graph:
+    provider: ${SUCI_GRAPH_PROVIDER:postgres}            # postgres (built in) | a plugin's name (neo4j, neptune, ...)
+    plugins-dir: ${SUCI_GRAPH_PLUGINS_DIR:}              # absolute folder of graph plugins (blank: none)
+    # options: { endpoint: ... }                         # the provider's own settings ([suci.graph.options] in a settings file)
+  identity:
+    # On first start with no account that has a password, create a development administrator (as Drishti's drishti-dev-admin):
+    # system-admin, library-admin, curator and compliance-officer over the whole installation. Change its password at once.
+    # Never under the production profile; turn off with SUCI_SEED_ADMIN=false.
+    seed-admin: ${SUCI_SEED_ADMIN:true}
+    seed-username: ${SUCI_SEED_USERNAME:suchi-dev-admin}  # with SUCI_SEED_USERNAME / SUCI_SEED_PASSWORD set: the first administrator you chose
+    seed-password: ${SUCI_SEED_PASSWORD:suchi-dev-admin123}  # secret; only this built-in default is "published" (refused in production)
+    seed-display-name: Sūci dev admin
+    seed-roles: system-admin,library-admin,curator,compliance-officer
+  auth:
+    enabled: ${SUCI_AUTH:true}                           # false: development only, every call acts as the development user
+    token-secret: ${SUCI_TOKEN_SECRET:}                  # secret, shared with the console (its auth.token_secret); at least 32 characters
+    token-secret-file: ${SUCI_TOKEN_SECRET_FILE:}        # or a file whose first line is it (a mounted secret)
+    session-hours: ${SUCI_SESSION_HOURS:10}              # how long a sign-in lasts (1..24)

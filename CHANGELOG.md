@@ -25,6 +25,19 @@
   `MeController` (`/api/v1/me`), `ShellController` (`/api/v1/shell`: menus and tiles decided by the person's powers from
   `shell/sitemap.yaml`), `ClusterController` (`/api/v1/cluster`, `Suci-Cluster-Epoch`), `HealthController` (live, ready),
   `ApiExceptionHandler` (problem JSON with `SUC-nnnn` codes, as Drishti's `DRS-nnnn`). 7 end-to-end tests on PostgreSQL.
+- **Settings managed as Drishti's** (docs/CONFIGURATION.md): `suci.*` properties in `application.yaml` with `${SUCI_...:default}`
+  placeholders; precedence application.yaml < `application.local.yaml` (install folder) < **Admin override rows** < settings files
+  (`-Dsuci.settings.file=/abs/base.ini,/abs/secrets.ini`, applied first thing in `main`, printed with secrets as ••••) < environment
+  (named placeholders and Spring's relaxed names) < arguments. **Named resources** `[db.catalog]`, `[lake.editions]`; secrets'
+  **`<key>-file` twins** (mounted secrets). `SuciConfig.fromProperties` binds them (the `-Dsuci.config` YAML file is gone).
+- Schema 0.6.0: `config_overrides`, Admin override rows written only through `admin_changes` with four eyes (`PgConfigOverrides`),
+  loaded at start by `OverrideRows` (an EnvironmentPostProcessor) just below the environment; never a secret, the node, the database,
+  sign-in or the profile. `GET /api/v1/admin/settings` lists every setting with its value and origin; `POST .../changes` proposes,
+  `POST .../changes/{id}/approve` approves (another administrator with change.approve); `GET /api/v1/console/settings` serves the console's rows.
+- **The development administrator `suchi-dev-admin` / `suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`): created on the first
+  start with no account that has a password (one node of several), holding system-admin, library-admin, curator and compliance-officer over
+  the whole installation. **`suci.profile=production`** refuses to start with sign-in off or while that account signs in with its published password.
+- Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 
 ## Unreleased (Sprint 1)

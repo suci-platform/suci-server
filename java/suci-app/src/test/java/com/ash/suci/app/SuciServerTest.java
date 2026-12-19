@@ -23,8 +23,6 @@ import com.ash.suci.persistence.SchemaFile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -48,7 +46,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class SuciServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-xyz";
-    static String admin, name;
+    static String admin, name, url;
 
     @Autowired
     MockMvc mvc;
@@ -63,7 +61,7 @@ class SuciServerTest {
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
         }
-        String url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
+        url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
             SchemaFile.build(c);
         }
@@ -73,21 +71,26 @@ class SuciServerTest {
             PgAccessControl ac = new PgAccessControl(ds);
             ac.addPrincipal("priya", PrincipalKind.USER, "Priya Raman");
             ac.addPrincipal("root", PrincipalKind.USER, "Platform Admin");
+            ac.addPrincipal("omar", PrincipalKind.USER, "Omar Haddad");
+            ac.assignRole("omar", "compliance-officer", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("priya", "reader", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("root", "library-admin", bank, Instant.now().minusSeconds(60), "setup");
             PgIdentities ids = new PgIdentities(ds);
             ids.setPassword("priya", "priya-long-password", false);
             ids.setPassword("root", "root-long-password!", false);
+            ids.setPassword("omar", "omar-long-password", false);
         }
-        Path yaml = Files.createTempFile("suci-test", ".yaml");
-        Files.writeString(yaml, """
-                node: { id: test-1, address: "http://localhost:19490" }
-                database: { url: "%s", user: "%s", password: "%s", pool-size: 4 }
-                lake: { root: /tmp/suci-test-lake }
-                cluster: { heartbeat-seconds: 1, lease-seconds: 3 }
-                auth: { token-secret: "%s" }
-                """.formatted(url, user, pw, SECRET), StandardCharsets.UTF_8);
-        System.setProperty(SuciConfig.PROPERTY, yaml.toString());
+        // the suci.* properties, as a settings file or the environment would give them
+        registry.add("suci.node.id", () -> "test-1");
+        registry.add("suci.node.address", () -> "http://localhost:19490");
+        registry.add("suci.database.url", () -> url);
+        registry.add("suci.database.user", () -> user);
+        registry.add("suci.database.password", () -> pw);
+        registry.add("suci.database.pool-size", () -> "4");
+        registry.add("suci.lake.root", () -> "/tmp/suci-test-lake");
+        registry.add("suci.cluster.heartbeat-seconds", () -> "1");
+        registry.add("suci.cluster.lease-seconds", () -> "3");
+        registry.add("suci.auth.token-secret", () -> SECRET);
         // dropped when the JVM ends, after Spring has stopped the server (it leaves the cluster cleanly first)
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
@@ -154,5 +157,67 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.admin").value(true))
                 .andExpect(jsonPath("$.menus[*].label", hasItem("Admin")))
                 .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))));   // administrators get no content access by default
+    }
+
+    @Test
+    void settingsShowTheirOriginAndNeverASecret() throws Exception {
+        mvc.perform(get("/api/v1/admin/settings").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+        String body = mvc.perform(get("/api/v1/admin/settings").header("Authorization", bearer("root"))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        var settings = json.readTree(body).get("settings");
+        java.util.Map<String, String> value = new java.util.HashMap<>(), origin = new java.util.HashMap<>();
+        settings.forEach(n -> {
+            value.put(n.get("key").asText(), n.get("value").asText());
+            origin.put(n.get("key").asText(), n.get("origin").asText());
+        });
+        org.junit.jupiter.api.Assertions.assertEquals("••••", value.get("suci.auth.token-secret"));
+        org.junit.jupiter.api.Assertions.assertEquals("test-1", value.get("suci.node.id"));
+        org.junit.jupiter.api.Assertions.assertEquals("application.yaml", origin.get("suci.lake.format"));
+        org.junit.jupiter.api.Assertions.assertFalse(body.contains(SECRET), "no secret anywhere in the answer");
+    }
+
+    @Test
+    void anAdminChangeNeedsASecondAdministrator() throws Exception {
+        String body = mvc.perform(post("/api/v1/admin/settings/changes").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"key\":\"suci.cluster.heartbeat-seconds\",\"value\":\"2\",\"reason\":\"faster failover\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).get("changeId").asText();
+        mvc.perform(post("/api/v1/admin/settings/changes/" + id + "/approve").header("Authorization", bearer("root")))
+                .andExpect(status().isForbidden());                                    // root lacks change.approve, and proposed it
+        mvc.perform(post("/api/v1/admin/settings/changes/" + id + "/approve").header("Authorization", bearer("omar")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("APPLIED"));
+        mvc.perform(get("/api/v1/admin/settings").header("Authorization", bearer("root")))
+                .andExpect(jsonPath("$.rows['suci.cluster.heartbeat-seconds']").value("2"));
+        for (String key : new String[] {"suci.database.url", "suci.auth.enabled", "console.auth.token_secret", "spring.main.banner-mode"}) {
+            mvc.perform(post("/api/v1/admin/settings/changes").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"key\":\"" + key + "\",\"value\":\"x\"}")).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void aRowBeatsTheFilesButNeverALaunchSetting() throws Exception {
+        String user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), pw = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO suci.admin_changes (change_id, kind, payload, proposed_by, reason, state) VALUES "
+                    + "('00000000-0000-0000-0000-000000000001', 'setting.change', '{}', 'root', 't', 'APPLIED')");
+            st.execute("INSERT INTO suci.config_overrides (key, value, proposed_by, approved_by, change_id) VALUES "
+                    + "('suci.lake.format', 'iceberg', 'root', 'omar', '00000000-0000-0000-0000-000000000001'), "
+                    + "('suci.graph.provider', 'neo4j', 'root', 'omar', '00000000-0000-0000-0000-000000000001')");
+        }
+        var env = new org.springframework.core.env.StandardEnvironment();
+        env.getPropertySources().addLast(new org.springframework.core.env.MapPropertySource("Config resource 'class path resource [application.yaml]'",
+                java.util.Map.of("suci.database.url", url, "suci.database.user", user, "suci.database.password", pw,
+                        "suci.lake.format", "delta", "suci.graph.provider", "postgres")));
+        System.setProperty("suci.graph.provider", "postgres-from-launch");
+        try {
+            new com.ash.suci.app.settings.OverrideRows(org.springframework.boot.logging.DeferredLogFactory.class.cast(
+                    (org.springframework.boot.logging.DeferredLogFactory) supplier -> org.apache.commons.logging.LogFactory.getLog(SuciServerTest.class)))
+                    .postProcessEnvironment(env, null);
+            org.junit.jupiter.api.Assertions.assertEquals("iceberg", env.getProperty("suci.lake.format"), "the row beats application.yaml");
+            org.junit.jupiter.api.Assertions.assertEquals("postgres-from-launch", env.getProperty("suci.graph.provider"), "a launch setting beats the row");
+            org.junit.jupiter.api.Assertions.assertEquals("Admin override row", com.ash.suci.app.settings.SettingsOrigin.of(env, "suci.lake.format"));
+        } finally {
+            System.clearProperty("suci.graph.provider");
+        }
     }
 }
