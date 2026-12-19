@@ -83,6 +83,18 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **SCIM 2.0** (Sprint 8) at `/api/v1/scim/v2`:
+  - **Endpoints:** ServiceProviderConfig, ResourceTypes, Schemas, Users and Groups, with GET, POST, PUT, PATCH and DELETE.
+  - **Requests:** `eq` filters joined by `and`; paging; Entra's `"False"`; `application/scim+json` errors.
+  - **Who may call it:** only a SERVICE principal's access key holding `scim.provision`. The token filter refuses that key everywhere else and refuses every other caller here. SCIM sees only the accounts it created.
+  - **No rights from SCIM:** it changes people, groups and membership only. Joining a group that holds a PLATFORM role waits for a second person (`change.approve`).
+  - **Leaver** (`active=false` or DELETE), in one transaction:
+    - sessions ended and keys revoked;
+    - memberships, roles and ACL lines closed bitemporally;
+    - sponsored agents suspended;
+    - caches bumped.
+    Past access stays answerable as of earlier dates. DELETE is soft, and reactivating restores nothing.
+  - **Set-up:** `suci-admin scim provisioner create|key|key revoke`. A second person approves the provisioner's role before any key is issued.
 - **Readers see an Edition only once it is published** (Sprint 8 foundation; schema 0.17.0; contract suchi-docs/design/S8_Contract.md).
   Until now every committed Edition was shown to readers at once, while the Dock was still extracting it. Now `reader_edition()` shows
   the newest Edition that has a `PUBLISHED` event (the Dock's last step) or a `RELEASED` one (a curator, from the Hold Shelf) at or before
