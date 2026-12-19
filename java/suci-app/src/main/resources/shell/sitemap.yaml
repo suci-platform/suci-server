@@ -13,11 +13,11 @@ menus:
   - label: Dock
     items:
       - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write}
-      - {href: /hold, icon: shield, label: Hold Shelf, note: Editions that failed validation, requires: content.curate, planned: S8}
   - label: Graph
     items:
       - {href: /graph, icon: graph, label: Graph explorer, note: "Query and visualise, scoped to you", requires: content.read, planned: S9}
       - {href: /ontologies, icon: spark, label: Ontologies, note: Editions and bindings to nodes, requires: content.read}
+      - {href: /holdshelf, icon: shield, label: Hold Shelf, note: Editions that failed the SHACL check, requires: holdshelf.review}
   - label: Compliance
     items:
       - {href: /obligations, icon: scale, label: Obligations, note: Regulation-as-Code, requires: content.read, planned: S22}

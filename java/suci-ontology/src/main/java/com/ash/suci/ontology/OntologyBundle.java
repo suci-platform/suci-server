@@ -75,9 +75,26 @@ public record OntologyBundle(String ontologyIri, String versionIri, String versi
         if (!g.contains(ont, OWL2.versionIRI.asNode(), NodeFactory.createURI(versionIri))) {
             throw new Refused("the OWL does not give <" + ontologyIri + "> the owl:versionIRI <" + versionIri + ">.");
         }
-        turtle("SHACL", shacl, versionIri);
+        coreOnly(turtle("SHACL", shacl, versionIri));
         return new OntologyBundle(ontologyIri, versionIri, version.strip(), title.strip(), linkml, owl, shacl, sha256.get("linkml"), sha256.get("owl"),
                 sha256.get("shacl"));
+    }
+
+    /** SHACL-SPARQL and SHACL-JS constraints, which the gate never runs: they would let an ontology execute queries or code on the server. */
+    private static final java.util.Set<String> BEYOND_CORE = java.util.Set.of("sparql", "js", "jsFunctionName", "jsLibrary", "jsLibraryURL",
+            "select", "ask", "SPARQLConstraint", "SPARQLConstraintComponent", "SPARQLTarget", "SPARQLTargetType", "JSConstraint",
+            "JSConstraintComponent", "JSTarget", "JSTargetType", "JSFunction", "JSLibrary");
+
+    /** Refuses shapes that use anything beyond SHACL Core (sh:sparql, sh:js and their kin), as a predicate or as a type. */
+    public static void coreOnly(Graph shapes) {
+        String sh = "http://www.w3.org/ns/shacl#";
+        shapes.find().forEachRemaining(t -> {
+            for (Node n : new Node[] {t.getPredicate(), t.getObject()}) {
+                if (n.isURI() && n.getURI().startsWith(sh) && BEYOND_CORE.contains(n.getURI().substring(sh.length()))) {
+                    throw new Refused("the SHACL uses sh:sparql or sh:js, and only SHACL Core is accepted.");
+                }
+            }
+        });
     }
 
     /** The lowercase hex SHA-256 of a text's UTF-8 bytes. */
