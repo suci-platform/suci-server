@@ -66,6 +66,8 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- The sitemap marks each page not built yet with the sprint that builds it (`planned:`); the shell model carries it (`planned` on menu
+  items and tiles), so the console never links to a page that fails.
 - **Editions in Sūci Lake, signed and sealed** (Sprint 3: F-LAKE-01/02, F-TRU-01, F-PRIV-01; schema 0.10.0): `POST /api/v1/editions`
   publishes the next Edition of a Volume, `GET /api/v1/editions`, `/{card}/content` and `/{card}/verify` list, serve and check them.
   Each Edition is hashed (SHA-256), sealed with its own AES-256-GCM data key (or its data subject's key for personal data) wrapped by the

@@ -196,7 +196,9 @@ class SuciServerTest {
         mvc.perform(get("/api/v1/shell").header("Authorization", bearer("root"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.admin").value(true))
                 .andExpect(jsonPath("$.menus[*].label", hasItem("Admin")))
-                .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))));   // administrators get no content access by default
+                .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))))    // administrators get no content access by default
+                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/roles')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
+                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/people')].planned", org.hamcrest.Matchers.contains("S6")));
     }
 
     @Test

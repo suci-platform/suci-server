@@ -10,10 +10,11 @@ public record ShellModel(UserProfile user, boolean admin, List<Menu> menus, List
     public record Menu(String label, List<Item> items) {
     }
 
-    public record Item(String href, String icon, String label, String note, boolean separator) {
-        static final Item SEPARATOR = new Item(null, null, null, null, true);
+    /** {@code planned}: the sprint that builds this page (null: it is built). */
+    public record Item(String href, String icon, String label, String note, boolean separator, String planned) {
+        static final Item SEPARATOR = new Item(null, null, null, null, true, null);
     }
 
-    public record Tile(String href, String icon, String title, String text) {
+    public record Tile(String href, String icon, String title, String text, String planned) {
     }
 }

@@ -1,41 +1,42 @@
 # The sitemap (as Drishti's config/sitemap.yaml): the top bar's menus and Home's tiles. Each item's `requires:` names the power
 # (a permission from the schema's vocabulary) a person must hold somewhere to see it; the server decides, the console only draws.
-# "-" is a separator. Icons are the console's icon names.
+# "-" is a separator. Icons are the console's icon names. `planned:` names the sprint that builds a page not built yet: the console shows
+# it greyed with that sprint, and opening it explains what it will do instead of failing. Remove it when the page ships.
 menus:
   - label: Library
     items:
-      - {href: /stacks, icon: library, label: Stacks, note: "Browse the Directory, add nodes, upload", requires: content.read}
-      - {href: /shelves, icon: shelf, label: Shelves, note: Focus groups across nodes and ontologies, requires: content.read}
-      - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read}
+      - {href: /stacks, icon: library, label: Stacks, note: "Browse the Directory, add nodes, upload", requires: content.read, planned: S6}
+      - {href: /shelves, icon: shelf, label: Shelves, note: Focus groups across nodes and ontologies, requires: content.read, planned: S13}
+      - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read, planned: S14}
       - "-"
-      - {href: /time-machine, icon: time, label: Time Machine, note: Everything as of any date, requires: content.read}
+      - {href: /time-machine, icon: time, label: Time Machine, note: Everything as of any date, requires: content.read, planned: S14}
   - label: Dock
     items:
-      - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write}
-      - {href: /hold, icon: shield, label: Hold Shelf, note: Editions that failed validation, requires: content.curate}
+      - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write, planned: S6}
+      - {href: /hold, icon: shield, label: Hold Shelf, note: Editions that failed validation, requires: content.curate, planned: S8}
   - label: Graph
     items:
-      - {href: /graph, icon: graph, label: Graph explorer, note: "Query and visualise, scoped to you", requires: content.read}
-      - {href: /ontologies, icon: spark, label: Ontologies, note: Editions and bindings to nodes, requires: content.read}
+      - {href: /graph, icon: graph, label: Graph explorer, note: "Query and visualise, scoped to you", requires: content.read, planned: S9}
+      - {href: /ontologies, icon: spark, label: Ontologies, note: Editions and bindings to nodes, requires: content.read, planned: S7}
   - label: Compliance
     items:
-      - {href: /obligations, icon: scale, label: Obligations, note: Regulation-as-Code, requires: content.read}
-      - {href: /exam, icon: exam, label: Exam Room, note: A bounded room for examiners, requires: exam.host}
-      - {href: /receipts, icon: receipt, label: Answer Receipts, note: Verify and replay, requires: content.read}
+      - {href: /obligations, icon: scale, label: Obligations, note: Regulation-as-Code, requires: content.read, planned: S22}
+      - {href: /exam, icon: exam, label: Exam Room, note: A bounded room for examiners, requires: exam.host, planned: S22}
+      - {href: /receipts, icon: receipt, label: Answer Receipts, note: Verify and replay, requires: content.read, planned: S19}
   - label: Admin
     items:
       - {href: /admin/directory, icon: library, label: Directory, note: "Nodes, editions, windows: never what a document says", requires: directory.manage}
-      - {href: /admin/people, icon: users, label: People and groups, note: "", requires: role.assign}
+      - {href: /admin/people, icon: users, label: People and groups, note: "", requires: role.assign, planned: S6}
       - {href: /admin/roles, icon: key, label: Roles, note: "Reader, writer, curator, admin at any node", requires: role.assign}
-      - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, as of when", requires: acl.manage}
-      - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve}
-      - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage}
+      - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, as of when", requires: acl.manage, planned: S17}
+      - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve, planned: S17}
+      - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage, planned: S16}
       - {href: /admin/audit, icon: audit, label: Audit log, note: "Privileged reads are flagged", requires: audit.read}
       - "-"
-      - {href: /admin/cluster, icon: server, label: Cluster, note: "Members, leases, balance", requires: cluster.operate}
+      - {href: /admin/cluster, icon: server, label: Cluster, note: "Members, leases, balance", requires: cluster.operate, planned: S6}
 tiles:
-  - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read}
-  - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read}
-  - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read}
-  - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read}
-  - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: change.approve}
+  - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read, planned: S14}
+  - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read, planned: S6}
+  - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read, planned: S9}
+  - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read, planned: S14}
+  - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: change.approve, planned: S17}

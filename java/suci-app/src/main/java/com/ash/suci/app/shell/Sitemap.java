@@ -41,7 +41,7 @@ public class Sitemap {
                         items.add(ShellModel.Item.SEPARATOR);
                     }
                 } else if (o instanceof Map<?, ?> i && holds(u, i.get("requires"))) {
-                    items.add(new ShellModel.Item(s(i, "href"), s(i, "icon"), s(i, "label"), s(i, "note"), false));
+                    items.add(new ShellModel.Item(s(i, "href"), s(i, "icon"), s(i, "label"), s(i, "note"), false, planned(i)));
                 }
             }
             if (!items.isEmpty() && items.getLast().separator()) {
@@ -52,12 +52,17 @@ public class Sitemap {
             }
         }
         List<ShellModel.Tile> ts = tiles.stream().filter(t -> holds(u, t.get("requires")))
-                .map(t -> new ShellModel.Tile(s(t, "href"), s(t, "icon"), s(t, "title"), s(t, "text"))).toList();
+                .map(t -> new ShellModel.Tile(s(t, "href"), s(t, "icon"), s(t, "title"), s(t, "text"), planned(t))).toList();
         return new ShellModel(u, u.admin(), out, ts);
     }
 
     static boolean holds(UserProfile u, Object power) {
         return power == null || u.powers().contains("*") || u.powers().contains(String.valueOf(power));
+    }
+
+    private static String planned(Map<?, ?> m) {
+        Object v = m.get("planned");
+        return v == null || String.valueOf(v).isBlank() ? null : String.valueOf(v);
     }
 
     private static String s(Map<?, ?> m, String k) {
