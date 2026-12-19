@@ -54,6 +54,8 @@ public final class SuciAdmin {
               lake-audit LIBRARY_DN [--no-files]              check the lake against its signed chain
               audit [--days N] [--privileged]                 the audit log, newest first
 
+            """ + ScimCommands.USAGE + """
+
             Options:  --server URL  --key KEY  --json (raw JSON out)
             Environment:  SUCI_SERVER, SUCI_KEY; or server= and key= in ~/.suci/admin.properties
             """;
@@ -63,7 +65,7 @@ public final class SuciAdmin {
     private final String server;
     private final String key;
     private final boolean raw;
-    private final PrintStream out;
+    final PrintStream out;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     SuciAdmin(String server, String key, boolean raw, PrintStream out) {
@@ -276,6 +278,7 @@ public final class SuciAdmin {
                     }
                 });
             }
+            case "scim" -> new ScimCommands(this).run(a);
             default -> throw new Misuse("there is no command '" + name + "'");
         }
         if (!a.positional.isEmpty()) {
@@ -328,7 +331,7 @@ public final class SuciAdmin {
         return json;
     }
 
-    private void done(JsonNode r, String verb) {
+    void done(JsonNode r, String verb) {
         show(r, () -> {
             if (r.has("state") && r.has("changeId") && "PROPOSED".equals(r.path("state").asText())) {
                 out.println("proposed: change " + r.path("changeId").asText() + " waits for a second approver (suci-admin approve " + r.path("changeId").asText() + ")");
@@ -341,7 +344,7 @@ public final class SuciAdmin {
         });
     }
 
-    private void show(JsonNode r, Runnable text) {
+    void show(JsonNode r, Runnable text) {
         if (raw) {
             out.println(pretty(r));
         } else {
