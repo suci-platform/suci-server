@@ -66,6 +66,8 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **R1 scale run** (Sprint 6): 547,226 Editions through the API and the Dock on one node, 0 failed or duplicated, sample verified,
+  lake audit INTACT (figures in `docs/LIMITS.md`). The owner stopped it at 55% of the planned million.
 - **Editions read from their own file**: opening an Edition reads the one data file its card records, after checking its size and
   SHA-256 against the card; a scan of the table at the Edition's version read the footer of every file the table held, so the Dock
   slowed as a Library grew (4 Editions/s after 20,000; now 171/s). Cards without recorded files are still read by a scan. A lake that

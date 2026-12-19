@@ -95,4 +95,4 @@ What has been run, rather than what the code allows. Every figure has a test or 
 |---|---|---|
 | Failover | 60 uploads from 4 threads, one node killed outright and restarted: 60 accepted, exactly 60 Editions, all done within seconds | Two nodes, two consoles (Sprint 6) |
 | Leakage | 2,833 probes by 13 people and agents over REST and MCP: 0 disclosures, 0 misses | `SuciServerTest#theLeakageSuiteFindsNothing` on every build |
-| Editions in one installation | *To be measured: the R1 gate is 1 million* | |
+| Ingest, one node | **547,226 Editions** (of a planned million; stopped by the owner at 55%), 10 Libraries, 10,000 Volumes: every one through the Dock, 0 failed, 0 duplicated (one resumed run). 150–210 Editions/s on its own (upload p50 about 95 ms, p99 about 140 ms); 14/s while another project's build took 9 cores. Random sample of 50: all VERIFIED; lake audit of one Library (55,000 cards, 110,000 files): INTACT in 32 s. About 13 KB of lake and 24 KB of database per Edition | Sprint 6 scale run: small Markdown documents through the real API and Dock, 16 writers, one server at low priority |
