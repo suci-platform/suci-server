@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.6.0');
+INSERT INTO schema_info (version) VALUES ('0.7.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -116,7 +116,7 @@ CREATE TABLE role_permissions (
   PRIMARY KEY (role_id, permission));
 
 INSERT INTO roles (role_id, display_name, built_in, description) VALUES
-  ('system-admin','System Administrator',TRUE,'Runs the platform; no content access'),
+  ('system-admin','System Administrator',TRUE,'Every right at every node: content and administration (owner''s rule)'),
   ('library-admin','Library Administrator',TRUE,'Administers one Library'),
   ('wing-admin','Wing Administrator',TRUE,'Administers a Wing and its subtree'),
   ('curator','Curator',TRUE,'Curates content in its scope'),
@@ -128,7 +128,6 @@ INSERT INTO roles (role_id, display_name, built_in, description) VALUES
   ('key-custodian','Key Custodian',TRUE,'Key custody and crypto-shredding'),
   ('agent','Agent',TRUE,'An AI agent; acts within the intersection with its principal');
 INSERT INTO role_permissions VALUES
-  ('system-admin','cluster.operate'),('system-admin','role.manage'),('system-admin','audit.read'),
   ('library-admin','directory.manage'),('library-admin','acl.manage'),('library-admin','role.assign'),('library-admin','wall.manage'),('library-admin','ontology.publish'),
   ('wing-admin','directory.manage'),('wing-admin','acl.manage'),('wing-admin','role.assign'),
   ('curator','content.read'),('curator','content.write'),('curator','content.curate'),
@@ -139,6 +138,8 @@ INSERT INTO role_permissions VALUES
   ('examiner','content.read'),('examiner','audit.read'),
   ('key-custodian','keys.manage'),
   ('agent','content.read');
+-- system-admin holds every permission, content included, at every node in its scope (the owner's rule)
+INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions;
 
 -- Separation of duties: one principal may not hold both roles over overlapping scopes
 CREATE TABLE role_conflicts (

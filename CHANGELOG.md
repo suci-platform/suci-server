@@ -37,6 +37,10 @@
 - **The development administrator `suchi-dev-admin` / `suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`): created on the first
   start with no account that has a password (one node of several), holding system-admin, library-admin, curator and compliance-officer over
   the whole installation. **`suci.profile=production`** refuses to start with sign-in off or while that account signs in with its published password.
+- Schema 0.7.0: **the System Administrator holds every right at every node** (every permission, content included: the owner's rule).
+  The development administrator is now system-admin alone. Roles at any node (reader, contributor, wing-admin, ...) covering that node's
+  subtree are pinned by tests. Fixed: a role over the whole installation (the empty path, as the seed admin holds) now reaches every
+  Library in the Library Card scope.
 - Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 

@@ -63,7 +63,7 @@ class PgAccessControlTest {
         dir.add(MINUTES.parent(), NodeType.STACK, "Minutes");
         dir.add(MINUTES, NodeType.VOLUME, "Board Minutes");
         ac = new PgAccessControl(db.ds);
-        for (String u : List.of("priya", "marc", "elena", "dan", "omar", "kim", "admin")) {
+        for (String u : List.of("priya", "marc", "elena", "dan", "omar", "kim", "admin", "rita", "walt", "vic", "root-admin")) {
             ac.addPrincipal(u, USER, u);
         }
         ac.addPrincipal("analysts", GROUP, "Analysts");
@@ -188,5 +188,32 @@ class PgAccessControlTest {
         ac.grant(AclEntry.of(BOARD, "priya", WRITE, ALLOW, T0, "admin", "secretary"));
         assertTrue(ac.can("priya", READ, MINUTES, at(FEB)));
         assertTrue(ac.aclLines("priya", at(FEB)).stream().anyMatch(l -> l.node().equals(BOARD) && l.permission() == WRITE));
+    }
+
+    /** Owner's rule: a person may hold reader, writer (contributor) or admin at any node of the hierarchy; each covers that node's subtree. */
+    @Test
+    void readerWriterAndAdminRolesAtAnyLevel() {
+        ac.assignRole("rita", "reader", MINUTES, T0, "admin");                  // a Volume
+        ac.assignRole("walt", "contributor", CREDIT, T0, "admin");              // a Stack
+        ac.assignRole("vic", "wing-admin", RISK, T0, "admin");                  // a Wing
+        AsOf now = at(T0.plusSeconds(10));                                       // known after the assignments were recorded
+        assertTrue(ac.can("rita", READ, MINUTES, now));
+        assertFalse(ac.can("rita", READ, POLICY, now), "only its own subtree");
+        assertFalse(ac.can("rita", WRITE, MINUTES, now));
+        assertTrue(ac.can("walt", WRITE, POLICY, now), "a Stack's role covers the Volumes under it");
+        assertFalse(ac.can("walt", WRITE, MARKET, now));
+        assertTrue(ac.permissionsAt("vic", POLICY, now).contains("acl.manage"));
+        assertFalse(ac.permissionsAt("vic", MINUTES, now).contains("acl.manage"), "admin of Risk, not of Board");
+    }
+
+    /** Owner's rule: system-admin holds every right at every node. */
+    @Test
+    void systemAdminHoldsEveryRightEverywhere() {
+        ac.assignRole("root-admin", "system-admin", BANK, T0, "admin");
+        AsOf now = at(T0.plusSeconds(10));
+        for (CallNumber n : List.of(BANK, RISK, CREDIT, POLICY, MARKET, BOARD, MINUTES)) {
+            assertTrue(ac.can("root-admin", CURATE, n, now), "curate (so write and read) at " + n);
+            assertTrue(ac.permissionsAt("root-admin", n, now).containsAll(List.of("acl.manage", "role.assign", "keys.manage", "cluster.operate", "audit.read")));
+        }
     }
 }

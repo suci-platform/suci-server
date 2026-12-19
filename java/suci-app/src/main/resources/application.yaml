@@ -59,13 +59,13 @@ suci:
     # options: { endpoint: ... }                         # the provider's own settings ([suci.graph.options] in a settings file)
   identity:
     # On first start with no account that has a password, create a development administrator (as Drishti's drishti-dev-admin):
-    # system-admin, library-admin, curator and compliance-officer over the whole installation. Change its password at once.
+    # system-admin (every right at every node) over the whole installation. Change its password at once.
     # Never under the production profile; turn off with SUCI_SEED_ADMIN=false.
     seed-admin: ${SUCI_SEED_ADMIN:true}
     seed-username: ${SUCI_SEED_USERNAME:suchi-dev-admin}  # with SUCI_SEED_USERNAME / SUCI_SEED_PASSWORD set: the first administrator you chose
     seed-password: ${SUCI_SEED_PASSWORD:suchi-dev-admin123}  # secret; only this built-in default is "published" (refused in production)
     seed-display-name: Sūci dev admin
-    seed-roles: system-admin,library-admin,curator,compliance-officer
+    seed-roles: system-admin
   auth:
     enabled: ${SUCI_AUTH:true}                           # false: development only, every call acts as the development user
     token-secret: ${SUCI_TOKEN_SECRET:}                  # secret, shared with the console (its auth.token_secret); at least 32 characters

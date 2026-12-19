@@ -51,7 +51,6 @@ development administrator still signs in with its published password.
 ## The development administrator
 
 On the first start with no account that has a password, the server creates **`suchi-dev-admin`** with the password
-**`suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`). It holds system-admin, library-admin, curator and compliance-officer over the
-whole installation. Several nodes starting at once create it once. Change its password before any shared use. It is never created
+**`suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`). It holds system-admin over the whole installation: every right at every node. Several nodes starting at once create it once. Change its password before any shared use. It is never created
 under the production profile (`suci.identity.seed-admin`, `SUCI_SEED_ADMIN=false` to turn it off; `SUCI_SEED_USERNAME` and
 `SUCI_SEED_PASSWORD` choose your own first administrator instead).

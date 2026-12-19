@@ -193,7 +193,9 @@ public final class PgAccessControl implements AccessControl {
             }
             List<String> grantingPerms = CONTENT.entrySet().stream().filter(x -> x.getValue().includes(permission)).map(Map.Entry::getKey).toList();
             try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT n.ltree_path::text, n.rdn_types FROM role_assignments ra "
-                    + "JOIN role_permissions rp ON rp.role_id = ra.role_id JOIN library_nodes n ON n.ltree_path = ra.scope_path "
+                    + "JOIN role_permissions rp ON rp.role_id = ra.role_id "
+                    // a role at a node covers its subtree; a role over the whole installation (the empty path) covers every Library
+                    + "JOIN library_nodes n ON n.ltree_path = ra.scope_path OR (nlevel(ra.scope_path) = 0 AND n.node_type = 'LIBRARY') "
                     + "WHERE ra.principal_id = ANY(?) AND rp.permission = ANY(?) AND" + AT.formatted("ra"))) {
                 bind(ps, c.createArrayOf("text", ids.toArray()), c.createArrayOf("text", grantingPerms.toArray()));
                 at(ps, 3, asOf);
