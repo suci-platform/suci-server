@@ -129,4 +129,15 @@ class SuciConfigTest {
                 "database.user", "u", "lake.root", "/l", "database.poolsize", "4", "auth.enabled", "false")));
         assertTrue(e.getMessage().contains("database.poolsize"), e.getMessage());
     }
+
+    @Test
+    void providerSignInKeysAreNotThisRecordsButTyposStillFail() {
+        java.util.Map<String, String> flat = new java.util.HashMap<>(java.util.Map.of("node.id", "n1", "node.address", "http://n1:19490", "database.url", "jdbc:postgresql://h/d", "database.user", "u",
+                "lake.root", "/l", "auth.token-secret", "0123456789abcdef0123456789abcdef-x",
+                "auth.oidc.issuer", "https://login.microsoftonline.com/t/v2.0", "auth.oidc.enabled", "true"));
+        org.junit.jupiter.api.Assertions.assertTrue(SuciConfig.fromProperties(flat).auth().enabled());
+        flat.put("auth.sesion-hours", "3");
+        var e = org.junit.jupiter.api.Assertions.assertThrows(SuciConfigException.class, () -> SuciConfig.fromProperties(flat));
+        assertTrue(e.getMessage().contains("auth.sesion-hours"), e.getMessage());
+    }
 }

@@ -50,7 +50,58 @@ development administrator still signs in with its published password.
 
 ## The development administrator
 
-On the first start with no account that has a password, the server creates **`suchi-dev-admin`** with the password
-**`suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`). It holds system-admin over the whole installation: every right at every node. Several nodes starting at once create it once. Change its password before any shared use. It is never created
+On the first start with no account that has a password, the server creates **`suci-dev-admin`** with the password
+**`suci-dev-admin123`** (as Drishti's `drishti-dev-admin`). It holds system-admin over the whole installation: every right at every node. Several nodes starting at once create it once. Change its password before any shared use. It is never created
 under the production profile (`suci.identity.seed-admin`, `SUCI_SEED_ADMIN=false` to turn it off; `SUCI_SEED_USERNAME` and
 `SUCI_SEED_PASSWORD` choose your own first administrator instead).
+
+## Sign-in with Microsoft Entra ID (or any OpenID Connect provider)
+
+Sūci Server does the whole check; the console only carries the person to the provider and back. The flow is the authorization code
+flow with PKCE. The server makes the state, the nonce and the PKCE verifier and keeps them in the catalogue (`oidc_logins`, single use,
+ten minutes), so any node may finish what another began. It exchanges the code itself and accepts the ID token only if:
+- it is signed RS256, RS384 or RS512 by a key the provider publishes (keys are fetched again, at most once a minute, when a new key id appears);
+- its issuer is the configured one and its audience is this application;
+- it is current, and carries the nonce made for this sign-in;
+- it reports multi-factor sign-in (`amr` includes `mfa`), unless `require-mfa` is false (the production profile refuses that).
+
+The console ties the sign-in to the browser that started it (a signed cookie holding the state), so a link with someone else's code
+cannot sign a person in. Every sign-in, refused or not, is in the audit log.
+
+**Who may sign in.** A person is found by the provider's id for them (`subject-claim`) in `principals.external_id`. Someone the
+installation does not know is refused with their provider id, which an administrator records against their account; with
+`create-unknown: true` they get a new account with no role instead. **Groups:** the ids in the group claim are matched to group
+principals' `external_id`; at each sign-in the person's claim-given memberships are made to match (joined and left, with history),
+and memberships from SCIM or made by hand are never touched. Grant roles to the groups and people follow.
+
+### Setting up Entra ID
+
+1. In the Entra admin centre, **App registrations > New registration**: a name (Sūci), single tenant, and the **Web** redirect URI
+   `https://<your console>/login/oidc/callback`.
+2. **Certificates & secrets > New client secret**; keep its value for `client-secret` (in `secrets.ini`, or a mounted file).
+3. **Token configuration > Add groups claim** (security groups, as Group ID) if groups should give access; **Add optional claim > ID >
+   amr** so the token reports how the person signed in.
+4. Enforce multi-factor sign-in with a **Conditional Access** policy for the application.
+5. For each person (and group) in Sūci, set `external_id` to their Entra **Object ID** (the `oid` claim; SCIM provisioning will do this
+   in Release 2).
+
+```ini
+# base.ini
+[suci.auth.oidc]
+enabled=true
+label=Microsoft Entra ID
+issuer=https://login.microsoftonline.com/<tenant id>/v2.0
+client-id=<application (client) id>
+redirect-uri=https://suci.bank.example/login/oidc/callback
+subject-claim=oid
+
+# secrets.ini
+[suci.auth.oidc]
+client-secret=<the client secret>
+```
+
+Okta, Ping and others work the same way with their issuer, client id and secret; keep `subject-claim=sub` unless they say otherwise.
+The settings, all under `suci.auth.oidc.`: `enabled`, `label`, `issuer`, `client-id`, `client-secret` (or `client-secret-file`),
+`redirect-uri`, `scopes` (`openid profile email`), `subject-claim` (`sub`), `username-claim` (`preferred_username`), `name-claim` (`name`),
+`groups-claim` (`groups`), `require-mfa` (`true`), `create-unknown` (`false`), `login-seconds` (`600`). They can never be changed by an
+Admin override row (sign-in is a launch setting).

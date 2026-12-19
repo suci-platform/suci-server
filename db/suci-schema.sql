@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.8.0');
+INSERT INTO schema_info (version) VALUES ('0.9.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -55,11 +55,26 @@ CREATE TABLE principals (
 
 -- Sign-in (as Drishti's server keeps it): local passwords for development and break-glass accounts (production signs in through the
 -- bank's OpenID Connect provider and has no row here), and the sessions every console instance shares. The console never reads a hash.
+-- A person signing in with an OpenID Connect provider is found by the provider's id for them (Entra ID: the oid claim)
+CREATE UNIQUE INDEX principals_external_id ON principals (external_id) WHERE external_id IS NOT NULL;
+
 CREATE TABLE principal_passwords (
   principal_id  TEXT PRIMARY KEY REFERENCES principals(principal_id),
   hash          TEXT NOT NULL,                        -- pbkdf2-sha256$<iterations>$<salt>$<hash> (Passwords.java)
   must_change   BOOLEAN NOT NULL DEFAULT FALSE,
   changed_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- A person signing in with an OpenID Connect provider (Entra ID, Okta, Ping), between the redirect and the callback: kept here so any node
+-- may finish what another began. Single use (taken and deleted at the callback) and short-lived. The PKCE verifier and nonce never leave
+-- the server; the console only carries the state.
+CREATE TABLE oidc_logins (
+  state         TEXT PRIMARY KEY,                     -- 256 random bits, base64url
+  nonce         TEXT NOT NULL,
+  verifier      TEXT NOT NULL,                        -- PKCE code verifier (S256)
+  return_to     TEXT NOT NULL,                        -- where the console sends the person afterwards (a path on the console)
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  CHECK (expires_at > created_at));
 
 CREATE TABLE auth_sessions (
   session_id    TEXT PRIMARY KEY,                     -- 256 random bits, base64url

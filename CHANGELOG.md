@@ -34,7 +34,7 @@
   loaded at start by `OverrideRows` (an EnvironmentPostProcessor) just below the environment; never a secret, the node, the database,
   sign-in or the profile. `GET /api/v1/admin/settings` lists every setting with its value and origin; `POST .../changes` proposes,
   `POST .../changes/{id}/approve` approves (another administrator with change.approve); `GET /api/v1/console/settings` serves the console's rows.
-- **The development administrator `suchi-dev-admin` / `suchi-dev-admin123`** (as Drishti's `drishti-dev-admin`): created on the first
+- **The development administrator `suci-dev-admin` / `suci-dev-admin123`** (as Drishti's `drishti-dev-admin`): created on the first
   start with no account that has a password (one node of several), holding system-admin, library-admin, curator and compliance-officer over
   the whole installation. **`suci.profile=production`** refuses to start with sign-in off or while that account signs in with its published password.
 - Schema 0.7.0: **the System Administrator holds every right at every node** (every permission, content included: the owner's rule).
@@ -60,12 +60,20 @@
 - For the console's Admin pages: `GET /api/v1/admin/roles?at=` (who holds which role at a node: HERE, INHERITED from where, or BELOW;
   the catalogue; requests waiting; what you may do), `POST /api/v1/admin/roles/assignments/{id}/end` (by whoever could grant it), and
   `GET /api/v1/admin/audit?days=&privileged=` (`PgRoleViews`, `PgAudit.lines`).
-- Fixed: with sign-in on, an account named `suchi-dev-admin` was treated as the sign-in-off stand-in (every power, no role checks, its
+- Fixed: with sign-in on, an account named `suci-dev-admin` was treated as the sign-in-off stand-in (every power, no role checks, its
   reads not flagged). The stand-in now applies only while `suci.auth.enabled=false` (`Authority.standIn`); a test pins it.
 - **Container image** (`Dockerfile`): the Maven-built jar on `eclipse-temurin:25-jre`, settings from `SUCI_*` or `SUCI_SETTINGS_FILES`.
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Sign-in with Microsoft Entra ID or any OpenID Connect provider** (F-SEC-01; schema 0.9.0, `suci.auth.oidc.*`, docs/CONFIGURATION.md):
+  authorization code flow with PKCE, the state, nonce and verifier kept in `oidc_logins` (single use, any node finishes it). The server
+  checks the ID token with the JDK alone: RS256/384/512 against the provider's published keys (refetched on a new key id, at most once a
+  minute), issuer, audience, expiry, nonce, and multi-factor sign-in (`amr`; the production profile refuses `require-mfa=false` and a
+  non-https issuer). People are found by `principals.external_id` (unique); unknown people are refused unless `create-unknown`. The
+  group claim keeps claim-given memberships in step, with history. `GET /api/v1/auth/methods`, `POST /api/v1/auth/oidc/start`,
+  `POST /api/v1/auth/oidc/finish` (the console's service identity only). Tested against a provider that really signs (`FakeIdp`).
+- **The development administrator is `suci-dev-admin` / `suci-dev-admin123`** (renamed from `suchi-`).
 - Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 

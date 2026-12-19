@@ -10,6 +10,9 @@ import com.ash.suci.persistence.Database;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgCatalog;
 import com.ash.suci.persistence.PgConfigOverrides;
+import com.ash.suci.persistence.PgOidc;
+import com.ash.suci.app.oidc.OidcClient;
+import com.ash.suci.app.oidc.OidcSettings;
 import com.ash.suci.persistence.PgRoleViews;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgCluster;
@@ -56,6 +59,21 @@ public class ServerConfiguration {
     @Bean
     PgAudit audit(DataSource ds, SuciConfig config) {
         return new PgAudit(ds, config.node().id());
+    }
+
+    @Bean
+    OidcSettings oidcSettings(Environment env) {
+        return OidcSettings.from(env);
+    }
+
+    @Bean
+    OidcClient oidcClient(OidcSettings settings) {
+        return new OidcClient(settings);
+    }
+
+    @Bean
+    PgOidc oidc(DataSource ds) {
+        return new PgOidc(ds);
     }
 
     @Bean

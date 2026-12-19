@@ -47,6 +47,7 @@ class SuciServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-xyz";
     static String admin, name, url;
+    static com.ash.suci.app.oidc.FakeIdp idp;
 
     @Autowired
     MockMvc mvc;
@@ -80,8 +81,8 @@ class SuciServerTest {
             ac.addPrincipal("nina", PrincipalKind.USER, "Nina Wing-Admin");
             ac.addPrincipal("ted", PrincipalKind.USER, "Ted Newcomer");
             ac.addPrincipal("lib-sys", PrincipalKind.USER, "System Admin of one Library");
-            ac.addPrincipal("suchi-dev-admin", PrincipalKind.USER, "An account that happens to have the stand-in's name");
-            ac.assignRole("suchi-dev-admin", "reader", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            ac.addPrincipal("suci-dev-admin", PrincipalKind.USER, "An account that happens to have the stand-in's name");
+            ac.assignRole("suci-dev-admin", "reader", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("lib-sys", "system-admin", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("sys", "system-admin", null, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("nina", "admin", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
@@ -107,6 +108,17 @@ class SuciServerTest {
         registry.add("suci.cluster.heartbeat-seconds", () -> "1");
         registry.add("suci.cluster.lease-seconds", () -> "3");
         registry.add("suci.auth.token-secret", () -> SECRET);
+        idp = new com.ash.suci.app.oidc.FakeIdp();
+        registry.add("suci.auth.oidc.enabled", () -> "true");
+        registry.add("suci.auth.oidc.label", () -> "Test Entra ID");
+        registry.add("suci.auth.oidc.issuer", () -> idp.issuer);
+        registry.add("suci.auth.oidc.client-id", () -> com.ash.suci.app.oidc.FakeIdp.CLIENT);
+        registry.add("suci.auth.oidc.redirect-uri", () -> "http://localhost:19480/login/oidc/callback");
+        registry.add("suci.auth.oidc.subject-claim", () -> "oid");
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
+            st.execute("UPDATE suci.principals SET external_id = 'aad-priya' WHERE principal_id = 'priya'");
+            st.execute("INSERT INTO suci.principals (principal_id, kind, display_name, external_id) VALUES ('risk-analysts', 'GROUP', 'Risk analysts', 'g-risk')");
+        }
         // dropped when the JVM ends, after Spring has stopped the server (it leaves the cluster cleanly first)
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
@@ -324,9 +336,66 @@ class SuciServerTest {
 
     @Test
     void withSignInOnTheStandInsNameIsAnOrdinaryAccount() throws Exception {
-        mvc.perform(get("/api/v1/me").header("Authorization", bearer("suchi-dev-admin"))).andExpect(status().isOk())
+        mvc.perform(get("/api/v1/me").header("Authorization", bearer("suci-dev-admin"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.roles[0]").value("reader")).andExpect(jsonPath("$.powers", not(hasItem("*"))));
-        mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("suchi-dev-admin")))
+        mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("suci-dev-admin")))
                 .andExpect(status().isForbidden());
+    }
+
+    String oidcStart(String returnTo) throws Exception {
+        String body = mvc.perform(post("/api/v1/auth/oidc/start").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"returnTo\":\"" + returnTo + "\"}")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return body;
+    }
+
+    org.springframework.test.web.servlet.ResultActions oidcFinish(String state, String code) throws Exception {
+        return mvc.perform(post("/api/v1/auth/oidc/finish").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"" + state + "\",\"code\":\"" + code + "\"}"));
+    }
+
+    @Test
+    void signInWithTheProviderEndToEnd() throws Exception {
+        mvc.perform(get("/api/v1/auth/methods").header("Authorization", SERVICE)).andExpect(jsonPath("$.oidc.label").value("Test Entra ID"));
+        mvc.perform(post("/api/v1/auth/oidc/start").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());   // console only
+
+        var start = json.readTree(oidcStart("/admin/roles"));
+        String code = idp.approve(start.get("authorizeUrl").asText(), java.util.Map.of("oid", "aad-priya", "amr", List.of("pwd", "mfa"),
+                "groups", List.of("g-risk", "g-unknown")));
+        oidcFinish(start.get("state").asText(), code).andExpect(status().isOk()).andExpect(jsonPath("$.user.username").value("priya"))
+                .andExpect(jsonPath("$.returnTo").value("/admin/roles"));
+        oidcFinish(start.get("state").asText(), code).andExpect(status().isUnauthorized());                  // a state works once
+        String user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), pw = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement();
+                var rs = st.executeQuery("SELECT count(*) FROM suci.group_members WHERE member_id = 'priya' AND group_id = 'risk-analysts' "
+                        + "AND source = 'IDP_CLAIM' AND tx_to IS NULL AND valid_to IS NULL")) {
+            rs.next();
+            org.junit.jupiter.api.Assertions.assertEquals(1, rs.getInt(1), "the group claim made her a member");
+        }
+
+        var again = json.readTree(oidcStart("/home"));                                                          // she left the group
+        oidcFinish(again.get("state").asText(), idp.approve(again.get("authorizeUrl").asText(),
+                java.util.Map.of("oid", "aad-priya", "amr", List.of("mfa"), "groups", List.of()))).andExpect(status().isOk());
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement();
+                var rs = st.executeQuery("SELECT count(*) FILTER (WHERE valid_to IS NULL), count(*) FILTER (WHERE valid_to IS NOT NULL) "
+                        + "FROM suci.group_members WHERE member_id = 'priya' AND group_id = 'risk-analysts' AND tx_to IS NULL")) {
+            rs.next();
+            org.junit.jupiter.api.Assertions.assertEquals(0, rs.getInt(1), "no longer a member");
+            org.junit.jupiter.api.Assertions.assertEquals(1, rs.getInt(2), "and history keeps when she was one");
+        }
+    }
+
+    @Test
+    void theProviderSignInRefusesWhatItShould() throws Exception {
+        var a = json.readTree(oidcStart("/home"));
+        oidcFinish(a.get("state").asText(), idp.approve(a.get("authorizeUrl").asText(), java.util.Map.of("oid", "aad-stranger", "amr", List.of("mfa"))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("not known to Sūci")));
+        var b = json.readTree(oidcStart("/home"));
+        oidcFinish(b.get("state").asText(), idp.approve(b.get("authorizeUrl").asText(), java.util.Map.of("oid", "aad-priya", "amr", List.of("pwd"))))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("multi-factor")));
+        oidcFinish("made-up-state", "made-up-code").andExpect(status().isUnauthorized());
+        var c = json.readTree(oidcStart("//evil.example/x"));
+        org.junit.jupiter.api.Assertions.assertTrue(c.get("authorizeUrl").asText().startsWith(idp.issuer + "/authorize?"));
+        oidcFinish(c.get("state").asText(), idp.approve(c.get("authorizeUrl").asText(), java.util.Map.of("oid", "aad-priya", "amr", List.of("mfa"))))
+                .andExpect(jsonPath("$.returnTo").value("/home"));                                         // never another site
     }
 }

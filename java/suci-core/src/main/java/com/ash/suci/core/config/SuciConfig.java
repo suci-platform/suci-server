@@ -133,6 +133,9 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
             if (parts.length < 2 || !SECTIONS.contains(parts[0]) || e.getValue() == null || e.getValue().isBlank()) {
                 continue;
             }
+            if (parts[0].equals("auth") && parts[1].startsWith("oidc.")) {
+                continue;                                    // sign-in with a provider: the server's OidcSettings reads and checks these
+            }
             @SuppressWarnings("unchecked")
             Map<String, Object> section = (Map<String, Object>) root.computeIfAbsent(parts[0], k -> new LinkedHashMap<String, Object>());
             if (parts[0].equals("graph") && parts[1].startsWith("options.")) {

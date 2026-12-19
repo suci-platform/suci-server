@@ -40,7 +40,7 @@ class PgIdentitySeedTest {
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<Boolean>> runs = new java.util.ArrayList<>();
         for (int i = 0; i < 4; i++) {
-            runs.add(pool.submit(() -> ids.seedIfEmpty("suchi-dev-admin", "Sūci dev admin", "suchi-dev-admin123", ROLES)));
+            runs.add(pool.submit(() -> ids.seedIfEmpty("suci-dev-admin", "Sūci dev admin", "suci-dev-admin123", ROLES)));
         }
         int created = 0;
         for (Future<Boolean> f : runs) {
@@ -49,11 +49,11 @@ class PgIdentitySeedTest {
         pool.shutdown();
         assertEquals(1, created);
 
-        UserProfile admin = ids.verify("suchi-dev-admin", "suchi-dev-admin123").orElseThrow();
+        UserProfile admin = ids.verify("suci-dev-admin", "suci-dev-admin123").orElseThrow();
         assertEquals(ROLES.stream().sorted().toList(), admin.roles());
         assertTrue(admin.admin());
         assertTrue(admin.powers().containsAll(List.of("content.read", "content.curate", "role.assign", "cluster.operate", "change.approve")));
-        assertTrue(ids.signsInWith("suchi-dev-admin", "suchi-dev-admin123"), "the published password: production refuses it");
+        assertTrue(ids.signsInWith("suci-dev-admin", "suci-dev-admin123"), "the published password: production refuses it");
         assertFalse(ids.seedIfEmpty("someone-else", "X", "another-long-password", ROLES), "never twice");
 
         // a Library made after the seed: the whole-installation role reaches it (every right at every node)
@@ -65,7 +65,7 @@ class PgIdentitySeedTest {
         dir.add(doc, com.ash.suci.core.directory.NodeType.VOLUME, "Board Minutes");
         var ac = new PgAccessControl(db.ds);
         var now = com.ash.suci.core.access.AsOf.valid(java.time.Instant.now());
-        assertTrue(ac.can("suchi-dev-admin", com.ash.suci.core.access.Permission.CURATE, doc, now));
-        assertTrue(ac.permissionsAt("suchi-dev-admin", doc, now).contains("keys.manage"));
+        assertTrue(ac.can("suci-dev-admin", com.ash.suci.core.access.Permission.CURATE, doc, now));
+        assertTrue(ac.permissionsAt("suci-dev-admin", doc, now).contains("keys.manage"));
     }
 }

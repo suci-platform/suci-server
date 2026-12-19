@@ -24,7 +24,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component
 public class TokenFilter extends OncePerRequestFilter {
 
-    public static final String DEV_USER = "suchi-dev-admin";   // the development user when sign-in is off (the seed admin's name)
+    public static final String DEV_USER = "suci-dev-admin";   // the development user when sign-in is off (the seed admin's name)
     private final SuciConfig.Auth auth;
     private final byte[] secret;
 

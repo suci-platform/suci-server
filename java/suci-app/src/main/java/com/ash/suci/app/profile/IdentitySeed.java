@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.profile;
 
+import com.ash.suci.app.oidc.OidcSettings;
 import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.config.SuciConfig;
@@ -16,7 +17,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * At start (as Drishti's seed admin and {@code ProductionAccountsCheck}): outside production, creates the first administrator when no account
- * has a password ({@code suchi-dev-admin} / {@code suchi-dev-admin123} unless configured); under production, refuses to start while sign-in is
+ * has a password ({@code suci-dev-admin} / {@code suci-dev-admin123} unless configured); under production, refuses to start while sign-in is
  * off or that account still signs in with its published password, and warns when fewer than two people hold system-admin.
  */
 @Component
@@ -24,7 +25,7 @@ public class IdentitySeed {
 
     private static final Logger LOG = LoggerFactory.getLogger(IdentitySeed.class);
 
-    public IdentitySeed(Environment env, Identities identities, SuciConfig config, AccessControl access) {
+    public IdentitySeed(Environment env, Identities identities, SuciConfig config, AccessControl access, OidcSettings oidc) {
         if (ProductionProfile.production(env)) {
             List<String> refusals = new ArrayList<>();
             if (!config.auth().enabled()) {
@@ -33,6 +34,12 @@ public class IdentitySeed {
             if (identities.signsInWith(ProductionProfile.BUILT_IN_ADMIN, ProductionProfile.PUBLISHED_PASSWORD)) {
                 refusals.add("the account '" + ProductionProfile.BUILT_IN_ADMIN + "' still signs in with its published password. "
                         + "Fix: change its password or disable it, then start under production");
+            }
+            if (oidc.enabled() && !oidc.requireMfa()) {
+                refusals.add("sign-in with the provider does not require multi-factor sign-in (suci.auth.oidc.require-mfa=false). Fix: remove it");
+            }
+            if (oidc.enabled() && !oidc.issuer().startsWith("https://")) {
+                refusals.add("the provider's issuer is not https (suci.auth.oidc.issuer)");
             }
             if (!refusals.isEmpty()) {
                 throw new IllegalStateException(ProductionProfile.message(refusals));

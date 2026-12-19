@@ -34,7 +34,7 @@ management:
 suci:
   home: ${SUCI_HOME:.}                                   # the install folder: application.local.yaml is read from it
   # The profile (as Drishti's drishti.profile): blank = development; production refuses to start with sign-in off, a short token
-  # secret, or an account that still signs in with its published password (suchi-dev-admin / suchi-dev-admin123). The console reads the same name.
+  # secret, or an account that still signs in with its published password (suci-dev-admin / suci-dev-admin123). The console reads the same name.
   profile: ${SUCI_PROFILE:}
   node:
     id: ${SUCI_NODE_ID:suci-1}                           # unique in the cluster: 1-63 lower-case letters, digits or '-'
@@ -62,8 +62,8 @@ suci:
     # system-admin (every right at every node) over the whole installation. Change its password at once.
     # Never under the production profile; turn off with SUCI_SEED_ADMIN=false.
     seed-admin: ${SUCI_SEED_ADMIN:true}
-    seed-username: ${SUCI_SEED_USERNAME:suchi-dev-admin}  # with SUCI_SEED_USERNAME / SUCI_SEED_PASSWORD set: the first administrator you chose
-    seed-password: ${SUCI_SEED_PASSWORD:suchi-dev-admin123}  # secret; only this built-in default is "published" (refused in production)
+    seed-username: ${SUCI_SEED_USERNAME:suci-dev-admin}  # with SUCI_SEED_USERNAME / SUCI_SEED_PASSWORD set: the first administrator you chose
+    seed-password: ${SUCI_SEED_PASSWORD:suci-dev-admin123}  # secret; only this built-in default is "published" (refused in production)
     seed-display-name: Sūci dev admin
     seed-roles: system-admin
   auth:
@@ -71,3 +71,20 @@ suci:
     token-secret: ${SUCI_TOKEN_SECRET:}                  # secret, shared with the console (its auth.token_secret); at least 32 characters
     token-secret-file: ${SUCI_TOKEN_SECRET_FILE:}        # or a file whose first line is it (a mounted secret)
     session-hours: ${SUCI_SESSION_HOURS:10}              # how long a sign-in lasts (1..24)
+    # Sign-in with an OpenID Connect provider (F-SEC-01): Microsoft Entra ID, Okta, Ping... (docs/CONFIGURATION.md). Off by default.
+    oidc:
+      enabled: ${SUCI_OIDC:false}
+      label: ${SUCI_OIDC_LABEL:Microsoft Entra ID}         # the sign-in button's words
+      issuer: ${SUCI_OIDC_ISSUER:}                         # Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0
+      client-id: ${SUCI_OIDC_CLIENT_ID:}                   # the application (client) id registered with the provider
+      client-secret: ${SUCI_OIDC_CLIENT_SECRET:}           # secret: secrets.ini or client-secret-file
+      client-secret-file: ${SUCI_OIDC_CLIENT_SECRET_FILE:}
+      redirect-uri: ${SUCI_OIDC_REDIRECT_URI:}             # the console's https://<console>/login/oidc/callback, registered with the provider
+      scopes: openid profile email
+      subject-claim: ${SUCI_OIDC_SUBJECT_CLAIM:sub}        # matched to principals.external_id; Entra ID: oid
+      username-claim: preferred_username                   # a new account's name (only with create-unknown)
+      name-claim: name
+      groups-claim: groups                                 # group ids, matched to group principals' external_id (memberships kept in step)
+      require-mfa: ${SUCI_OIDC_REQUIRE_MFA:true}           # the ID token's amr must include mfa; production refuses false
+      create-unknown: ${SUCI_OIDC_CREATE_UNKNOWN:false}    # false: only people already known here (external_id) may sign in
+      login-seconds: 600                                   # how long a sign-in may take between the redirect and the callback

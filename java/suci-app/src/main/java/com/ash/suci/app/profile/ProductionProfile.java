@@ -8,8 +8,8 @@ import org.springframework.core.env.Environment;
 public final class ProductionProfile {
 
     public static final String PROPERTY = "suci.profile";
-    public static final String BUILT_IN_ADMIN = "suchi-dev-admin";
-    public static final String PUBLISHED_PASSWORD = "suchi-dev-admin123";
+    public static final String BUILT_IN_ADMIN = "suci-dev-admin";
+    public static final String PUBLISHED_PASSWORD = "suci-dev-admin123";
 
     private ProductionProfile() {
     }
