@@ -285,3 +285,12 @@ the other nodes reach this one at.
 
 Tested: two nodes and two consoles, 60 uploads from four threads, one node killed (`SIGKILL`) mid-run and restarted: 60 accepted, exactly
 60 Editions, every acquisition done within seconds, lake audit `INTACT`.
+
+## Temporary files
+
+Sūci never writes to the system's `/tmp`. Start a node with `bin/suci-server` (or the container image): it gives the JVM its own temp
+folder, `SUCI_TEMP_DIR` if set, else `<SUCI_HOME>/tmp`, which it empties first (what a killed run left; a folder named by
+`SUCI_TEMP_DIR` is never emptied, as it may be shared). The JVM reads this once, when it starts, so it cannot be changed later: started
+any other way, Tomcat's files still go to `<suci.home>/tmp` and the log warns that libraries may use the system's folder. One home per
+node. The console does the same (`SUCI_TEMP_DIR`, else `tmp/` in its folder). Builds keep test files in each module's `target/`
+(Java) or `.pytest_tmp/` (Python), which the tests empty themselves.

@@ -27,6 +27,41 @@ public class SuciApplication {
                     .forEach(k -> b.append("\n  ").append(k).append(" = ").append(SettingsFile.shown(k, System.getProperty(k))));
             System.out.println(b);
         }
+        System.out.println("temp folder " + ownTempFolder());
         SpringApplication.run(SuciApplication.class, args);
+    }
+
+    /** This node's temporary folder, as chosen at start. */
+    public static volatile java.nio.file.Path tempFolder;
+
+    /**
+     * Sūci keeps its temporary files in its own folder, never in the system's {@code /tmp}. The JVM reads {@code java.io.tmpdir} once,
+     * when it starts, so the folder is given there: {@code bin/suci-server} and the container do it ({@code SUCI_TEMP_DIR}, or
+     * {@code <suci.home>/tmp}). Started any other way, Tomcat's files (its base and document root) are still put in
+     * {@code <suci.home>/tmp}, and a warning says that libraries writing to {@code java.io.tmpdir} will use the system's folder.
+     */
+    static java.nio.file.Path ownTempFolder() {
+        String given = System.getProperty("java.io.tmpdir", "");
+        boolean systemDefault = given.isEmpty() || given.equals("/tmp") || given.equals("/tmp/") || given.equals("/var/tmp");
+        java.nio.file.Path tmp;
+        if (!systemDefault) {
+            tmp = java.nio.file.Path.of(given);
+        } else {
+            String env = System.getenv("SUCI_TEMP_DIR");
+            String home = System.getProperty("suci.home", System.getenv().getOrDefault("SUCI_HOME", "."));
+            tmp = env != null && !env.isBlank() ? java.nio.file.Path.of(env.strip()) : java.nio.file.Path.of(home.isBlank() ? "." : home, "tmp");
+            System.err.println("WARNING: java.io.tmpdir is the system's " + given + ": start Sūci with bin/suci-server (or -Djava.io.tmpdir=" + tmp
+                    + ") so that no library writes there. Tomcat's files go to " + tmp + " meanwhile.");
+        }
+        tmp = tmp.toAbsolutePath().normalize();
+        try {
+            java.nio.file.Files.createDirectories(tmp.resolve("tomcat"));
+            java.nio.file.Files.createDirectories(tmp.resolve("docbase"));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("cannot prepare the temp folder " + tmp + ": " + e.getMessage(), e);
+        }
+        System.setProperty("server.tomcat.basedir", tmp.resolve("tomcat").toString());
+        tempFolder = tmp;
+        return tmp;
     }
 }

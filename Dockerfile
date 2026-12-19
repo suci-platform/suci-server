@@ -9,4 +9,5 @@ USER suci
 WORKDIR /opt/suci
 ENV SUCI_HOME=/opt/suci SUCI_LAKE_ROOT=/var/lib/suci/lake SUCI_KEYS_DIR=/var/lib/suci/keys SUCI_SETTINGS_FILES=""
 EXPOSE 19490
-ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS ${SUCI_SETTINGS_FILES:+-Dsuci.settings.file=$SUCI_SETTINGS_FILES} -jar /opt/suci/suci-app.jar \"$@\"", "suci-server"]
+# temporary files in the node's own folder (java.io.tmpdir is read once, at JVM start, so it is given here)
+ENTRYPOINT ["sh", "-c", "t=${SUCI_TEMP_DIR:-${SUCI_HOME:-/opt/suci}/tmp}; mkdir -p \"$t\" && exec java $JAVA_OPTS -Djava.io.tmpdir=\"$t\" ${SUCI_SETTINGS_FILES:+-Dsuci.settings.file=$SUCI_SETTINGS_FILES} -jar /opt/suci/suci-app.jar \"$@\"", "suci-server"]

@@ -54,7 +54,9 @@
     <pluginManagement>
       <plugins>
         <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version><configuration><parameters>true</parameters></configuration></plugin>
-        <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>
+        <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version>
+          <!-- tests keep their temporary files in the module's target folder, never in the system's /tmp; mvn clean removes them -->
+          <configuration><argLine>-Djava.io.tmpdir=${project.build.directory}</argLine></configuration></plugin>
         <plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
         <plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
         <plugin><artifactId>maven-install-plugin</artifactId><version>3.1.3</version></plugin>

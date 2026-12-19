@@ -66,6 +66,9 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **No files in /tmp**: `bin/suci-server` starts a node with its own temp folder (`SUCI_TEMP_DIR`, else `<SUCI_HOME>/tmp`), as does
+  the container; Tomcat's base and document root go there even without it; tests keep temporary files in `target/` and the server
+  test removes its home (a build left a lake in /tmp each run).
 - **As-of replay of access, proved** (R1 gate): `AsOfReplayTest` writes a random history of about 120 changes (roles, ALLOW and DENY
   lines, nested group memberships, back-dated and future-dated ends and corrections) and checks some 80,000 answers, at every
   boundary and between, against a model that replays only what was recorded by the "known at" moment. 0 wrong over five seeds;

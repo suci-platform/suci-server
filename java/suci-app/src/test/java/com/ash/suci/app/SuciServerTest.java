@@ -48,7 +48,20 @@ class SuciServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-xyz";
     static String admin, name, url;
-    static java.nio.file.Path lakeRoot;
+    static java.nio.file.Path lakeRoot, testHome;
+
+    /** The test's home (its lake, keys and work files) goes when the tests are done: a build leaves nothing in the temp folder. */
+    @org.junit.jupiter.api.AfterAll
+    static void removeHome() throws java.io.IOException {
+        if (testHome != null && java.nio.file.Files.exists(testHome)) {
+            try (var all = java.nio.file.Files.walk(testHome)) {
+                for (var f : all.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    f.toFile().setWritable(true);
+                    java.nio.file.Files.deleteIfExists(f);
+                }
+            }
+        }
+    }
     static com.ash.suci.app.oidc.FakeIdp idp;
 
     @Autowired
@@ -139,6 +152,7 @@ class SuciServerTest {
         registry.add("suci.database.password", () -> pw);
         registry.add("suci.database.pool-size", () -> "4");
         java.nio.file.Path home = java.nio.file.Files.createTempDirectory("suci-test-home");
+        testHome = home;
         registry.add("suci.home", home::toString);
         registry.add("suci.lake.root", () -> home.resolve("lake").toString());
         lakeRoot = home.resolve("lake");

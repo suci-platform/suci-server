@@ -268,4 +268,14 @@ public class ServerConfiguration {
     Cluster cluster(DataSource ds) {
         return new PgCluster(ds);
     }
+
+    /** Tomcat's document root in this node's temp folder (Spring would otherwise make one in the system's /tmp). */
+    @Bean
+    org.springframework.boot.web.server.WebServerFactoryCustomizer<org.springframework.boot.web.servlet.server.ConfigurableServletWebServerFactory> docbase() {
+        return f -> {
+            if (SuciApplication.tempFolder != null) {
+                f.setDocumentRoot(SuciApplication.tempFolder.resolve("docbase").toFile());
+            }
+        };
+    }
 }

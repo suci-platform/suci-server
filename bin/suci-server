@@ -1,0 +1,19 @@
+#!/bin/sh
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# suci-server: starts a Sūci Server node. Its temporary files stay in its own folder, never in the system's /tmp:
+#   SUCI_TEMP_DIR if set (kept as it is: it may be shared), else <SUCI_HOME>/tmp (emptied first: what a killed run left).
+# The JVM reads java.io.tmpdir once, at start, so it must be given here; setting it later does not reach Tomcat or the lake.
+#   SUCI_HOME=/var/lib/suci bin/suci-server -Dsuci.settings.file=/etc/suci/base.ini,/etc/suci/secrets.ini
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+jar="${SUCI_SERVER_JAR:-$here/../java/suci-app/target/suci-app-0.1.0-SNAPSHOT.jar}"
+[ -f "$jar" ] || { echo "suci-server: no $jar; build it with: (cd java && ./mvnw install)" >&2; exit 2; }
+home="${SUCI_HOME:-.}"
+if [ -n "$SUCI_TEMP_DIR" ]; then
+  tmp="$SUCI_TEMP_DIR"
+else
+  tmp="$home/tmp"
+  rm -rf "$tmp"
+fi
+mkdir -p "$tmp" || exit 2
+tmp=$(CDPATH= cd -- "$tmp" && pwd)
+exec java $JAVA_OPTS -Djava.io.tmpdir="$tmp" "$@" -jar "$jar"
