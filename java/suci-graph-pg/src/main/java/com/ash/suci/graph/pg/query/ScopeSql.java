@@ -50,17 +50,22 @@ public final class ScopeSql {
 
     /**
      * The tier and Domain KG selectors of a subtree scope, as conditions beside the subtrees (never instead of them), so they only narrow.
-     * A DOMAIN graph's KG is the one the database derived from its IRI ({@code kg_id}); a mention slice has none, so naming KGs leaves it out.
-     * A retired KG's slices stay readable, through the Edition rule like any slice, and can still be selected by its IRI: they are history,
-     * what the KG held while it was defined.
+     * A DOMAIN graph's KG is the one the database derived from its IRI ({@code kg_id}). The built-in slices (Tier 2's mentions, the facts,
+     * Tier 3's output: DOMAIN graphs of no KG) are evidence read out of a document, not what a Domain KG states, so they are left out unless
+     * named, as {@code urn:kg:mentions}, {@code urn:kg:facts} or {@code urn:kg:tier3} among the KGs (Sprint 10). A retired KG's slices stay
+     * readable, through the Edition rule like any slice, and can still be selected by its IRI: they are history, what the KG held while it
+     * was defined.
      */
     static String selectors(GraphScope.Rule.Subtrees s) {
         String tiers = "g.tier IN (" + s.tiers().stream().map(Enum::name).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")";
         if (s.kgs() == null) {
-            return tiers;
+            return tiers + " AND (g.tier <> 'DOMAIN' OR g.kg_id IS NOT NULL)";
         }
+        List<String> builtIn = s.kgs().stream().map(Term.Iri::value).filter(GraphScope.Rule.Subtrees.BUILT_IN::contains).sorted().toList();
+        String slices = builtIn.isEmpty() ? "" : " OR (g.kg_id IS NULL AND ("
+                + builtIn.stream().map(b -> "g.iri LIKE " + quote(b + "/%")).collect(Collectors.joining(" OR ")) + "))";
         return tiers + " AND (g.tier <> 'DOMAIN' OR g.kg_id IN (SELECT k.kg_id FROM domain_kgs k WHERE k.iri IN ("
-                + s.kgs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")))";
+                + s.kgs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + "))" + slices + ")";
     }
 
     /**

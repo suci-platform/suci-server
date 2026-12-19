@@ -275,15 +275,32 @@ public final class PgEditionKeys implements EditionKeys {
 
     /**
      * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
-     * and their vectors (an embedding is a summary of the text). Only the counts and hashes in the saga's step details remain, as proof.
+     * and their vectors (an embedding is a summary of the text), Tier 3's calls. Only the counts and hashes in the saga's step details remain,
+     * as proof.
      */
     static void eraseDerived(Connection c, String keyId) throws SQLException {
-        String cards = "(SELECT card_id FROM catalog_cards WHERE key_id = ?)";
-        exec(c, "DELETE FROM extractions WHERE card_id IN " + cards, keyId);
-        exec(c, "DELETE FROM facts WHERE card_id IN " + cards, keyId);
-        exec(c, "DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT chunk_id FROM catalog_chunks WHERE card_id IN " + cards + ")", keyId);
-        exec(c, "DELETE FROM catalog_chunks WHERE card_id IN " + cards, keyId);
-        exec(c, "DELETE FROM llm_calls WHERE card_id IN " + cards, keyId);      // Tier 3's prompts and answers quote the passage (Sprint 10)
+        eraseDerived(c, query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId));
+    }
+
+    /**
+     * {@link #eraseDerived(Connection, String)} for these cards, chosen by card and not by key (Sprint 10): an Edition with protection NONE has
+     * no key, and whatever purges one must still take everything read out of it. Every table is selected by {@code card_id}, so a row a
+     * later sprint adds under another key column is not missed here.
+     */
+    public static void eraseDerived(Connection c, java.util.Collection<UUID> cards) throws SQLException {
+        if (cards.isEmpty()) {
+            return;
+        }
+        java.sql.Array ids = c.createArrayOf("uuid", cards.toArray());
+        for (String sql : List.of("DELETE FROM extractions WHERE card_id = ANY (?)", "DELETE FROM facts WHERE card_id = ANY (?)",
+                "DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT chunk_id FROM catalog_chunks WHERE card_id = ANY (?))",
+                "DELETE FROM catalog_chunks WHERE card_id = ANY (?)",
+                "DELETE FROM llm_calls WHERE card_id = ANY (?)")) {      // Tier 3's prompts and answers quote the passage (Sprint 10)
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setArray(1, ids);
+                ps.executeUpdate();
+            }
+        }
     }
 
     @Override

@@ -3,6 +3,13 @@
 
 ## Sprint 10
 
+- **Facts as data (Sprint 10).**
+  - **Tier 1 extraction.** Tier 1 now reads quantities from prose and table cells into `suci.facts` and each Edition's `urn:kg:facts/<card>` slice. It covers amounts, ratios, percentages, basis points, thresholds, limits, dates, durations and counts.
+  - **New endpoints.**
+    - `GET /api/v1/facts` answers within the reader's scope, now or as of a time.
+    - `GET /api/v1/editions/{card}/tables[/{n}]` returns an Edition's tables as JSON or CSV.
+  - **Lake copy.** After publication, the `lake-tables` job copies facts and tables to `suci_facts` and `suci_tables`. They are sealed under the Edition's key unless its protection is NONE.
+  - **Built-in slices.** The mentions, facts and tier3 slices are left out of graph queries unless `kg` names them, and cannot be used as Domain KG slugs.
 - **Tier 3 language-model gateway (Sprint 10, `suci-llm`).** Language-model extraction, off by default.
   - **Providers:**
     - configured, each with a residency class;

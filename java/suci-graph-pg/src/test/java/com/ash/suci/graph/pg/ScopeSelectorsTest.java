@@ -34,7 +34,7 @@ class ScopeSelectorsTest {
     static final CallNumber BANK = CallNumber.parse("o=Bank"), RISK = CallNumber.parse("ou=Risk,o=Bank"), OPS = CallNumber.parse("ou=Ops,o=Bank");
     static final Term.Iri ALPHA = new Term.Iri("urn:kg:alpha"), BETA = new Term.Iri("urn:kg:beta");
     static GraphTestDatabase db;
-    static String edition, hiddenEdition, alphaSlice, betaSlice, mentions, hiddenSlice;
+    static String edition, hiddenEdition, alphaSlice, betaSlice, mentions, hiddenSlice, hiddenMentions;
     static final String ALPHA_REF = "urn:kg:alpha/reference", SHELF = "urn:focus:selectors";
 
     @BeforeAll
@@ -56,6 +56,7 @@ class ScopeSelectorsTest {
         betaSlice = "urn:kg:beta/" + shown.cardId;
         mentions = "urn:kg:mentions/" + shown.cardId;
         hiddenSlice = "urn:kg:alpha/" + notYet.cardId;
+        hiddenMentions = "urn:kg:mentions/" + notYet.cardId;
         PgTransactionalWriter writer = new PgTransactionalWriter(db.ds);
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
@@ -64,7 +65,7 @@ class ScopeSelectorsTest {
             for (String g : List.of(edition, hiddenEdition)) {
                 writer.apply(c, List.of(new GraphChange.CreateGraph("e-" + g, new Term.Iri(g), GraphTier.EDITION, List.of(stmt(g)))));
             }
-            for (String g : List.of(alphaSlice, betaSlice, mentions, hiddenSlice, ALPHA_REF)) {
+            for (String g : List.of(alphaSlice, betaSlice, mentions, hiddenSlice, hiddenMentions, ALPHA_REF)) {
                 writer.apply(c, List.of(new GraphChange.CreateGraph("d-" + g, new Term.Iri(g), GraphTier.DOMAIN, List.of(stmt(g)))));
             }
             PgTransactionalWriter.place(c, new Term.Iri(SHELF), GraphTier.SHELF, RISK);
@@ -101,16 +102,16 @@ class ScopeSelectorsTest {
     }
 
     @Test
-    void byDefaultEditionGraphsAndDomainGraphsAreAdmittedAndShelfGraphsAreNot() throws SQLException {
-        assertEquals(Set.of(edition, alphaSlice, betaSlice, mentions, ALPHA_REF), admitted(under(BANK, null, null)));
-        assertEquals(Set.of(edition, alphaSlice, betaSlice, mentions, ALPHA_REF), admitted(new GraphScope.Rule.Subtrees(List.of(BANK), List.of(),
+    void byDefaultEditionGraphsAndDomainGraphsAreAdmittedAndShelfGraphsAndBuiltInSlicesAreNot() throws SQLException {
+        assertEquals(Set.of(edition, alphaSlice, betaSlice, ALPHA_REF), admitted(under(BANK, null, null)), "mentions stay out of the default (Sprint 10)");
+        assertEquals(Set.of(edition, alphaSlice, betaSlice, ALPHA_REF), admitted(new GraphScope.Rule.Subtrees(List.of(BANK), List.of(),
                 LATER, LATER)), "the form before Sprint 9 is the same scope");
     }
 
     @Test
     void tiersNarrowToTheKindsNamed() throws SQLException {
         assertEquals(Set.of(edition), admitted(under(BANK, Set.of(GraphTier.EDITION), null)));
-        assertEquals(Set.of(alphaSlice, betaSlice, mentions, ALPHA_REF), admitted(under(BANK, Set.of(GraphTier.DOMAIN), null)));
+        assertEquals(Set.of(alphaSlice, betaSlice, ALPHA_REF), admitted(under(BANK, Set.of(GraphTier.DOMAIN), null)));
         assertEquals(Set.of(edition, SHELF), admitted(under(BANK, Set.of(GraphTier.EDITION, GraphTier.SHELF), null)), "Shelf graphs when asked for");
     }
 
@@ -119,6 +120,16 @@ class ScopeSelectorsTest {
         assertEquals(Set.of(edition, alphaSlice, ALPHA_REF), admitted(under(BANK, null, Set.of(ALPHA))), "no other KG's slices, no mention slices");
         assertEquals(Set.of(betaSlice), admitted(under(BANK, Set.of(GraphTier.DOMAIN), Set.of(BETA))));
         assertEquals(Set.of(edition), admitted(under(BANK, null, Set.of(new Term.Iri("urn:kg:nonexistent")))), "a KG that does not exist adds nothing");
+    }
+
+    @Test
+    void theMentionsSelectorAdmitsMentionSlicesOnlyAndOnlyWhenNamed() throws SQLException {
+        Term.Iri m = new Term.Iri("urn:kg:mentions");
+        assertEquals(Set.of(mentions), admitted(under(BANK, Set.of(GraphTier.DOMAIN), Set.of(m))), "not the unpublished Edition's mentions");
+        assertEquals(Set.of(edition, mentions), admitted(under(BANK, null, Set.of(m))), "Edition graphs are another tier");
+        assertEquals(Set.of(alphaSlice, ALPHA_REF, mentions), admitted(under(BANK, Set.of(GraphTier.DOMAIN), Set.of(m, ALPHA))), "with a KG beside it");
+        assertEquals(Set.of(), admitted(under(BANK, Set.of(GraphTier.DOMAIN), Set.of(new Term.Iri("urn:kg:facts")))), "no facts slices in this world");
+        assertEquals(Set.of(), admitted(under(OPS, Set.of(GraphTier.DOMAIN), Set.of(m))), "naming mentions never reaches outside the subtrees");
     }
 
     @Test

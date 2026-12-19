@@ -48,11 +48,18 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
          * ({@code urn:kg:<slug>}; a DOMAIN graph of any other KG, or of none, is left out; graphs of other tiers are not affected). A
          * selector is applied as one more condition beside the subtrees, never instead of them, so naming a tier or a KG cannot reach a
          * graph the subtrees and the Edition rule leave out. An empty selector would admit nothing and is refused, as an empty scope is.
+         *
+         * <p>The built-in slices ({@link #BUILT_IN}: Tier 2's mentions, the facts, Tier 3's output) are DOMAIN graphs of no KG. They are
+         * what was read out of a document, not what a KG states, so no scope admits them unless {@code kgs} names them (Sprint 10): with
+         * {@code kgs} null a scope admits every Domain KG's slices and none of these.
          */
         record Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt, Set<GraphTier> tiers,
                 Set<Term.Iri> kgs) implements Rule {
 
-            /** What a subtree scope admits unless told otherwise: Edition graphs and Domain KG slices. */
+            /** The built-in slices, each selected only by naming it among the KGs: {@code urn:kg:mentions/<cardId>} and the like. */
+            public static final Set<String> BUILT_IN = Set.of("urn:kg:mentions", "urn:kg:facts", "urn:kg:tier3");
+
+            /** What a subtree scope admits unless told otherwise: Edition graphs and Domain KG slices (not the built-in slices). */
             public static final Set<GraphTier> DEFAULT_TIERS = Set.copyOf(EnumSet.of(GraphTier.EDITION, GraphTier.DOMAIN));
 
             public Subtrees {
