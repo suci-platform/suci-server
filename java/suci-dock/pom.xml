@@ -5,9 +5,10 @@
   <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
   <artifactId>suci-dock</artifactId>
   <name>Sūci Server: dock</name>
-  <description>The ingestion saga (outbox), Tier 1 extraction, Editions written to Sūci Lake.</description>
+  <description>The ingestion saga (outbox), Tier 1 extraction, Editions written to Sūci Lake, the Edition graph and its provenance.</description>
   <dependencies>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-ontology</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-api</artifactId></dependency>
     <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-load</artifactId></dependency>
   </dependencies>

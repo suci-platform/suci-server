@@ -37,6 +37,22 @@ public final class PgEditionKeys implements EditionKeys {
     private final BiFunction<String, String, MasterKey> masters;
 
     /** {@code masters}: (provider, master reference) to the ring's master key (a KMS / HSM client, or a local key file in development). */
+    /**
+     * Removes shredded Editions' graphs from the graph store, inside the shredding transaction (so a graph never outlives its key). Given
+     * the Editions' graph IRIs; it neither commits nor rolls back.
+     */
+    public interface GraphShredder {
+        void drop(Connection c, List<String> graphIris) throws SQLException;
+    }
+
+    private volatile GraphShredder graphs = (c, iris) -> {
+    };
+
+    /** Wired at start with the graph store's writer. */
+    public void onShred(GraphShredder graphs) {
+        this.graphs = graphs;
+    }
+
     public PgEditionKeys(DataSource ds, BiFunction<String, String, MasterKey> masters) {
         this.ds = ds;
         this.masters = masters;
@@ -164,6 +180,16 @@ public final class PgEditionKeys implements EditionKeys {
                         + "WHERE key_id = ?", by, changeId, keyId);
                 exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) SELECT card_id, 'SHREDDED', ?, jsonb_build_object('keyId', ?::text, "
                         + "'changeId', ?::text) FROM catalog_cards WHERE key_id = ?", by, keyId, changeId.toString(), keyId);
+                // what quotes the content goes with the key: the Editions' graphs, the bodies of their graph changes, their holds' reports
+                List<UUID> cards = query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId);
+                List<String> iris = query(c, "SELECT cc.edition_graph_uri FROM catalog_cards cc WHERE cc.key_id = ? AND EXISTS (SELECT 1 FROM saga_steps s "
+                        + "WHERE s.card_id = cc.card_id AND s.step = 'graph') ORDER BY 1", rs -> rs.getString(1), keyId);   // those that have a graph
+                if (!iris.isEmpty()) {
+                    graphs.drop(c, iris);
+                }
+                exec(c, "UPDATE graph_outbox SET body = ''::bytea WHERE kind <> 'DROP_GRAPH' AND octet_length(body) > 0 "
+                        + "AND graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?)", keyId);
+                PgHoldShelf.emptyReports(c, cards);
                 c.commit();
             } catch (RuntimeException | SQLException e) {
                 c.rollback();

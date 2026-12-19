@@ -285,13 +285,113 @@ public final class PgDock {
         exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) VALUES (?, 'PUBLISHED', ?, ?::jsonb)", card, actor, detailJson);
     }
 
-    private static void enqueue(Connection c, UUID acquisition, UUID card, String step) throws SQLException {
+    /** What the saga's last step must write for readers to see the Edition. */
+    public enum Publication {
+        /** Never shown yet: PUBLISHED. */
+        PUBLISH,
+        /** Held, then passed on revalidation: the quarantine is still open, so RELEASED ends it. */
+        RELEASE,
+        /** A curator released it already: nothing. */
+        NONE
+    }
+
+    public Publication publication(UUID card) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM edition_events q WHERE q.card_id = ? AND q.kind = 'QUARANTINED' "
+                    + "AND NOT EXISTS (SELECT 1 FROM edition_events r WHERE r.card_id = q.card_id AND r.kind = 'RELEASED' AND r.at > q.at)), "
+                    + "EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = ? AND e.kind IN ('PUBLISHED','RELEASED'))")) {
+                bind(ps, card, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    return rs.getBoolean(1) ? Publication.RELEASE : rs.getBoolean(2) ? Publication.NONE : Publication.PUBLISH;
+                }
+            }
+        });
+    }
+
+    /**
+     * The Edition's RELEASED event, strictly later than its newest quarantine (edition_readable lets a release end only a quarantine before
+     * it, and a quarantine and a release at the same instant leave the Edition hidden).
+     */
+    public static void released(Connection c, UUID card, String actor, String detailJson) throws SQLException {
+        exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail, at) VALUES (?, 'RELEASED', ?, ?::jsonb, GREATEST(clock_timestamp(), "
+                + "(SELECT max(at) FROM edition_events WHERE card_id = ? AND kind = 'QUARANTINED') + interval '1 microsecond'))", card, actor, detailJson, card);
+    }
+
+    /** What the validate step found wrong: why, against which bindings, the canonical report, its SHA-256 and how many results. */
+    public record Hold(String reason, String bindingsJson, String reportTtl, String reportSha256, int violations) {
+    }
+
+    /**
+     * The validate step refused the Edition: in one transaction, the work is closed without a step row (so revalidating can still record
+     * one), the acquisition is HELD, the Hold Shelf gets its row and the Edition its QUARANTINED event. Nothing further is queued. Answers the
+     * open hold (the one made now, or the one a retry finds); empty when the step had passed already.
+     */
+    public Optional<UUID> hold(Work work, String node, UUID acquisition, UUID card, Hold h) {
+        return tx(c -> {
+            int mine;
+            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL "
+                    + "WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ?")) {
+                bind(ps, work.id(), node);
+                mine = ps.executeUpdate();
+            }
+            if (mine != 1) {
+                throw new LostClaim(work.id());
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM saga_steps WHERE card_id = ? AND step = 'validate'")) {
+                bind(ps, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return Optional.empty();
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT hold_id FROM hold_shelf WHERE card_id = ? AND resolved_at IS NULL")) {
+                bind(ps, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return Optional.of(rs.getObject(1, UUID.class));
+                    }
+                }
+            }
+            UUID id;
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO hold_shelf (card_id, reason, bindings, report_ttl, report_sha256, violations) "
+                    + "VALUES (?, ?, ?::jsonb, ?, ?, ?) RETURNING hold_id")) {
+                bind(ps, card, h.reason(), h.bindingsJson(), h.reportTtl(), h.reportSha256(), h.violations());
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    id = rs.getObject(1, UUID.class);
+                }
+            }
+            exec(c, "UPDATE acquisitions SET state = 'HELD' WHERE acquisition_id = ?", acquisition);
+            exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) VALUES (?, 'QUARANTINED', 'dock', ?::jsonb)", card,
+                    json("holdId", id, "reason", h.reason(), "reportSha256", h.reportSha256()));
+            event(c, acquisition, "{\"step\":\"validate\",\"state\":\"HELD\",\"node\":\"" + node + "\",\"detail\":"
+                    + json("holdId", id, "reason", h.reason(), "violations", h.violations(), "reportSha256", h.reportSha256()) + "}");
+            event(c, acquisition, json("state", "HELD", "holdId", id));
+            return Optional.of(id);
+        });
+    }
+
+    /** A step's recorded detail (JSON), if the step is done. */
+    public Optional<String> stepDetail(UUID card, String step) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT detail::text FROM saga_steps WHERE card_id = ? AND step = ?")) {
+                bind(ps, card, step);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    static void enqueue(Connection c, UUID acquisition, UUID card, String step) throws SQLException {
         exec(c, "INSERT INTO work_queue (kind, partition_key, payload) VALUES (?, ?, ?::jsonb)", KIND, card.toString(),
                 "{\"acquisition\":\"" + acquisition + "\",\"card\":\"" + card + "\",\"step\":\"" + step + "\"}");
         exec(c, "SELECT pg_notify('suci_work', ?)", KIND);
     }
 
-    private static void event(Connection c, UUID acquisition, String bodyJson) throws SQLException {
+    static void event(Connection c, UUID acquisition, String bodyJson) throws SQLException {
         exec(c, "INSERT INTO progress_events (stream, body) VALUES (?, ?::jsonb)", "dock:" + acquisition, bodyJson);
     }
 
@@ -327,7 +427,7 @@ public final class PgDock {
         return t == null ? null : t.toInstant();
     }
 
-    private static void exec(Connection c, String sql, Object... args) throws SQLException {
+    static void exec(Connection c, String sql, Object... args) throws SQLException {
         run(c, sql, args);
     }
 

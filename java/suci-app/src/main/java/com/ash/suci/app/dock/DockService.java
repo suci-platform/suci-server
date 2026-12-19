@@ -28,11 +28,15 @@ import java.util.UUID;
  * truth); its later steps are queued work that any node does, each once. The steps, in order:
  * <ol>
  * <li>{@code authorize}: content.write at the Volume (on arrival);</li>
- * <li>{@code resolve}: inherited ontologies and retention class (planned: Sprints 7 and 16);</li>
  * <li>{@code commit}: the Edition, sealed, signed and in the lake (on arrival);</li>
+ * <li>{@code resolve}: the ontology bindings in force where the Edition lives, as of its {@code committed_at} (never "now");</li>
  * <li>{@code extract}: Tier 1, deterministic;</li>
- * <li>{@code validate}, {@code graph} (Sprint 8), {@code index} (Sprint 11): planned;</li>
- * <li>{@code publish}: the Edition's PUBLISHED event; the acquisition is done.</li>
+ * <li>{@code validate}: the front matter's data graph against the bound ontologies' SHACL shapes; an Edition that fails goes to the Hold
+ * Shelf (the acquisition is HELD, the Edition QUARANTINED, nothing further is queued);</li>
+ * <li>{@code graph}: the Edition graph with its provenance, through the graph store's transactional writer, in the step's own
+ * transaction;</li>
+ * <li>{@code index} (Sprint 11): planned;</li>
+ * <li>{@code publish}: the Edition's PUBLISHED event (RELEASED, for one revalidated off the Hold Shelf); the acquisition is done.</li>
  * </ol>
  */
 public final class DockService {
@@ -40,17 +44,17 @@ public final class DockService {
     /** The saga's steps, in order, with the sprint that builds each one not built yet. */
     public static final Map<String, String> STEPS = steps();
     /** The steps this release runs after the commit, in order. */
-    static final List<String> QUEUED = List.of("extract", "publish");
+    static final List<String> QUEUED = List.of("resolve", "extract", "validate", "graph", "publish");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static Map<String, String> steps() {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("authorize", null);
-        m.put("resolve", "S7");
         m.put("commit", null);
+        m.put("resolve", null);
         m.put("extract", null);
-        m.put("validate", "S8");
-        m.put("graph", "S8");
+        m.put("validate", null);
+        m.put("graph", null);
         m.put("index", "S11");
         m.put("publish", null);
         return java.util.Collections.unmodifiableMap(m);
@@ -62,12 +66,27 @@ public final class DockService {
     private final String nodeId;
     private volatile Runnable nudge = () -> {
     };
+    private volatile Gate gate;
 
     public DockService(EditionService editions, PgDock dock, Tier1 tier1, String nodeId) {
         this.editions = editions;
         this.dock = dock;
         this.tier1 = tier1;
         this.nodeId = nodeId;
+    }
+
+    /** Wired at start (GateConfiguration): the resolve, validate and graph steps wait for it. */
+    public void gate(Gate gate) {
+        this.gate = gate;
+    }
+
+    public Gate gate() {
+        return gate;
+    }
+
+    /** Work was queued outside a step (the Hold Shelf): this node's workers look at once. */
+    public void wake() {
+        nudge.run();
     }
 
     /** Called when this node queues work, so its own workers pick it up at once. */
@@ -165,14 +184,60 @@ public final class DockService {
         }
         String next = at + 1 < QUEUED.size() ? QUEUED.get(at + 1) : null;
         PgEditions.Card card = editions.card(cardId).orElseThrow(() -> new Permanent("no card " + cardId));
+        Gate g = gate;
+        if (g == null && !step.equals("extract") && !step.equals("publish")) {
+            throw new IllegalStateException("the Dock's gate is not wired yet");   // retried: wiring finishes as the node starts
+        }
         dock.started(acquisition, step, nodeId);
+        String acquiredBy = dock.acquisitionOf(cardId).map(PgDock.Acquisition::acquiredBy).orElse("dock");
         return switch (step) {
+            case "resolve" -> dock.finish(work, nodeId, acquisition, cardId, "resolve",
+                    Gate.resolveDetail(g.resolve(card.volume(), card.committedAt())), c -> {
+                    }, next);
             case "extract" -> extract(work, acquisition, card, next);
-            case "publish" -> dock.finish(work, nodeId, acquisition, cardId, "publish", json(Map.of("event", "PUBLISHED")),
-                    c -> PgDock.published(c, cardId, dock.acquisitionOf(cardId).map(PgDock.Acquisition::acquiredBy).orElse("dock"),
-                            json(Map.of("acquisition", acquisition.toString()))), next);
+            case "validate" -> validate(g, work, acquisition, card, next);
+            case "graph" -> {
+                String validated = dock.stepDetail(cardId, "validate").orElseThrow(() -> new Permanent("the Edition was not validated"));
+                var change = g.graph(card, acquiredBy, validated);
+                var writer = g.writer();
+                Map<String, Object> detail = new TreeMap<>();
+                detail.put("graph", change.graph().value());
+                detail.put("quads", change.quads().size());
+                detail.put("graphSha256", com.ash.suci.dock.graph.EditionGraphBuilder.sha256(change.quads()));
+                yield dock.finish(work, nodeId, acquisition, cardId, "graph", json(detail), c -> writer.apply(c, List.of(change)), next);
+            }
+            case "publish" -> {
+                PgDock.Publication how = dock.publication(cardId);
+                String event = how == PgDock.Publication.PUBLISH ? "PUBLISHED" : "RELEASED";
+                Map<String, Object> detail = new TreeMap<>();
+                detail.put("event", event);
+                if (how == PgDock.Publication.NONE) {
+                    detail.put("already", true);                          // a curator released it from the Hold Shelf
+                }
+                String ev = json(Map.of("acquisition", acquisition.toString()));
+                yield dock.finish(work, nodeId, acquisition, cardId, "publish", json(detail), c -> {
+                    switch (how) {
+                        case PUBLISH -> PgDock.published(c, cardId, acquiredBy, ev);
+                        case RELEASE -> PgDock.released(c, cardId, acquiredBy, ev);
+                        case NONE -> {
+                        }
+                    }
+                }, next);
+            }
             default -> throw new Permanent("unknown step " + step);
         };
+    }
+
+    private boolean validate(Gate g, PgDock.Work work, UUID acquisition, PgEditions.Card card, String next) {
+        String resolved = dock.stepDetail(card.cardId(), "resolve").orElseThrow(() -> new Permanent("the bindings were not resolved"));
+        Gate.Checked k = g.check(card, Gate.bindingsOf(resolved));
+        if (k.passed()) {
+            return dock.finish(work, nodeId, acquisition, card.cardId(), "validate", Gate.validateDetail(k), c -> {
+            }, next);
+        }
+        dock.hold(work, nodeId, acquisition, card.cardId(), new PgDock.Hold(k.failure(), Gate.bindingsJson(k.bindings()), k.result().reportTtl(),
+                k.result().reportSha256(), k.result().violations()));
+        return true;
     }
 
     private boolean extract(PgDock.Work work, UUID acquisition, PgEditions.Card card, String next) {
@@ -229,6 +294,8 @@ public final class DockService {
             } else if (s.getValue() != null) {
                 st.put("state", "PLANNED");
                 st.put("planned", s.getValue());
+            } else if ("HELD".equals(a.state()) && s.getKey().equals("validate")) {
+                st.put("state", "HELD");                                  // on the Hold Shelf until a curator resolves it
             } else {
                 st.put("state", "FAILED".equals(a.state()) ? "NOT_RUN" : "WAITING");
             }

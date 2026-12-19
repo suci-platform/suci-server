@@ -699,7 +699,7 @@ class SuciServerTest {
         for (String s : List.of("authorize", "commit", "extract", "publish")) {
             org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, s).get("state").asText(), s);
         }
-        org.junit.jupiter.api.Assertions.assertEquals("S8", step(a, "graph").get("planned").asText(), "steps not built yet say when they come");
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, "graph").get("state").asText(), "Sprint 8 writes the Edition graph");
         org.junit.jupiter.api.Assertions.assertEquals("PLANNED", step(a, "index").get("state").asText());
         var found = step(a, "extract").get("detail").get("found");
         org.junit.jupiter.api.Assertions.assertTrue(found.get("IDENTIFIER").asInt() >= 3 && found.get("AMOUNT").asInt() >= 2, found.toString());

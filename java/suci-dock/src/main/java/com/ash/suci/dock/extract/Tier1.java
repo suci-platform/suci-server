@@ -32,6 +32,8 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  */
 public final class Tier1 {
 
+    /** This extractor's version, named in the provenance of every Edition graph it fed (urn:suci:software:tier1/<version>). */
+    public static final String VERSION = "1";
     public static final String DEFAULT_CONTROL_IDS = "\\b(?:CTRL|CTL|KC)-\\d{2,6}\\b";
 
     /** What Tier 1 found, and what it could not read. */
