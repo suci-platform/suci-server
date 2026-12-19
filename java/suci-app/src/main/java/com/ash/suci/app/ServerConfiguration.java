@@ -249,6 +249,17 @@ public class ServerConfiguration {
     }
 
     @Bean
+    com.ash.suci.persistence.PgOntologies ontologies(DataSource ds) {
+        return new com.ash.suci.persistence.PgOntologies(ds);
+    }
+
+    @Bean
+    com.ash.suci.app.ontology.OntologyService ontologyService(com.ash.suci.persistence.PgOntologies ontologies, PgEditions editions, SigningKey signer,
+            SuciConfig config) {
+        return new com.ash.suci.app.ontology.OntologyService(ontologies, editions, signer, config.node().id(), java.time.Clock.systemUTC());
+    }
+
+    @Bean
     PgRoleViews roleViews(DataSource ds) {
         return new PgRoleViews(ds);
     }

@@ -26,7 +26,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -68,8 +67,7 @@ public class EditionsController {
             @RequestParam(name = "subject", required = false) String subject,
             @RequestParam(name = "classification", required = false) String classification,
             @RequestHeader(name = HttpHeaders.CONTENT_TYPE, required = false) String contentType,
-            @RequestHeader(name = HttpHeaders.CONTENT_LENGTH, required = false) Long length,
-            @RequestBody(required = false) byte[] body, @RequestAttribute(Principal.ATTRIBUTE) Principal p,
+            jakarta.servlet.http.HttpServletRequest request, @RequestAttribute(Principal.ATTRIBUTE) Principal p,
             @RequestHeader(name = "Idempotency-Key", required = false) String idemKey) {
         String who = entitlements.requireUser(p);
         CallNumber at = node(volume);
@@ -77,9 +75,8 @@ public class EditionsController {
             audit.record(who, "edition.publish", at.toString(), "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "your Library Card does not let you add Editions to " + at);
         }
-        if (length != null && length > editions.maxBytes()) {
-            throw new SuciException(ErrorCode.TOO_LARGE, "an Edition may hold up to " + editions.maxBytes() + " bytes; this one has " + length);
-        }
+        // read only now, after the right was checked, and never more than an Edition may hold (Spring would buffer any size first)
+        byte[] body = com.ash.suci.app.api.Bodies.read(request, editions.maxBytes(), "an Edition");
         PgEditions.Volume v = editions.volume(at);
         var acquired = dock.acquire(who, v, new EditionService.Upload(body, contentType, fileName, instant("effectiveAt", effectiveAt),
                 instant("expiresAt", expiresAt), encrypt, personalData, subject, classification), idemKey);

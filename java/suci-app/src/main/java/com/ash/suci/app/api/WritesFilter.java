@@ -50,9 +50,21 @@ public class WritesFilter extends OncePerRequestFilter {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final PgIdempotency store;
+    private final long editionMaxBytes;
 
-    public WritesFilter(PgIdempotency store) {
+    public WritesFilter(PgIdempotency store, com.ash.suci.app.editions.EditionSettings editions) {
         this.store = store;
+        this.editionMaxBytes = editions.maxBytes();
+    }
+
+    /**
+     * The most a write's body may hold, so its buffering (to hash it) is bounded by what the endpoint itself accepts: an Edition upload
+     * its configured size, any other write (JSON, an ontology bundle) 8 MiB.
+     */
+    long maxBody(HttpServletRequest req) {
+        String path = req.getRequestURI();
+        return path.equals("/api/v1/editions") || path.equals("/api/v1/acquisitions") ? editionMaxBytes
+                : com.ash.suci.ontology.OntologyBundle.MAX_BYTES;
     }
 
     @Override
@@ -84,7 +96,12 @@ public class WritesFilter extends OncePerRequestFilter {
             problem(res, 400, ErrorCode.BAD_REQUEST, "an Idempotency-Key is 1 to 200 visible characters");
             return;
         }
-        Buffered body = new Buffered(req);
+        long max = maxBody(req);
+        Buffered body = Buffered.of(req, max);
+        if (body == null) {
+            problem(res, 413, ErrorCode.TOO_LARGE, "this request may hold up to " + max + " bytes");
+            return;
+        }
         PgIdempotency.Claim claim = store.claim(principal, key, hash(body));
         switch (claim.state()) {
             case OTHER_REQUEST -> {
@@ -192,9 +209,18 @@ public class WritesFilter extends OncePerRequestFilter {
     static final class Buffered extends HttpServletRequestWrapper {
         final byte[] body;
 
-        Buffered(HttpServletRequest req) throws IOException {
+        private Buffered(HttpServletRequest req, byte[] body) {
             super(req);
-            this.body = req.getInputStream().readAllBytes();
+            this.body = body;
+        }
+
+        /** The request with its body read, or null when it holds more than {@code max} bytes (never more than that is read). */
+        static Buffered of(HttpServletRequest req, long max) throws IOException {
+            if (req.getContentLengthLong() > max) {
+                return null;
+            }
+            byte[] body = req.getInputStream().readNBytes((int) Math.min(Integer.MAX_VALUE - 8, max + 1));
+            return body.length > max ? null : new Buffered(req, body);
         }
 
         @Override

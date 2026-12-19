@@ -32,6 +32,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <suci.tools.version>0.1.0</suci.tools.version>
     <suci.lake.version>0.1.0</suci.lake.version>
+    <jena.version>6.4.0</jena.version>
   </properties>
 
   <dependencyManagement>
@@ -43,6 +44,21 @@
       <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.11</version></dependency>
       <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><version>6.3.3</version></dependency>
       <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.12.2</version></dependency>
+      <!-- Apache Jena (Apache-2.0): Turtle for ontology Editions now, SPARQL (ARQ) later. JSON-LD is left out (and with it an EPL/GPL-with-exception
+           JSON library), as is a second commons-logging; Jena's start-up needs its Thrift and Protobuf classes, so they stay -->
+      <dependency><groupId>org.apache.jena</groupId><artifactId>jena-arq</artifactId><version>${jena.version}</version>
+        <exclusions>
+          <exclusion><groupId>com.apicatalog</groupId><artifactId>titanium-json-ld</artifactId></exclusion>
+          <exclusion><groupId>org.glassfish</groupId><artifactId>jakarta.json</artifactId></exclusion>
+          <exclusion><groupId>jakarta.json</groupId><artifactId>jakarta.json-api</artifactId></exclusion>
+          <exclusion><groupId>org.eclipse.parsson</groupId><artifactId>parsson</artifactId></exclusion>
+          <exclusion><groupId>org.slf4j</groupId><artifactId>jcl-over-slf4j</artifactId></exclusion>
+          <!-- the lake (delta-kernel-api) brings RoaringBitmap 0.9.25; Jena's 1.x would move it a major version. Jena's default graph does not use it -->
+          <exclusion><groupId>org.roaringbitmap</groupId><artifactId>RoaringBitmap</artifactId></exclusion>
+          <!-- compile-time annotations only (from gson): an older copy would win over the one the rest of the server has -->
+          <exclusion><groupId>com.google.errorprone</groupId><artifactId>error_prone_annotations</artifactId></exclusion>
+        </exclusions>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 

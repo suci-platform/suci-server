@@ -1,0 +1,13 @@
+Sūci Server
+Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Proprietary: see LICENSE.
+
+Sūci Server includes third-party software under its own licences. The full list of third-party dependencies and their licences is
+produced by every build (suci-app/target/generated-sources/license/THIRD-PARTY.txt, and the CycloneDX SBOM suci-app/target/bom.json).
+The notices those components require are reproduced below.
+
+------------------------------------------------------------------------------------------------------------------------------------
+Apache Jena (ARQ, Core, Base, IRI3986, Language tags) 6.4.0, under the Apache License, Version 2.0
+Copyright 2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).

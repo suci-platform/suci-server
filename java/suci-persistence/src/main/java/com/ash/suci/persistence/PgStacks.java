@@ -126,7 +126,7 @@ public final class PgStacks {
      * Whether a node may be seen by the identities {@code ?::text[]} (a principal and its groups): a role or a direct ALLOW at, above or
      * below it (or a role over the whole installation), and no READ DENY at or above it. {@code %1$s} is the node's path.
      */
-    private static final String REACH = "(EXISTS (SELECT 1 FROM role_assignments r WHERE r.principal_id = ANY(?) AND r.tx_to IS NULL AND r.valid_from <= now() "
+    static final String REACH = "(EXISTS (SELECT 1 FROM role_assignments r WHERE r.principal_id = ANY(?) AND r.tx_to IS NULL AND r.valid_from <= now() "
             + "AND (r.valid_to IS NULL OR r.valid_to > now()) AND (r.scope_path <@ %1$s OR r.scope_path @> %1$s OR nlevel(r.scope_path) = 0)) "
             + "OR EXISTS (SELECT 1 FROM library_acl_history a JOIN library_nodes an ON an.node_id = a.node_id WHERE a.principal_id = ANY(?) "
             + "AND a.effect = 'ALLOW' AND a.tx_to IS NULL AND a.valid_from <= now() AND (a.valid_to IS NULL OR a.valid_to > now()) "
@@ -136,7 +136,7 @@ public final class PgStacks {
             + "AND an.ltree_path @> %1$s)";
 
     /** The principal and the groups it is in now, followed through nested groups as access control follows them. */
-    private static Array ids(Connection c, String principal) throws SQLException {
+    static Array ids(Connection c, String principal) throws SQLException {
         List<String> ids = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT g.group_id, ids.depth + 1 "
                 + "FROM group_members g JOIN ids ON g.member_id = ids.id WHERE g.tx_to IS NULL AND g.valid_from <= now() "

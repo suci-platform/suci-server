@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.15.0');
+INSERT INTO schema_info (version) VALUES ('0.16.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -562,13 +562,41 @@ CREATE TABLE shelf_members (
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   PRIMARY KEY (shelf_id, node_id, tx_from));
 
+-- Ontology Editions (F-ONT, Sprint 7): one published version of an ontology, as the compiler bundled it (suci-ontology-bundle/1): the
+-- LinkML source and the OWL and SHACL compiled from it (Turtle), each with its SHA-256, and a manifest signed with the node's Edition key
+-- (ML-DSA-65 + Ed25519), as content Editions are. Never changed or deleted (refuse_change below); a new version is a new Edition.
+CREATE TABLE ontology_editions (
+  version_iri     TEXT PRIMARY KEY,                     -- owl:versionIRI
+  ontology_iri    TEXT NOT NULL,                        -- the owl:Ontology it is a version of
+  version         TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  linkml          TEXT NOT NULL,
+  owl             TEXT NOT NULL,                        -- Turtle
+  shacl           TEXT NOT NULL,                        -- Turtle
+  linkml_sha256   TEXT NOT NULL CHECK (linkml_sha256 ~ '^[0-9a-f]{64}$'),
+  owl_sha256      TEXT NOT NULL CHECK (owl_sha256 ~ '^[0-9a-f]{64}$'),
+  shacl_sha256    TEXT NOT NULL CHECK (shacl_sha256 ~ '^[0-9a-f]{64}$'),
+  bundle_sha256   TEXT NOT NULL CHECK (bundle_sha256 ~ '^[0-9a-f]{64}$'),   -- of the bundle's bytes as first published
+  compiler        JSONB NOT NULL DEFAULT '{}',          -- {tool, linkml}, as the bundle says
+  signature       BYTEA NOT NULL,                       -- ML-DSA-65 + Ed25519 over signed_manifest
+  signing_key_id  TEXT NOT NULL REFERENCES signing_keys(key_id),
+  signed_manifest TEXT NOT NULL,                        -- canonical JSON: IRIs, version, title, the four SHA-256, who, when, key
+  published_by    TEXT NOT NULL,
+  published_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX ontology_editions_ontology ON ontology_editions (ontology_iri, published_at DESC);
+
 CREATE TABLE ontology_bindings (
   binding_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
   ontology_iri  TEXT NOT NULL,
-  version_iri   TEXT NOT NULL,                        -- the ontology Edition (owl:versionIRI)
+  version_iri   TEXT NOT NULL REFERENCES ontology_editions(version_iri),   -- the ontology Edition (owl:versionIRI)
+  bound_by      TEXT NOT NULL,
+  bound_at      TIMESTAMPTZ NOT NULL DEFAULT now(),   -- when it was bound (kept when a later change closes the row)
   valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
-  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to >= tx_from));
+CREATE INDEX ontology_bindings_node ON ontology_bindings (node_id, ontology_iri);
 -- Several ontologies may apply to one node at once (F-ONT-04), each bound once at a time; bindings add up down the tree
 CREATE UNIQUE INDEX ontology_bindings_current ON ontology_bindings (node_id, ontology_iri) WHERE tx_to IS NULL AND valid_to IS NULL;
 
@@ -687,6 +715,18 @@ CREATE TRIGGER catalog_cards_chain BEFORE INSERT ON catalog_cards FOR EACH ROW E
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER node_moves_append_only BEFORE UPDATE OR DELETE ON node_moves FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER ontology_editions_append_only BEFORE UPDATE OR DELETE ON ontology_editions FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER ontology_editions_no_truncate BEFORE TRUNCATE ON ontology_editions FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+-- A binding row is only ever closed in transaction time (tx_to set once, nothing else changed); a change of what holds is a new row
+CREATE FUNCTION ontology_bindings_only_close() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.tx_to IS NOT NULL OR NEW.tx_to IS NULL OR (to_jsonb(NEW) - 'tx_to') <> (to_jsonb(OLD) - 'tx_to') THEN
+    RAISE EXCEPTION 'suci: ontology bindings are only ever closed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER ontology_bindings_close_only BEFORE UPDATE OR DELETE ON ontology_bindings FOR EACH ROW EXECUTE FUNCTION ontology_bindings_only_close();
+CREATE TRIGGER ontology_bindings_no_truncate BEFORE TRUNCATE ON ontology_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Cluster (F-OPS-04, §8.16): coordination through PostgreSQL alone

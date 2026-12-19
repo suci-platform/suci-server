@@ -226,6 +226,24 @@ Documents go into a Volume through the Receiving Dock (`POST /api/v1/acquisition
 in `node_moves`. An Edition keeps the name it was published under, and a Call Number once used by an Edition is never given to another
 node, so a citation always means one document. A move never loosens encryption or write protection over Editions already published.
 
+## Ontologies API
+
+| Call | Needs | What it does |
+|---|---|---|
+| `POST /api/v1/ontologies` (body: the compiler's `bundle.json`) | ontology.publish anywhere | Publishes an ontology Edition: 201; the same bundle again, byte for byte: 200 with the one kept; the same `versionIri` with other bytes: 409; a bundle that fails a check: 400; over 8 MiB: 413 |
+| `GET /api/v1/ontologies` | any user | Every ontology and its Editions, newest first; `you.publish` |
+| `GET /api/v1/ontologies/edition?versionIri=` | any user | One Edition with its OWL, SHACL and LinkML texts and `signature.verified` |
+| `GET /api/v1/stacks/ontologies?at=<node>[&validAt=&knownAt=]` | sees the node | The node's `direct`, `inherited` (from the nearest ancestor) and `effective` bindings; now, or as of a past date as known then; `you.bind` |
+| `POST /api/v1/stacks/ontologies/preview` `{at, ontologyIri, versionIri?, action}` | ontology.publish at the node | What `BIND` or `UNBIND` would change, changing nothing: the binding replaced, the nodes, Volumes and Editions reached, and the nodes below that keep their own (`shadowedBelow`) |
+| `PUT /api/v1/stacks/ontologies` `{at, ontologyIri, versionIri[, validFrom]}` | ontology.publish at the node | Binds a published Edition at the node, closing the node's binding for that ontology. `validFrom` may be in the past, not in the future |
+| `DELETE /api/v1/stacks/ontologies?at=&ontologyIri=` | ontology.publish at the node | Ends the node's binding: 204 |
+
+A bundle is accepted when its `format` is `suci-ontology-bundle/1`, each text has the SHA-256 the bundle gives, the OWL and SHACL parse as
+Turtle (Apache Jena), and the OWL declares `<ontologyIri> a owl:Ontology ; owl:versionIRI <versionIri>`. Each Edition's manifest is signed
+with the node's Edition key (ML-DSA-65 and Ed25519), and the Edition is never changed. Bindings add up down the tree; for one ontology the
+nearest binding wins, so a Stack can pin another version than its Library. A node you cannot see answers 404, and the preview never
+counts or names a node you cannot see.
+
 ## Retries and read-your-writes
 
 - **`Idempotency-Key`** on any API write (`POST`, `PUT`, `PATCH`, `DELETE`): sent again with the same key, to any node, the write takes

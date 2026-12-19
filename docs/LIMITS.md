@@ -25,10 +25,20 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Size of one Edition | **16 MiB** by default; at most 1 GiB | `suci.editions.max-bytes` (`SUCI_EDITIONS_MAX_BYTES`) | The whole document is hashed, signed, encrypted and extracted in memory |
 | Upload through the console | The server's limit, and never more than **100 MB** | No (console) | Bigger files go through the API or `suci-admin`; the console reads each upload into memory |
 | Idempotency-Key | 1 to 200 printable ASCII characters | No | |
+| Body of a write sent with an Idempotency-Key | What the endpoint itself accepts: an Edition's size for uploads, **8 MiB** for any other write; refused (413) before more is read | No | The body is held to hash it; it is never held beyond the limit |
 | How long a key protects a retry | **24 hours** after the request | No | Long enough for any client's retries |
 | Editions in one lake commit (group commit) | Up to **200**, or about **64 MiB** of documents; alone when it is quiet | No | Uploads arriving together for one Library share a commit, so the lake's log grows with commits, not Editions |
 | Delta checkpoints | Every **100** commits on a new table (Delta's default is 10) | No | Each checkpoint lists every file; frequent ones made the log grow quadratically |
 | A key whose node died mid-request | Taken over after **3 heartbeats** (15 s by default) | Through `suci.cluster.heartbeat-seconds` | The console waits up to 30 s meanwhile |
+
+## Ontologies
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Size of an ontology bundle (`bundle.json`) | **8 MiB**; refused (413) by its Content-Length, or as soon as one byte more arrives | No | The OWL and SHACL are parsed whole in memory to check them; real ontology bundles are tens to hundreds of KB |
+| When a binding holds from | Now or a past date (`validFrom`); never a future date | No | A scheduled change would be in force before anyone previewed what it reaches |
+| Ontologies bound at one node | **No limit**; each ontology once at a time per node | n/a | Several ontologies may apply at once (F-ONT-04) |
+| An ontology IRI or version IRI | 2,000 characters | No | |
 
 ## The Receiving Dock
 

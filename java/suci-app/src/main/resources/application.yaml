@@ -33,6 +33,9 @@ logging:
     org.apache.hadoop: WARN
     io.delta: WARN
     org.apache.iceberg: WARN
+    # Jena, on start, cannot set one StAX hardening property on the lake's XML parser (Woodstox) and says so as an ERROR. Jena reads
+    # only Turtle here, never RDF/XML, so that parser is never used by it
+    org.apache.jena.util.JenaXMLInput: OFF
 management:
   endpoints:
     web:

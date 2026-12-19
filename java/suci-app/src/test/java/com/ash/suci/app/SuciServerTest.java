@@ -185,7 +185,13 @@ class SuciServerTest {
         return "Bearer " + Tokens.mint(sub, List.of(roles), Instant.now().plusSeconds(60), SECRET.getBytes(StandardCharsets.UTF_8));
     }
 
-    static final String SERVICE = bearer("console", "service");
+    /**
+     * The console's service token, minted when used: a token lives 60 seconds, and this class runs for minutes, so one minted once when
+     * the class loaded expired under the tests that ran last (they failed with 401 whenever the method order put them there).
+     */
+    static String service() {
+        return bearer("console", "service");
+    }
 
     @Test
     void healthAndTheClusterMapAreOpen() throws Exception {
@@ -207,23 +213,23 @@ class SuciServerTest {
         mvc.perform(post("/api/v1/auth/login").header("Authorization", bearer("priya")).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"priya\",\"password\":\"priya-long-password\"}")).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SUC-1003"));
-        mvc.perform(post("/api/v1/auth/login").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/v1/auth/login").header("Authorization", service()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"priya\",\"password\":\"wrong-password-x\"}")).andExpect(status().isUnauthorized());
-        mvc.perform(post("/api/v1/auth/login").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/v1/auth/login").header("Authorization", service()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"priya\",\"password\":\"priya-long-password\"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.displayName").value("Priya Raman")).andExpect(jsonPath("$.admin").value(false));
     }
 
     @Test
     void aSessionIsSharedAndEndsEverywhere() throws Exception {
-        String body = mvc.perform(post("/api/v1/auth/sessions").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+        String body = mvc.perform(post("/api/v1/auth/sessions").header("Authorization", service()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"root\",\"seconds\":600}")).andExpect(status().isCreated()).andExpect(jsonPath("$.admin").value(true))
                 .andReturn().getResponse().getContentAsString();
         String id = json.readTree(body).get("id").asText();
-        mvc.perform(get("/api/v1/auth/sessions/" + id).header("Authorization", SERVICE)).andExpect(status().isOk())
+        mvc.perform(get("/api/v1/auth/sessions/" + id).header("Authorization", service())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.user.username").value("root"));
-        mvc.perform(delete("/api/v1/auth/sessions/" + id).header("Authorization", SERVICE)).andExpect(status().isNoContent());
-        mvc.perform(get("/api/v1/auth/sessions/" + id).header("Authorization", SERVICE)).andExpect(status().isUnauthorized());
+        mvc.perform(delete("/api/v1/auth/sessions/" + id).header("Authorization", service())).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/auth/sessions/" + id).header("Authorization", service())).andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -397,19 +403,19 @@ class SuciServerTest {
     }
 
     String oidcStart(String returnTo) throws Exception {
-        String body = mvc.perform(post("/api/v1/auth/oidc/start").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+        String body = mvc.perform(post("/api/v1/auth/oidc/start").header("Authorization", service()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"returnTo\":\"" + returnTo + "\"}")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         return body;
     }
 
     org.springframework.test.web.servlet.ResultActions oidcFinish(String state, String code) throws Exception {
-        return mvc.perform(post("/api/v1/auth/oidc/finish").header("Authorization", SERVICE).contentType(MediaType.APPLICATION_JSON)
+        return mvc.perform(post("/api/v1/auth/oidc/finish").header("Authorization", service()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"state\":\"" + state + "\",\"code\":\"" + code + "\"}"));
     }
 
     @Test
     void signInWithTheProviderEndToEnd() throws Exception {
-        mvc.perform(get("/api/v1/auth/methods").header("Authorization", SERVICE)).andExpect(jsonPath("$.oidc.label").value("Test Entra ID"));
+        mvc.perform(get("/api/v1/auth/methods").header("Authorization", service())).andExpect(jsonPath("$.oidc.label").value("Test Entra ID"));
         mvc.perform(post("/api/v1/auth/oidc/start").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());   // console only
 
         var start = json.readTree(oidcStart("/admin/roles"));
@@ -913,7 +919,7 @@ class SuciServerTest {
                 .POST(java.net.http.HttpRequest.BodyPublishers.ofString(init)).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
         org.junit.jupiter.api.Assertions.assertEquals(401, noCard.statusCode());
         var console = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + "/api/v1/mcp"))
-                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").header("Authorization", SERVICE)
+                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").header("Authorization", service())
                 .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":"
                         + "{\"name\":\"search_catalog\",\"arguments\":{\"query\":\"policy\"}}}")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
         org.junit.jupiter.api.Assertions.assertTrue(console.body().contains("needs a Library Card"), "the console's own token is not a reader: " + console.body());
@@ -1295,5 +1301,240 @@ class SuciServerTest {
                 new com.ash.suci.eval.leakage.World(w.nodes, eds, List.of(blind), acqs)).run();
         org.junit.jupiter.api.Assertions.assertTrue(control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.CONTENT) >= 4
                 && control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.EXISTENCE) >= 10, "the suite sees a leak when there is one:\n" + control.markdown());
+    }
+
+    // ------------------------------------------------------------------------------------------------- ontology Editions and bindings (S7)
+
+    static final String RISK_ONT = "https://ns.test.example/risk";
+
+    /** A small ontology bundle written here, as suci-packs' compiler shapes it ({@code owlExtra} changes the content, not the IRIs). */
+    String ontologyBundle(String version, String owlExtra) throws Exception {
+        String vIri = RISK_ONT + "/" + version;
+        String owl = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                + "@prefix risk: <https://ns.test.example/risk#> .\n<" + RISK_ONT + "> a owl:Ontology ; owl:versionIRI <" + vIri + "> .\n"
+                + "risk:Counterparty a owl:Class ; rdfs:label \"Counterparty\" .\n" + owlExtra;
+        String shacl = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix risk: <https://ns.test.example/risk#> .\n"
+                + "risk:CounterpartyShape a sh:NodeShape ; sh:targetClass risk:Counterparty ; sh:closed true .\n";
+        String linkml = "id: " + RISK_ONT + "\nname: risk\nversion: " + version + "\nclasses:\n  Counterparty: {}\n";
+        var b = json.createObjectNode();
+        b.put("format", "suci-ontology-bundle/1").put("ontologyIri", RISK_ONT).put("versionIri", vIri).put("version", version)
+                .put("title", "Risk test ontology").put("linkml", linkml).put("owl", owl).put("shacl", shacl);
+        b.putObject("sha256").put("linkml", com.ash.suci.ontology.OntologyBundle.sha256(linkml)).put("owl", com.ash.suci.ontology.OntologyBundle.sha256(owl))
+                .put("shacl", com.ash.suci.ontology.OntologyBundle.sha256(shacl));
+        b.putObject("compiler").put("tool", "test").put("linkml", "none");
+        return json.writeValueAsString(b);
+    }
+
+    org.springframework.test.web.servlet.ResultActions publishOntology(String who, String body) throws Exception {
+        return mvc.perform(post("/api/v1/ontologies").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    @Test
+    void ontologyEditionsArePublishedOnceSignedAndChecked() throws Exception {
+        // a real bundle from suci-packs' compiler
+        byte[] real = getClass().getResourceAsStream("/ontology/suci-test-bundle.json").readAllBytes();
+        String realIri = json.readTree(real).path("versionIri").asText();
+        mvc.perform(post("/api/v1/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON).content(real))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.versionIri").value(realIri))
+                .andExpect(jsonPath("$.sha256").value(com.ash.suci.ontology.OntologyBundle.sha256(real)))
+                .andExpect(jsonPath("$.signature.verified").value(true));
+        mvc.perform(post("/api/v1/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON).content(real))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.versionIri").value(realIri));          // the same bytes: the same Edition
+        publishOntology("root", ontologyBundle("1.0.0", "")).andExpect(status().isCreated());
+        publishOntology("root", ontologyBundle("1.0.0", "")).andExpect(status().isOk());
+        publishOntology("root", ontologyBundle("1.0.0", "risk:Extra a owl:Class .\n")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUC-1009"));
+        // a changed text under the old hash, broken Turtle, a version the OWL does not declare, too big, not JSON: refused
+        var tampered = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.1.0", ""));
+        tampered.put("owl", tampered.get("owl").asText() + "risk:Sneaky a owl:Class .\n");
+        publishOntology("root", json.writeValueAsString(tampered)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("SHA-256 of the owl")));
+        publishOntology("root", ontologyBundle("1.2.0", "risk:Broken a ")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.startsWith("the OWL is not valid Turtle")));
+        var wrongVersion = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.3.0", ""));
+        wrongVersion.put("versionIri", RISK_ONT + "/9.9.9");
+        publishOntology("root", json.writeValueAsString(wrongVersion)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("owl:versionIRI")));
+        publishOntology("root", "x".repeat(8 * 1024 * 1024 + 1)).andExpect(status().isPayloadTooLarge());
+        publishOntology("priya", "x".repeat(9 * 1024 * 1024)).andExpect(status().isForbidden());           // the right before the body
+        mvc.perform(post("/api/v1/ontologies").header("Authorization", bearer("root")).header("Idempotency-Key", "big-ontology-1")
+                .contentType(MediaType.APPLICATION_JSON).content("x".repeat(8 * 1024 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
+        var nul = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.5.0", ""));
+        nul.put("title", "Risk\u0000");
+        publishOntology("root", json.writeValueAsString(nul)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("NUL")));
+        var nulCompiler = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.6.0", ""));
+        nulCompiler.putObject("compiler").put("tool", "x\u0000");
+        publishOntology("root", json.writeValueAsString(nulCompiler)).andExpect(status().isBadRequest());
+        var nested = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.7.0", ""));
+        String deep = nested.get("owl").asText() + "risk:Deep risk:p " + "(".repeat(300_000) + ")".repeat(300_000) + " .\n";
+        nested.put("owl", deep);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) nested.get("sha256")).put("owl", com.ash.suci.ontology.OntologyBundle.sha256(deep));
+        publishOntology("root", json.writeValueAsString(nested)).andExpect(status().isBadRequest());
+        var otherBytes = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(ontologyBundle("1.0.0", ""));
+        publishOntology("root", json.writeValueAsString(otherBytes).replace("{\"format\"", "{ \"format\""))
+                .andExpect(status().isConflict());                                // the same content in other bytes: the contract says same bytes
+        publishOntology("root", "not json").andExpect(status().isBadRequest());
+        publishOntology("priya", ontologyBundle("1.4.0", "")).andExpect(status().isForbidden());            // a reader does not publish
+        publishOntology("vic", ontologyBundle("2.0.0", "")).andExpect(status().isCreated());                 // an admin of another Library does
+
+        mvc.perform(get("/api/v1/ontologies").header("Authorization", bearer("priya"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.you.publish").value(false))
+                .andExpect(jsonPath("$.ontologies[?(@.ontologyIri == '" + RISK_ONT + "')].editions[*].versionIri",
+                        org.hamcrest.Matchers.contains(RISK_ONT + "/2.0.0", RISK_ONT + "/1.0.0")));               // newest first
+        mvc.perform(get("/api/v1/ontologies").header("Authorization", bearer("root"))).andExpect(jsonPath("$.you.publish").value(true));
+        mvc.perform(get("/api/v1/ontologies/edition").param("versionIri", RISK_ONT + "/1.0.0").header("Authorization", bearer("priya")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ontologyIri").value(RISK_ONT)).andExpect(jsonPath("$.publishedBy").value("root"))
+                .andExpect(jsonPath("$.owl").value(org.hamcrest.Matchers.containsString("owl:versionIRI")))
+                .andExpect(jsonPath("$.signature.algorithms", org.hamcrest.Matchers.contains("ML-DSA-65", "Ed25519")))
+                .andExpect(jsonPath("$.signature.verified").value(true));
+        mvc.perform(get("/api/v1/ontologies/edition").param("versionIri", RISK_ONT + "/7.0.0").header("Authorization", bearer("priya")))
+                .andExpect(status().isNotFound());
+        // a changed text in the catalogue no longer verifies (the table refuses changes: the trigger is lifted for the test only)
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement()) {
+            org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class,
+                    () -> st.execute("UPDATE suci.ontology_editions SET title = 'x' WHERE version_iri = '" + RISK_ONT + "/2.0.0'"));
+            st.execute("ALTER TABLE suci.ontology_editions DISABLE TRIGGER ontology_editions_append_only");
+            st.execute("UPDATE suci.ontology_editions SET owl = owl || ' ' WHERE version_iri = '" + RISK_ONT + "/2.0.0'");
+            st.execute("ALTER TABLE suci.ontology_editions ENABLE TRIGGER ontology_editions_append_only");
+        }
+        mvc.perform(get("/api/v1/ontologies/edition").param("versionIri", RISK_ONT + "/2.0.0").header("Authorization", bearer("priya")))
+                .andExpect(jsonPath("$.signature.verified").value(false));
+    }
+
+    @Test
+    void ontologyBindingsInheritNearestWinsAndAreBitemporal() throws Exception {
+        String bank = "o=Bank", credit = "ou=Credit,ou=Risk,o=Bank", policy = "cn=Credit Policy,ou=Credit,ou=Risk,o=Bank";
+        String iri = "https://ns.test.example/limits";
+        String[] versions = {"1", "2"};
+        for (String v : versions) {
+            String vIri = iri + "/" + v;
+            String owl = "<" + iri + "> a <http://www.w3.org/2002/07/owl#Ontology> ; <http://www.w3.org/2002/07/owl#versionIRI> <" + vIri + "> .";
+            String shacl = "<urn:x:shape> a <http://www.w3.org/ns/shacl#NodeShape> .", linkml = "id: " + iri;
+            var b = json.createObjectNode().put("format", "suci-ontology-bundle/1").put("ontologyIri", iri).put("versionIri", vIri).put("version", v)
+                    .put("title", "Limits").put("linkml", linkml).put("owl", owl).put("shacl", shacl);
+            b.putObject("sha256").put("linkml", com.ash.suci.ontology.OntologyBundle.sha256(linkml)).put("owl", com.ash.suci.ontology.OntologyBundle.sha256(owl))
+                    .put("shacl", com.ash.suci.ontology.OntologyBundle.sha256(shacl));
+            publishOntology("root", json.writeValueAsString(b)).andExpect(status().isCreated());
+        }
+        String before = Instant.now().toString();
+        Thread.sleep(20);
+        String eff = "$.effective[?(@.ontologyIri == '" + iri + "')]";
+        // bind at the Library, pin another version below it: the nearest wins
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + bank + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/1\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.versionIri").value(iri + "/1")).andExpect(jsonPath("$.boundBy").value("root"));
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + credit + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/9\"}"))
+                .andExpect(status().isNotFound());                                                       // not a published Edition
+        // the impact preview first: binding 2 at Credit changes Credit and its Volumes
+        mvc.perform(post("/api/v1/stacks/ontologies/preview").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + credit + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\",\"action\":\"BIND\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.replaces").doesNotExist())
+                .andExpect(jsonPath("$.nodesAffected").value(org.hamcrest.Matchers.greaterThan(1)))
+                .andExpect(jsonPath("$.volumesAffected").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.editionsAffected").isNumber());
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + credit + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", policy).header("Authorization", bearer("priya"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.callNumber").value(policy)).andExpect(jsonPath("$.direct").isEmpty())
+                .andExpect(jsonPath(eff + ".versionIri", org.hamcrest.Matchers.contains(iri + "/2")))
+                .andExpect(jsonPath(eff + ".from", org.hamcrest.Matchers.contains(credit)))
+                .andExpect(jsonPath("$.you.bind").value(false));
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", credit).header("Authorization", bearer("root")))
+                .andExpect(jsonPath("$.direct[?(@.ontologyIri == '" + iri + "')].versionIri", org.hamcrest.Matchers.contains(iri + "/2")))
+                .andExpect(jsonPath("$.direct[0].from").doesNotExist())
+                .andExpect(jsonPath("$.inherited[?(@.ontologyIri == '" + iri + "')].from", org.hamcrest.Matchers.contains(bank)))
+                .andExpect(jsonPath(eff + ".from", org.hamcrest.Matchers.contains(credit))).andExpect(jsonPath("$.you.bind").value(true));
+        // a change at the Library now leaves Credit alone: it keeps its own
+        mvc.perform(post("/api/v1/stacks/ontologies/preview").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + bank + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\",\"action\":\"BIND\"}"))
+                .andExpect(jsonPath("$.replaces").value(iri + "/1")).andExpect(jsonPath("$.shadowedBelow", org.hamcrest.Matchers.contains(credit)));
+        mvc.perform(post("/api/v1/stacks/ontologies/preview").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + credit + "\",\"ontologyIri\":\"" + iri + "\",\"action\":\"UNBIND\"}"))
+                .andExpect(jsonPath("$.replaces").value(iri + "/2")).andExpect(jsonPath("$.versionIri").value(iri + "/1"))
+                .andExpect(jsonPath("$.nodesAffected").value(org.hamcrest.Matchers.greaterThan(1)));
+        // bitemporal: as of before any binding there was none
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", policy).param("validAt", before).param("knownAt", before)
+                .header("Authorization", bearer("priya"))).andExpect(jsonPath(eff).isEmpty());
+        String pinned = Instant.now().toString();
+        Thread.sleep(20);
+        // unbind: the Library's binding applies again; as of before, the pin still shows
+        mvc.perform(delete("/api/v1/stacks/ontologies").param("at", credit).param("ontologyIri", iri).header("Authorization", bearer("root")))
+                .andExpect(status().isNoContent());
+        mvc.perform(delete("/api/v1/stacks/ontologies").param("at", credit).param("ontologyIri", iri).header("Authorization", bearer("root")))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", policy).header("Authorization", bearer("priya")))
+                .andExpect(jsonPath(eff + ".versionIri", org.hamcrest.Matchers.contains(iri + "/1"))).andExpect(jsonPath(eff + ".from", org.hamcrest.Matchers.contains(bank)));
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", policy).param("validAt", pinned).param("knownAt", pinned)
+                .header("Authorization", bearer("priya"))).andExpect(jsonPath(eff + ".versionIri", org.hamcrest.Matchers.contains(iri + "/2")));
+        // a binding holds from now or a past date, never from a future one
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + credit + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\",\"validFrom\":\""
+                        + Instant.now().plusSeconds(86400) + "\"}")).andExpect(status().isBadRequest());
+        // a reader may look but not bind (403 where she sees the node, 404 where she does not); nor see bindings where she cannot see
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("priya")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + bank + "\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("priya")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"o=Vault\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/stacks/ontologies").param("at", "o=Vault").param("ontologyIri", iri).header("Authorization", bearer("priya")))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/v1/stacks/ontologies/preview").header("Authorization", bearer("priya")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"o=Vault\",\"ontologyIri\":\"" + iri + "\",\"versionIri\":\"" + iri + "/2\",\"action\":\"BIND\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", "o=Vault").header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/stacks/ontologies").param("at", "o=Nowhere").header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
+        // every change audited, with exactly ALLOWED, DENIED or FAILED
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement();
+                java.sql.ResultSet rs = st.executeQuery("SELECT action || ' ' || outcome FROM suci.audit_log WHERE action LIKE 'ontology.%' AND target LIKE '%"
+                        + iri + "%'")) {
+            List<String> lines = new java.util.ArrayList<>();
+            while (rs.next()) {
+                lines.add(rs.getString(1));
+            }
+            org.junit.jupiter.api.Assertions.assertTrue(lines.containsAll(List.of("ontology.bind ALLOWED", "ontology.bind DENIED", "ontology.bind FAILED",
+                    "ontology.unbind ALLOWED", "ontology.unbind FAILED", "ontology.unbind DENIED", "ontology.preview DENIED")), lines.toString());
+        }
+    }
+
+    /** A chunked body (no Content-Length) over the limit is refused once one byte too many has arrived: the server never holds it. */
+    @Test
+    void anOversizeChunkedBodyIsRefusedWhileItArrives() throws Exception {
+        var http = java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build();
+        java.util.function.BiFunction<String, Long, java.net.http.HttpResponse<String>> send = (path, bytes) -> {
+            long[] sent = {0};
+            var body = java.net.http.HttpRequest.BodyPublishers.ofInputStream(() -> new java.io.InputStream() {
+                @Override
+                public int read() {
+                    return sent[0]++ < bytes ? 'x' : -1;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) {
+                    if (sent[0] >= bytes) {
+                        return -1;
+                    }
+                    int n = (int) Math.min(len, bytes - sent[0]);
+                    java.util.Arrays.fill(b, off, off + n, (byte) 'x');
+                    sent[0] += n;
+                    return n;
+                }
+            });
+            try {
+                return http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + path))
+                        .header("Authorization", path.startsWith("/api/v1/ontologies") ? bearer("root") : bearer("wes")).POST(body).build(),
+                        java.net.http.HttpResponse.BodyHandlers.ofString());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        org.junit.jupiter.api.Assertions.assertEquals(413, send.apply("/api/v1/ontologies", 8L * 1024 * 1024 + 256 * 1024).statusCode());
+        org.junit.jupiter.api.Assertions.assertEquals(413,
+                send.apply("/api/v1/editions?volume=cn%3DTwice%2Cou%3DCredit%2Cou%3DRisk%2Co%3DBank", 1536L * 1024).statusCode());
     }
 }

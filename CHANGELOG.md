@@ -66,6 +66,23 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Ontology Editions and their bindings to nodes** (Sprint 7, F-ONT; schema 0.16.0; contract suchi-docs/design/S7_Ontology_Contract.md):
+  `POST /api/v1/ontologies` publishes suci-packs' compiled bundle (LinkML, OWL and SHACL) as an ontology Edition after checking its
+  format, each text's SHA-256, that the OWL and SHACL parse as Turtle (Apache Jena 6.4, its JSON-LD left out) and that the OWL declares
+  the bundle's `owl:Ontology` and `owl:versionIRI`; up to 8 MiB. The manifest is signed with the node's Edition key (ML-DSA-65 +
+  Ed25519, its own purpose `suci-ontology-edition/1`), kept in the new `ontology_editions` (never changed: `refuse_change`). The same
+  bundle again, byte for byte, answers 200 with the one kept; the same `versionIri` with other bytes is 409. `GET /api/v1/ontologies`,
+  `/ontologies/edition` (texts and `signature.verified`). Bindings (`ontology_bindings`, now with `bound_by`, `bound_at` and a key to the
+  Edition): `GET/PUT/DELETE /api/v1/stacks/ontologies` and `POST .../preview`. Bindings add up down the tree, the nearest wins per
+  ontology; a change closes rows in transaction time and never updates them, so `validAt`/`knownAt` give any earlier answer again; the
+  preview counts the nodes, Volumes and Editions a change reaches and names the nodes below that keep their own. Visibility as the Stacks
+  (404 where you cannot see; the preview neither counts nor names a hidden node), `ontology.publish` at the node, every change and every
+  refused preview audited, the `ontology` cache epoch bumped. A binding holds from now or a past date, never a future one; its rows are
+  only ever closed (a trigger allows setting `tx_to` and nothing else; no DELETE or TRUNCATE), and a change's transaction time is the
+  database's clock once its lock is held. The console's Ontologies menu item is live. `NOTICE` carries Jena's attribution.
+- **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
+  their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
+  first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
 - **R1 scale run** (Sprint 6): 547,226 Editions through the API and the Dock on one node, 0 failed or duplicated, sample verified,
   lake audit INTACT (figures in `docs/LIMITS.md`). The owner stopped it at 55% of the planned million.
 - **Editions read from their own file**: opening an Edition reads the one data file its card records, after checking its size and
