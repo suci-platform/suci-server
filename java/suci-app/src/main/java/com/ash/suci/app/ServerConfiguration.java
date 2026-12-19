@@ -172,6 +172,16 @@ public class ServerConfiguration {
     }
 
     @Bean
+    com.ash.suci.persistence.PgStacks stacks(DataSource ds) {
+        return new com.ash.suci.persistence.PgStacks(ds);
+    }
+
+    @Bean
+    com.ash.suci.persistence.PgDirectory directory(DataSource ds) {
+        return new com.ash.suci.persistence.PgDirectory(ds);
+    }
+
+    @Bean
     PgDock dockStore(DataSource ds) {
         return new PgDock(ds);
     }

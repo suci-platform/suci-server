@@ -209,3 +209,16 @@ Both only read. Full-text and semantic search arrive with the index (Sprint 11);
 write tools follow (R2–R4). Example, from an MCP client that takes HTTP servers:
 
     claude mcp add --transport http suci http://<node>:19490/api/v1/mcp --header "Authorization: Bearer <the agent's card>"
+
+## The Stacks API
+
+| Call | Needs | What it does |
+|---|---|---|
+| `GET /api/v1/stacks[?under=<node>&after=&limit=]` | a role at, above or below the node | The node (with its protections and what you may do there) and its children; none given: the Libraries. A branch where you hold no role does not exist for you |
+| `POST /api/v1/stacks` `{parent, rdn, type, name}` | directory.manage at the parent | A new Wing, Stack or Volume (a Library: over the installation) |
+| `POST /api/v1/stacks/move` `{node, newParent[, rdn]}` | directory.manage at both parents | Moves a subtree within its Library; roles, key rings and index entries follow it |
+| `PATCH /api/v1/stacks` `{node, name}` | directory.manage at the node | Renames its display name |
+
+Documents go into a Volume through the Receiving Dock (`POST /api/v1/acquisitions?volume=`). A move keeps every node's id and is kept
+in `node_moves`. An Edition keeps the name it was published under, and a Call Number once used by an Edition is never given to another
+node, so a citation always means one document. A move never loosens encryption or write protection over Editions already published.

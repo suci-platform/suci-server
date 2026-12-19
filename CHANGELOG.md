@@ -66,6 +66,10 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **The Stacks API** (Sprint 5: F-API-01; schema 0.13.0): browse (a person sees only branches where they hold a role, at, above or below),
+  create, move (within a Library; roles reissued at the new place and the old rows closed in transaction time; key rings and index
+  paths follow; `node_moves` keeps each move) and rename. Edition names are never reused, and a move never loosens encryption or write
+  protection over published Editions.
 - **MCP server for agents** (Sprint 5: F-MCP-01, skeleton): `/api/v1/mcp` on the official MCP Java SDK (2.2.1, stateless Streamable
   HTTP: any node answers), behind the same token filter as the API. Tools `search_catalog` (Volume names and Tier 1 extracts, the
   Edition in effect only) and `get_edition` (every integrity check before serving; text, extracts and citation facts). The agent's Library

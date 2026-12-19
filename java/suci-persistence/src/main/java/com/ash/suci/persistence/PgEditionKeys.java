@@ -49,6 +49,12 @@ public final class PgEditionKeys implements EditionKeys {
                 .orElse(EncryptionMode.REQUIRED);
     }
 
+    /** The mode a node sets itself, if it does. */
+    public Optional<EncryptionMode> ownMode(CallNumber at) {
+        return one("SELECT ep.mode FROM encryption_policies ep JOIN library_nodes n USING (node_id) WHERE n.call_number = ?",
+                rs -> EncryptionMode.valueOf(rs.getString(1)), at.toString());
+    }
+
     @Override
     public void setMode(CallNumber node, EncryptionMode mode, String by, UUID changeId) {
         EncryptionMode inherited = node.depth() > 1 ? modeAt(node.parent()) : EncryptionMode.REQUIRED;

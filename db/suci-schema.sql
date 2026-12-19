@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.12.0');
+INSERT INTO schema_info (version) VALUES ('0.13.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -39,6 +39,20 @@ CREATE TABLE library_nodes (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (nlevel(ltree_path) = cardinality(rdn_types)));
 CREATE INDEX library_nodes_path_gist ON library_nodes USING GIST (ltree_path);
+
+-- Moves and renames (F-API-01): a node keeps its id; its Call Number and its subtree's change. Each move is kept, so what a name meant at
+-- any time can be traced. Editions keep the names they were published under, and a name once used by an Edition is never given again.
+CREATE TABLE node_moves (
+  move_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  node_id         UUID NOT NULL REFERENCES library_nodes(node_id),
+  from_call_number TEXT NOT NULL,
+  to_call_number  TEXT NOT NULL,
+  from_path       ltree NOT NULL,
+  to_path         ltree NOT NULL,
+  nodes_moved     INT NOT NULL,
+  moved_by        TEXT NOT NULL,
+  moved_at        TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX node_moves_node ON node_moves (node_id, moved_at);
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Principals and RBAC (F-RBAC-01..07, §6.5). Effective access = (direct ALLOW + role grants) - DENY, evaluated as of any date.
@@ -650,6 +664,7 @@ CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_card
 CREATE TRIGGER catalog_cards_chain BEFORE INSERT ON catalog_cards FOR EACH ROW EXECUTE FUNCTION catalog_cards_chain();
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER node_moves_append_only BEFORE UPDATE OR DELETE ON node_moves FOR EACH ROW EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Cluster (F-OPS-04, §8.16): coordination through PostgreSQL alone

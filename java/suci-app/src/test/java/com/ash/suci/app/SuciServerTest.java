@@ -96,6 +96,12 @@ class SuciServerTest {
             }
             dir.add(CallNumber.parse("ou=Archive,o=Vault"), NodeType.WING, "Archive");
             dir.add(CallNumber.parse("cn=Agent Guidance,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Agent Guidance");
+            dir.add(CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Mover");
+            dir.add(CallNumber.parse("cn=Secret Ledger,ou=Ledgers,ou=Records,o=Vault"), NodeType.VOLUME, "Secret Ledger");
+            ac.addPrincipal("vera", PrincipalKind.USER, "Vera Volume-Reader");
+            ac.assignRole("vera", "reader", CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            ac.addPrincipal("vic", PrincipalKind.USER, "Vic Vault-Admin");
+            ac.assignRole("vic", "admin", CallNumber.parse("o=Vault"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("risk-bot", PrincipalKind.AGENT, "Risk assistant (an AI agent)");
             ac.assignRole("risk-bot", "reader", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
@@ -888,5 +894,102 @@ class SuciServerTest {
                 .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":"
                         + "{\"name\":\"search_catalog\",\"arguments\":{\"query\":\"policy\"}}}")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
         org.junit.jupiter.api.Assertions.assertTrue(console.body().contains("needs a Library Card"), "the console's own token is not a reader: " + console.body());
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------- the Stacks
+
+    com.fasterxml.jackson.databind.JsonNode stacks(String who, String under) throws Exception {
+        var req = get("/api/v1/stacks").header("Authorization", bearer(who));
+        if (under != null) {
+            req.param("under", under);
+        }
+        return json.readTree(mvc.perform(req).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    org.springframework.test.web.servlet.ResultActions stacksPost(String who, String path, String body) throws Exception {
+        return mvc.perform(post(path).header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    static java.util.List<String> callNumbers(com.fasterxml.jackson.databind.JsonNode page) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        page.get("children").forEach(c -> out.add(c.get("callNumber").asText()));
+        return out;
+    }
+
+    @Test
+    void eachPersonBrowsesOnlyTheBranchesWhereTheyHaveARole() throws Exception {
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("o=Bank"), callNumbers(stacks("priya", null)));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("o=Vault"), callNumbers(stacks("vic", null)));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(), callNumbers(stacks("ted", null)));
+        org.junit.jupiter.api.Assertions.assertTrue(callNumbers(stacks("sys", null)).containsAll(List.of("o=Bank", "o=Vault")));
+        // vera reads one Volume deep in the tree: she can walk down to it, and sees nothing beside it
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("ou=Risk,o=Bank"), callNumbers(stacks("vera", "o=Bank")));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("cn=Mover,ou=Credit,ou=Risk,o=Bank"), callNumbers(stacks("vera", "ou=Credit,ou=Risk,o=Bank")));
+        mvc.perform(get("/api/v1/stacks").param("under", "o=Vault").header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
+        var credit = stacks("wes", "ou=Credit,ou=Risk,o=Bank");
+        org.junit.jupiter.api.Assertions.assertEquals("STACK", credit.get("node").get("type").asText());
+        org.junit.jupiter.api.Assertions.assertEquals("REQUIRED", credit.get("node").get("protection").get("encryption").asText());
+        org.junit.jupiter.api.Assertions.assertTrue(credit.get("node").get("you").get("write").asBoolean());
+        org.junit.jupiter.api.Assertions.assertFalse(credit.get("node").get("you").get("manage").asBoolean());
+    }
+
+    @Test
+    void nodesAreCreatedMovedAndRenamedAndNamesAreNeverReused() throws Exception {
+        stacksPost("priya", "/api/v1/stacks", "{\"parent\":\"ou=Risk,o=Bank\",\"rdn\":\"ou=Market\",\"type\":\"WING\",\"name\":\"Market\"}")
+                .andExpect(status().isForbidden());
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Risk,o=Bank\",\"rdn\":\"ou=Market\",\"type\":\"WING\",\"name\":\"Market\"}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.callNumber").value("ou=Market,ou=Risk,o=Bank"));
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Market,ou=Risk,o=Bank\",\"rdn\":\"ou=Rates\",\"type\":\"STACK\",\"name\":\"Rates\"}")
+                .andExpect(status().isCreated());
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Market,ou=Risk,o=Bank\",\"rdn\":\"ou=Rates\",\"type\":\"STACK\",\"name\":\"Rates\"}")
+                .andExpect(status().isConflict());
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Market,ou=Risk,o=Bank\",\"rdn\":\"cn=Loose\",\"type\":\"VOLUME\",\"name\":\"Loose\"}")
+                .andExpect(status().isBadRequest());                                      // a Volume sits in a Stack
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Market,ou=Risk,o=Bank\",\"rdn\":\"ou=X\",\"type\":\"SHELF\",\"name\":\"X\"}")
+                .andExpect(status().isBadRequest());
+
+        String mover = "cn=Mover,ou=Credit,ou=Risk,o=Bank";
+        var first = publish("wes", mover, "Before the move.");
+        stacksPost("nina", "/api/v1/stacks/move", "{\"node\":\"" + mover + "\",\"newParent\":\"ou=Rates,ou=Market,ou=Risk,o=Bank\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.to").value("cn=Mover,ou=Rates,ou=Market,ou=Risk,o=Bank"))
+                .andExpect(jsonPath("$.rolesMoved").value(1));
+        String moved = "cn=Mover,ou=Rates,ou=Market,ou=Risk,o=Bank";
+        // the Edition keeps its name and reads as before; vera's role followed the Volume
+        org.junit.jupiter.api.Assertions.assertEquals(mover + "@1", first.get("edition").asText());
+        org.junit.jupiter.api.Assertions.assertTrue(content("vera", first.get("cardId").asText(), 200).contains("Before the move."));
+        org.junit.jupiter.api.Assertions.assertEquals("VERIFIED", verify("vera", first.get("cardId").asText()).get("verdict").asText());
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(moved), callNumbers(stacks("vera", "ou=Rates,ou=Market,ou=Risk,o=Bank")));
+        // the next Edition takes the new name; the old one is never given to another node
+        var second = publish("sys", moved, "After the move.");
+        org.junit.jupiter.api.Assertions.assertEquals(moved + "@2", second.get("edition").asText());
+        stacksPost("nina", "/api/v1/stacks", "{\"parent\":\"ou=Credit,ou=Risk,o=Bank\",\"rdn\":\"cn=Mover\",\"type\":\"VOLUME\",\"name\":\"Mover again\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("not given again")));
+
+        // moves stay within the Library, never under the node itself, and need directory.manage at both ends
+        stacksPost("nina", "/api/v1/stacks/move", "{\"node\":\"ou=Market,ou=Risk,o=Bank\",\"newParent\":\"ou=Rates,ou=Market,ou=Risk,o=Bank\"}")
+                .andExpect(status().isBadRequest());
+        stacksPost("sys", "/api/v1/stacks/move", "{\"node\":\"" + moved + "\",\"newParent\":\"ou=Ledgers,ou=Records,o=Vault\"}")
+                .andExpect(status().isBadRequest());
+        stacksPost("nina", "/api/v1/stacks/move", "{\"node\":\"cn=General Ledger,ou=Ledgers,ou=Records,o=Vault\",\"newParent\":\"ou=Rates,ou=Market,ou=Risk,o=Bank\"}")
+                .andExpect(status().isForbidden());
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/stacks").header("Authorization", bearer("nina"))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"node\":\"" + moved + "\",\"name\":\"Mover (rates)\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Mover (rates)"));
+    }
+
+    @Test
+    void aMoveNeverLoosensProtectionOverEditions() throws Exception {
+        String secret = "cn=Secret Ledger,ou=Ledgers,ou=Records,o=Vault";
+        publish("wes", secret, "Secret ledger entries.");
+        stacksPost("vic", "/api/v1/stacks", "{\"parent\":\"ou=Archive,o=Vault\",\"rdn\":\"ou=Open\",\"type\":\"STACK\",\"name\":\"Open shelf\"}")
+                .andExpect(status().isCreated());
+        asDba("INSERT INTO suci.encryption_policies (node_id, mode, set_by) SELECT node_id, 'NONE', 'vic' FROM suci.library_nodes WHERE call_number = 'ou=Archive,o=Vault'");
+        stacksPost("vic", "/api/v1/stacks/move", "{\"node\":\"" + secret + "\",\"newParent\":\"ou=Open,ou=Archive,o=Vault\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("loosen encryption from REQUIRED to NONE")));
+        stacksPost("vic", "/api/v1/stacks", "{\"parent\":\"ou=Ledgers,ou=Records,o=Vault\",\"rdn\":\"cn=Empty Ledger\",\"type\":\"VOLUME\",\"name\":\"Empty\"}")
+                .andExpect(status().isCreated());
+        stacksPost("vic", "/api/v1/stacks/move", "{\"node\":\"cn=Empty Ledger,ou=Ledgers,ou=Records,o=Vault\",\"newParent\":\"ou=Open,ou=Archive,o=Vault\"}")
+                .andExpect(status().isOk());                                           // nothing published there yet: it may go
     }
 }

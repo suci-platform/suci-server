@@ -1,0 +1,282 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static com.ash.suci.persistence.PgAccessControl.bind;
+
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.directory.NodeType;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import javax.sql.DataSource;
+
+/**
+ * The Stacks as people browse and arrange them (F-API-01): a node's children with what they hold, who may see a node, and moving a
+ * subtree. A move keeps every node's id; roles, key rings and the index follow the subtree; the move is kept in {@code node_moves}.
+ * Editions keep the names they were published under, so a Call Number once used by an Edition is never given to another node.
+ */
+public final class PgStacks {
+
+    /** A node as browsing shows it. */
+    public record Node(UUID id, CallNumber callNumber, NodeType type, String name, Instant createdAt, int children, int editions,
+            Integer latestVersion, Instant latestAt) {
+    }
+
+    public record Moved(UUID moveId, CallNumber from, CallNumber to, int nodes, int roles) {
+    }
+
+    public static final class Refused extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        public Refused(String message) {
+            super(message);
+        }
+    }
+
+    private static final String NODE = "SELECT n.node_id, n.call_number, n.node_type, n.display_name, n.created_at, "
+            + "(SELECT count(*) FROM library_nodes k WHERE k.ltree_path ~ (n.ltree_path::text || '.*{1}')::lquery), "
+            + "(SELECT count(*) FROM catalog_cards c WHERE c.volume_node_id = n.node_id), "
+            + "(SELECT max(version_num) FROM catalog_cards c WHERE c.volume_node_id = n.node_id), "
+            + "(SELECT max(committed_at) FROM catalog_cards c WHERE c.volume_node_id = n.node_id) FROM library_nodes n ";
+
+    private final DataSource ds;
+
+    public PgStacks(DataSource ds) {
+        this.ds = ds;
+    }
+
+    public Optional<Node> node(CallNumber cn) {
+        List<Node> one = query(NODE + "WHERE n.call_number = ?", cn.toString());
+        return one.isEmpty() ? Optional.empty() : Optional.of(one.getFirst());
+    }
+
+    /** The children of a node in name order (null: the Libraries), after {@code after} (a Call Number) for paging. */
+    public List<Node> children(CallNumber parent, String after, int limit) {
+        if (parent == null) {
+            return query(NODE + "WHERE nlevel(n.ltree_path) = 1 AND n.call_number > ? ORDER BY n.call_number LIMIT ?", after == null ? "" : after, limit);
+        }
+        return query(NODE + "WHERE n.ltree_path ~ (?::text || '.*{1}')::lquery AND n.call_number > ? ORDER BY n.display_name, n.call_number LIMIT ?",
+                parent.ltree(), after == null ? "" : after, limit);
+    }
+
+    /**
+     * Of {@code nodes}, those where {@code principal} (or a group it is in) holds a role now, at or below the node: a person may browse
+     * down to where they have access, and never sees a branch where they have none.
+     */
+    public Set<CallNumber> reachable(String principal, List<CallNumber> nodes) {
+        Set<CallNumber> out = new HashSet<>();
+        if (nodes.isEmpty()) {
+            return out;
+        }
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM role_assignments r WHERE "
+                + "(r.principal_id = ? OR r.principal_id IN (SELECT g.group_id FROM group_members g WHERE g.member_id = ? AND g.tx_to IS NULL AND g.valid_from <= now() "
+                + "AND (g.valid_to IS NULL OR g.valid_to > now()))) AND r.tx_to IS NULL AND r.valid_from <= now() AND (r.valid_to IS NULL OR r.valid_to > now()) "
+                + "AND (r.scope_path <@ ?::ltree OR r.scope_path @> ?::ltree OR nlevel(r.scope_path) = 0))")) {
+            for (CallNumber n : nodes) {
+                bind(ps, principal, principal, n.ltree(), n.ltree());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getBoolean(1)) {
+                        out.add(n);
+                    }
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("cannot read roles: " + e.getMessage(), e);
+        }
+    }
+
+    /** Whether an Edition was ever published under this exact Call Number (then no other node may take it). */
+    public boolean nameUsedByEditions(CallNumber cn) {
+        try (Connection c = ds.getConnection()) {
+            return used(c, cn);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    private static boolean used(Connection c, CallNumber cn) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM catalog_cards WHERE edition_dn LIKE ? ESCAPE '\\')")) {
+            bind(ps, cn.toString().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "@%");
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    /** Whether any Edition was published in the subtree. */
+    public boolean editionsUnder(CallNumber cn) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM catalog_cards cc "
+                + "JOIN library_nodes v ON v.node_id = cc.volume_node_id WHERE v.ltree_path <@ ?::ltree)")) {
+            bind(ps, cn.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Moves {@code node} (and everything under it) to {@code to}, within its Library. Checks the shape (a Volume under a Stack, ...), that
+     * {@code to} is free and never named an Edition, and that the node is not moved under itself; the caller has checked the rights and
+     * the protections. Current role assignments in the subtree follow it (the old rows closed in transaction time, so the database's
+     * earlier answers stay on record).
+     */
+    public Moved move(CallNumber node, CallNumber to, String by) {
+        if (node.depth() == 1) {
+            throw new Refused("a Library is not moved");
+        }
+        if (to.depth() == 1 || !to.rdns().getLast().equals(node.rdns().getLast())) {
+            throw new Refused("a node moves within its Library: " + node + " cannot go to " + to);
+        }
+        if (node.contains(to)) {
+            throw new Refused("a node cannot move under itself");
+        }
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                // one change to a Library's tree at a time, and none while its Editions are committed
+                try (PreparedStatement lock = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended('suci-lake-editions:' || l.node_id::text, 0)) "
+                        + "FROM library_nodes l WHERE l.call_number = ?")) {
+                    bind(lock, new CallNumber(List.of(node.rdns().getLast())).toString());
+                    lock.execute();
+                }
+                Row me = row(c, node).orElseThrow(() -> new Refused("there is no node " + node));
+                Row parent = row(c, to.parent()).orElseThrow(() -> new Refused("there is no node " + to.parent()));
+                if (!me.type.mayBeUnder(parent.type)) {
+                    throw new Refused("a " + me.type + " may not sit under a " + parent.type);
+                }
+                if (row(c, to).isPresent()) {
+                    throw new Refused("there is a node at " + to + " already");
+                }
+                List<Row> subtree = new ArrayList<>();
+                try (PreparedStatement ps = c.prepareStatement("SELECT node_id, call_number, node_type FROM library_nodes WHERE ltree_path <@ ?::ltree "
+                        + "ORDER BY nlevel(ltree_path)")) {
+                    bind(ps, node.ltree());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            subtree.add(new Row(rs.getObject(1, UUID.class), CallNumber.parse(rs.getString(2)), NodeType.valueOf(rs.getString(3))));
+                        }
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("UPDATE library_nodes SET call_number = ?, ltree_path = ?::ltree, rdn_types = ? WHERE node_id = ?")) {
+                    for (Row r : subtree) {
+                        CallNumber moved = rebase(r.cn, node, to);
+                        if (used(c, moved)) {
+                            throw new Refused("Editions were once published as " + moved + "; that name is not given again");
+                        }
+                        ps.setString(1, moved.toString());
+                        ps.setString(2, moved.ltree());
+                        ps.setArray(3, c.createArrayOf("text", moved.typesRootFirst().toArray()));
+                        ps.setObject(4, r.id);
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+                // roles follow the subtree: the rows as they were are closed in transaction time, the same grants reissued at the new place
+                int roles;
+                try (PreparedStatement ps = c.prepareStatement("WITH old AS (UPDATE role_assignments SET tx_to = now() WHERE tx_to IS NULL AND scope_path <@ ?::ltree "
+                        + "RETURNING *) INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, valid_to, granted_by, change_id) "
+                        + "SELECT principal_id, role_id, " + rebased("scope_path") + ", valid_from, valid_to, granted_by, change_id FROM old")) {
+                    bind(ps, node.ltree(), node.depth(), to.ltree(), to.ltree(), node.depth());
+                    roles = ps.executeUpdate();
+                }
+                for (String table : List.of("key_rings SET scope_path = " + rebased("scope_path") + " WHERE scope_path <@ ?::ltree",
+                        "catalog_chunks SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree",
+                        "rdf_graphs SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree")) {
+                    try (PreparedStatement ps = c.prepareStatement("UPDATE " + table)) {
+                        bind(ps, node.depth(), to.ltree(), to.ltree(), node.depth(), node.ltree());
+                        ps.executeUpdate();
+                    }
+                }
+                UUID moveId;
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO node_moves (node_id, from_call_number, to_call_number, from_path, to_path, "
+                        + "nodes_moved, moved_by) VALUES (?, ?, ?, ?::ltree, ?::ltree, ?, ?) RETURNING move_id")) {
+                    bind(ps, me.id, node.toString(), to.toString(), node.ltree(), to.ltree(), subtree.size(), by);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        moveId = rs.getObject(1, UUID.class);
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
+                    ps.execute();
+                }
+                c.commit();
+                return new Moved(moveId, node, to, subtree.size(), roles);
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            if ("23505".equals(e.getSQLState())) {
+                throw new Refused("the move would put two nodes at one place: " + e.getMessage());
+            }
+            throw new IllegalStateException("cannot move " + node + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** A path column rebased onto the new place (parameters: the old depth, the new path, the new path, the old depth). */
+    private static String rebased(String column) {
+        return "CASE WHEN nlevel(" + column + ") = ? THEN ?::ltree ELSE ?::ltree || subpath(" + column + ", ?) END";
+    }
+
+    /** Renames a node's display name (its Call Number is unchanged). */
+    public void rename(CallNumber node, String displayName) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("UPDATE library_nodes SET display_name = ? WHERE call_number = ?")) {
+            bind(ps, displayName, node.toString());
+            if (ps.executeUpdate() != 1) {
+                throw new Refused("there is no node " + node);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /** {@code cn} (inside {@code from}) as it is once {@code from} is at {@code to}. */
+    static CallNumber rebase(CallNumber cn, CallNumber from, CallNumber to) {
+        List<CallNumber.Rdn> out = new ArrayList<>(cn.rdns().subList(0, cn.depth() - from.depth()));
+        out.addAll(to.rdns());
+        return new CallNumber(out);
+    }
+
+    private record Row(UUID id, CallNumber cn, NodeType type) {
+    }
+
+    private static Optional<Row> row(Connection c, CallNumber cn) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT node_id, call_number, node_type FROM library_nodes WHERE call_number = ? FOR UPDATE")) {
+            bind(ps, cn.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new Row(rs.getObject(1, UUID.class), cn, NodeType.valueOf(rs.getString(3)))) : Optional.empty();
+            }
+        }
+    }
+
+    private List<Node> query(String sql, Object... args) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<Node> out = new ArrayList<>();
+                while (rs.next()) {
+                    Timestamp latest = rs.getTimestamp(9);
+                    out.add(new Node(rs.getObject(1, UUID.class), CallNumber.parse(rs.getString(2)), NodeType.valueOf(rs.getString(3)), rs.getString(4),
+                            rs.getTimestamp(5).toInstant(), rs.getInt(6), rs.getInt(7), (Integer) rs.getObject(8), latest == null ? null : latest.toInstant()));
+                }
+                return out;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("cannot read the Stacks: " + e.getMessage(), e);
+        }
+    }
+}
