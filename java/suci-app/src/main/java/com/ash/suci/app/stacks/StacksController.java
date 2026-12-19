@@ -49,8 +49,11 @@ public class StacksController {
     private final Entitlements entitlements;
     private final PgAudit audit;
 
+    private final long maxUploadBytes;
+
     public StacksController(PgStacks stacks, PgDirectory directory, PgEditionKeys keys, EditionService editions, Authority authority,
-            Entitlements entitlements, PgAudit audit) {
+            Entitlements entitlements, PgAudit audit, com.ash.suci.app.editions.EditionSettings settings) {
+        this.maxUploadBytes = settings.maxBytes();
         this.stacks = stacks;
         this.directory = directory;
         this.keys = keys;
@@ -267,6 +270,9 @@ public class StacksController {
         you.put("read", read);
         you.put("write", authority.holds(who, "content.write", n.callNumber()));
         you.put("curate", curate);
+        if (n.type() == NodeType.VOLUME && (boolean) you.get("write")) {
+            m.put("maxUploadBytes", maxUploadBytes);                    // what this server accepts: the console says so before an upload
+        }
         you.put("manage", authority.holds(who, "directory.manage", n.callNumber()));
         m.put("you", you);
         return m;

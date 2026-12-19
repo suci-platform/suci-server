@@ -66,6 +66,10 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Limits documented** (`docs/LIMITS.md`): every limit with its value, whether it can be changed, and why; where there is none, that is
+  said. On the way: browsing follows nested groups as access control does (it stopped at one level); `/api/v1/stacks` gives
+  `maxUploadBytes` on Volumes you may write, so the console states the server's limit rather than its own; the upload form no longer
+  tells a writer the next version number (it gave away a scheduled Edition).
 - **Leakage suite v1** (Sprint 6; F-SEC-12): `suci-eval` probes every REST and MCP surface as thirteen people and agents (readers,
   curators, a writer, an admin, a group member, a DENY, an ended role, a deactivated user, a revoked agent, an auditor, nobody) against
   a Library whose every name and Edition carries a unique token; it counts content, existence, count, access and error disclosures and

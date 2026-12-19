@@ -135,11 +135,12 @@ public final class PgStacks {
             + "AND a.effect = 'DENY' AND a.permission = 'READ' AND a.tx_to IS NULL AND a.valid_from <= now() AND (a.valid_to IS NULL OR a.valid_to > now()) "
             + "AND an.ltree_path @> %1$s)";
 
-    /** The principal and the groups it is in now. */
+    /** The principal and the groups it is in now, followed through nested groups as access control follows them. */
     private static Array ids(Connection c, String principal) throws SQLException {
-        List<String> ids = new ArrayList<>(List.of(principal));
-        try (PreparedStatement ps = c.prepareStatement("SELECT g.group_id FROM group_members g WHERE g.member_id = ? AND g.tx_to IS NULL "
-                + "AND g.valid_from <= now() AND (g.valid_to IS NULL OR g.valid_to > now())")) {
+        List<String> ids = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT g.group_id, ids.depth + 1 "
+                + "FROM group_members g JOIN ids ON g.member_id = ids.id WHERE g.tx_to IS NULL AND g.valid_from <= now() "
+                + "AND (g.valid_to IS NULL OR g.valid_to > now()) AND ids.depth < " + PgAccessControl.MAX_GROUP_DEPTH + ") SELECT DISTINCT id FROM ids")) {
             bind(ps, principal);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

@@ -61,7 +61,7 @@ final class LeakageWorld {
         Instant before = Instant.now().minus(2, ChronoUnit.HOURS);
         for (String[] p : new String[][] {{"lk-pub", "USER"}, {"lk-rhea", "USER"}, {"lk-cass", "USER"}, {"lk-will", "USER"}, {"lk-ada", "USER"},
                 {"lk-dina", "USER"}, {"lk-noah", "USER"}, {"lk-ex", "USER"}, {"lk-gone", "USER"}, {"lk-audra", "USER"}, {"lk-gina", "USER"},
-                {"lk-mortgage-team", "GROUP"}, {"lk-bot", "AGENT"}, {"lk-bot-off", "AGENT"}}) {
+                {"lk-mortgage-team", "GROUP"}, {"lk-mortgage-desk", "GROUP"}, {"lk-bot", "AGENT"}, {"lk-bot-off", "AGENT"}}) {
             ac.addPrincipal(p[0], PrincipalKind.valueOf(p[1]), p[0]);
         }
         ac.assignRole("lk-pub", "curator", CallNumber.parse(lib), before, "setup");
@@ -75,7 +75,8 @@ final class LeakageWorld {
         ac.endRole(ex.id(), Instant.now().minus(1, ChronoUnit.HOURS), "setup");
         ac.assignRole("lk-gone", "reader", CallNumber.parse(retail), before, "setup");
         ac.assignRole("lk-audra", "auditor", null, before, "setup");
-        ac.addMember("lk-mortgage-team", "lk-gina", before);
+        ac.addMember("lk-mortgage-desk", "lk-gina", before);            // a group within a group
+        ac.addMember("lk-mortgage-team", "lk-mortgage-desk", before);
         ac.assignRole("lk-mortgage-team", "reader", CallNumber.parse(mortgages), before, "setup");
         ac.assignRole("lk-bot", "reader", CallNumber.parse(terms), before, "setup");
         ac.assignRole("lk-bot-off", "reader", CallNumber.parse(terms), before, "setup");

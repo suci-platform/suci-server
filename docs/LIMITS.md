@@ -1,0 +1,89 @@
+# Sūci limits
+
+Every limit Sūci enforces, its value, whether you can change it, and why it is there. These figures are taken from the code; keep this
+page in step with it when a limit changes. Where something has **no limit**, that is said too, so nobody has to guess.
+
+Settings are named as in `application.yaml`, with the environment variable in brackets (see [CONFIGURATION.md](CONFIGURATION.md)).
+
+## The Library and Call Numbers
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Levels in a Call Number (nested `ou=` Wings and Stacks) | **No limit** in Sūci (PostgreSQL allows 65,535) | n/a | The tree follows the bank. 3 to 6 levels is easier to grant and cite |
+| Shape of the tree | Library → Wings (in Wings) → Stacks (in Stacks) → Volume. A Volume holds no nodes | No | Roles at a Wing or Stack cover what is under it; Volumes hold Editions |
+| One part of a Call Number (`ou=Retail Banking`) | **1,000 characters once stored**: letters and digits count 1; every other ASCII character (space, hyphen, `&`) counts 3; an accented or non-Latin character counts 6 to 12 | No | PostgreSQL's limit for one ltree label. In practice: about 330 characters of ordinary English with spaces, about 110 of Chinese or Japanese |
+| Display name of a node | 200 characters | No | Screens, citations, audit lines |
+| Characters in a name | No control characters (NUL, tab, line breaks) and no bidirectional overrides (U+202A–U+202E, U+2066–U+2069) | No | NUL ends strings in other systems; a direction override makes one name display as another |
+| Children per node | **No limit**; browsing returns 200 at a time (up to 1,000 with `limit`), paged with `after` | n/a | Large Stacks page rather than fail |
+| Volumes, Editions in total | **No limit set.** The R1 gate measures 1 million Editions; the figures will be added here | n/a | See *Measured* below |
+| Editions of one Volume | 2,147,483,647 (`@1` … `@2147483647`) | No | The version number's column type |
+
+## Editions and uploads
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Size of one Edition | **16 MiB** by default; at most 1 GiB | `suci.editions.max-bytes` (`SUCI_EDITIONS_MAX_BYTES`) | The whole document is hashed, signed, encrypted and extracted in memory |
+| Upload through the console | The server's limit, and never more than **100 MB** | No (console) | Bigger files go through the API or `suci-admin`; the console reads each upload into memory |
+| Idempotency-Key | 1 to 200 printable ASCII characters | No | |
+| How long a key protects a retry | **24 hours** after the request | No | Long enough for any client's retries |
+| A key whose node died mid-request | Taken over after **3 heartbeats** (15 s by default) | Through `suci.cluster.heartbeat-seconds` | The console waits up to 30 s meanwhile |
+
+## The Receiving Dock
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Tries per step before an acquisition FAILS | **5** | `suci.dock.max-attempts` (`SUCI_DOCK_MAX_ATTEMPTS`) | |
+| Wait between tries | Doubles from 4 s, at most **60 s** | No | |
+| A step claimed by a node that stopped | Back in the queue after **3 heartbeats**; otherwise after the claim lease, **120 s** | `suci.dock.claim-seconds` (`SUCI_DOCK_CLAIM_SECONDS`) | |
+| Live progress stream (`/acquisitions/{id}/events`) | **10 minutes** per connection | No | The console reconnects; events resume where they stopped |
+| Uploads listed | 50 by default, at most **200** | No | |
+| A failure's message | First **2,000 characters** kept | No | |
+
+## People, groups, keys and sign-in
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Password | At least **12 characters**; PBKDF2 with 600,000 rounds | No | NIST SP 800-63B; OWASP's count for PBKDF2-SHA256 |
+| Nested groups | **16 levels**; deeper membership is not followed | No | Stops loops and runaway queries; nobody needs more |
+| Sign-in (console session and its token) | **10 hours** by default; 1 to 24 | `suci.auth.session-hours` (`SUCI_SESSION_HOURS`) | A working day |
+| Sign-in through Entra ID or another identity provider | **10 minutes** from the redirect to the callback | `suci.auth.oidc.login-seconds` | |
+| Deactivating someone | Takes effect on their **next request**, whatever their token's remaining life | n/a | Checked every request |
+| An agent's key | 1 to **365 days** (90 by default) | No | Agents rotate keys at least yearly |
+| A person's own key (for the CLI) | 1 to **90 days** (30 by default) | No | |
+| A key's label | 100 characters | No | |
+| People listed | 100 by default, at most **500** (search with `q` for more) | No | |
+
+## Search and MCP (agents)
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Words in a search | The first **8** words of **2 letters or more**; an Edition must match all of them | No | |
+| Results per search | 10 by default, at most **50** | No | An agent reads a few Editions, not hundreds |
+| Text of an Edition returned to an agent | **20,000 characters** by default, at most **200,000** (`maxChars`); a longer text is marked truncated | No | Fits a model's context; the full Edition is always on the API |
+
+## Audit and the lake
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Audit log window on one request | 7 days by default, at most **3,650 days** (10 years) | No | |
+| Privileged reads listed | Last 30 days by default, **500** entries | No | |
+| Lake audit | Checks **everything**; reports the first **200** problems | No | A broken lake shows the scale of the damage without flooding the report |
+| How long the lake keeps an Edition (Object Lock) | Set per Library or Wing (`retainDays`); Object Lock cannot be shortened once written | Per node | WORM: SEC 17a-4, FINRA 4511 |
+
+## Servers
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| Database connections per node | 10 by default; 1 to 500 | `suci.database.pool-size` (`SUCI_DB_POOL_SIZE`) | Nodes × pool must stay under PostgreSQL's `max_connections` |
+| Nodes in a cluster | **No limit set**; tested with 2 | n/a | All share one database, one lake, one keys folder or KMS |
+| Heartbeat | 5 s by default; a node unheard for 3 beats is out of the cluster map | `suci.cluster.heartbeat-seconds` | |
+
+## Measured
+
+What has been run, rather than what the code allows. Every figure has a test or a run behind it.
+
+| What | Result | How |
+|---|---|---|
+| Failover | 60 uploads from 4 threads, one node killed outright and restarted: 60 accepted, exactly 60 Editions, all done within seconds | Two nodes, two consoles (Sprint 6) |
+| Leakage | 2,833 probes by 13 people and agents over REST and MCP: 0 disclosures, 0 misses | `SuciServerTest#theLeakageSuiteFindsNothing` on every build |
+| Editions in one installation | *To be measured: the R1 gate is 1 million* | |

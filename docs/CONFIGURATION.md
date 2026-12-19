@@ -10,6 +10,9 @@ Sūci manages its settings exactly as Drishti does. There are two programs, and 
 
 Sūci uses the 19xxx ports; Drishti keeps 17480 (console), 17580 (QA console) and 18480 (server), so both can run on one machine.
 
+
+Every limit Sūci enforces (sizes, lengths, depths, lifetimes, page sizes), and which of them you can change: [LIMITS.md](LIMITS.md).
+
 ## Precedence
 
 Lowest to highest; a later layer wins. Both programs use the same order:
