@@ -81,7 +81,7 @@ class SuciServerTest {
         }
         Path yaml = Files.createTempFile("suci-test", ".yaml");
         Files.writeString(yaml, """
-                node: { id: test-1, address: "http://localhost:17490" }
+                node: { id: test-1, address: "http://localhost:19490" }
                 database: { url: "%s", user: "%s", password: "%s", pool-size: 4 }
                 lake: { root: /tmp/suci-test-lake }
                 cluster: { heartbeat-seconds: 1, lease-seconds: 3 }

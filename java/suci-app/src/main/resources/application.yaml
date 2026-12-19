@@ -1,6 +1,6 @@
 # Spring Boot settings of the Sūci server; Sūci's own settings are in suci.yaml (-Dsuci.config).
 server:
-  port: ${SUCI_PORT:17490}
+  port: ${SUCI_PORT:19490}   # Sūci's own range (19xxx): Drishti uses 17480 (console), 17580 (QA console), 18480 (server)
   shutdown: graceful
 spring:
   application:
