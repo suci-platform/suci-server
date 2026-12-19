@@ -182,6 +182,25 @@ public class ServerConfiguration {
     }
 
     @Bean
+    com.ash.suci.persistence.PgIdempotency idempotency(DataSource ds) {
+        var store = new com.ash.suci.persistence.PgIdempotency(ds);
+        // keys are kept a day; any node may sweep (a delete by age is the same from every node)
+        Thread.ofVirtual().name("suci-idempotency-sweep").start(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(java.time.Duration.ofMinutes(30));
+                    store.sweep(java.time.Duration.ofHours(24));
+                } catch (InterruptedException e) {
+                    return;
+                } catch (RuntimeException e) {
+                    LOG.debug("idempotency sweep: {}", e.getMessage());
+                }
+            }
+        });
+        return store;
+    }
+
+    @Bean
     PgDock dockStore(DataSource ds) {
         return new PgDock(ds);
     }

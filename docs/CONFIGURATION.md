@@ -222,3 +222,13 @@ write tools follow (R2–R4). Example, from an MCP client that takes HTTP server
 Documents go into a Volume through the Receiving Dock (`POST /api/v1/acquisitions?volume=`). A move keeps every node's id and is kept
 in `node_moves`. An Edition keeps the name it was published under, and a Call Number once used by an Edition is never given to another
 node, so a citation always means one document. A move never loosens encryption or write protection over Editions already published.
+
+## Retries and read-your-writes
+
+- **`Idempotency-Key`** on any API write (`POST`, `PUT`, `PATCH`, `DELETE`): sent again with the same key, to any node, the write takes
+  effect once and the retry gets the first answer (`Idempotent-Replayed: true`). The same key with another request: 422. A retry while
+  the first is still running: 409 with `Retry-After`. A key belongs to its principal and is kept a day; a server-side failure (5xx)
+  frees it. Clients should send a fresh random key per intended write, and the same key on its retries.
+- **`Suci-Catalog-Position`** is on every successful write. Send it back as **`Suci-Min-Position`** on a read: the node answers once its
+  database has reached that position (up to two seconds; else 503 with `Retry-After`), so a person always sees what they just wrote,
+  even from a read replica.

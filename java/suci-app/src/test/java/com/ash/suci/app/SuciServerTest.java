@@ -97,6 +97,8 @@ class SuciServerTest {
             dir.add(CallNumber.parse("ou=Archive,o=Vault"), NodeType.WING, "Archive");
             dir.add(CallNumber.parse("cn=Agent Guidance,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Agent Guidance");
             dir.add(CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Mover");
+            dir.add(CallNumber.parse("cn=Retry,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Retry");
+            dir.add(CallNumber.parse("cn=Retry Race,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Retry Race");
             dir.add(CallNumber.parse("cn=Secret Ledger,ou=Ledgers,ou=Records,o=Vault"), NodeType.VOLUME, "Secret Ledger");
             ac.addPrincipal("vera", PrincipalKind.USER, "Vera Volume-Reader");
             ac.assignRole("vera", "reader", CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
@@ -991,5 +993,59 @@ class SuciServerTest {
                 .andExpect(status().isCreated());
         stacksPost("vic", "/api/v1/stacks/move", "{\"node\":\"cn=Empty Ledger,ou=Ledgers,ou=Records,o=Vault\",\"newParent\":\"ou=Open,ou=Archive,o=Vault\"}")
                 .andExpect(status().isOk());                                           // nothing published there yet: it may go
+    }
+
+    // ----------------------------------------------------------------------------------------------- retries and read-your-writes
+
+    @Test
+    void aRetriedWriteTakesEffectOnce() throws Exception {
+        String retry = "cn=Retry,ou=Credit,ou=Risk,o=Bank";
+        var first = mvc.perform(post("/api/v1/acquisitions").param("volume", retry).header("Authorization", bearer("wes")).header("Idempotency-Key", "upload-7f3a")
+                .contentType(MediaType.TEXT_PLAIN).content("Sent once, maybe twice.")).andExpect(status().isCreated())
+                .andExpect(header().exists("Suci-Catalog-Position")).andExpect(header().doesNotExist("Idempotent-Replayed")).andReturn().getResponse();
+        var again = mvc.perform(post("/api/v1/acquisitions").param("volume", retry).header("Authorization", bearer("wes")).header("Idempotency-Key", "upload-7f3a")
+                .contentType(MediaType.TEXT_PLAIN).content("Sent once, maybe twice.")).andExpect(status().isCreated())
+                .andExpect(header().string("Idempotent-Replayed", "true")).andReturn().getResponse();
+        org.junit.jupiter.api.Assertions.assertEquals(json.readTree(first.getContentAsString()).get("cardId"), json.readTree(again.getContentAsString()).get("cardId"));
+        mvc.perform(get("/api/v1/editions").param("volume", retry).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(post("/api/v1/acquisitions").param("volume", retry).header("Authorization", bearer("wes")).header("Idempotency-Key", "upload-7f3a")
+                .contentType(MediaType.TEXT_PLAIN).content("Something else.")).andExpect(status().isUnprocessableEntity());
+        // a key is the principal's own: another person's same key is another request
+        mvc.perform(post("/api/v1/acquisitions").param("volume", retry).header("Authorization", bearer("cora")).header("Idempotency-Key", "upload-7f3a")
+                .contentType(MediaType.TEXT_PLAIN).content("Sent once, maybe twice.")).andExpect(status().isCreated()).andExpect(header().doesNotExist("Idempotent-Replayed"));
+
+        // read-your-writes: a read asking for the write's position is answered once the node has it; a position not reached is refused
+        String at = first.getHeader("Suci-Catalog-Position");
+        mvc.perform(get("/api/v1/editions").param("volume", retry).header("Authorization", bearer("wes")).header("Suci-Min-Position", at)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/editions").param("volume", retry).header("Authorization", bearer("wes")).header("Suci-Min-Position", "FFFFFFFF/FFFFFFFF"))
+                .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After", "1"));
+        mvc.perform(get("/api/v1/editions").param("volume", retry).header("Authorization", bearer("wes")).header("Suci-Min-Position", "yesterday"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void retriesRacingEachOtherStillMakeOneEdition() throws Exception {
+        String race = "cn=Retry Race,ou=Credit,ou=Risk,o=Bank";
+        var http = java.net.http.HttpClient.newHttpClient();
+        var uri = java.net.URI.create("http://localhost:" + port + "/api/v1/acquisitions?volume=" + java.net.URLEncoder.encode(race, StandardCharsets.UTF_8));
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<java.util.concurrent.Future<Integer>> codes = new java.util.ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            codes.add(pool.submit(() -> {
+                start.await();
+                return http.send(java.net.http.HttpRequest.newBuilder(uri).header("Authorization", bearer("wes")).header("Idempotency-Key", "race-1")
+                        .header("Content-Type", "text/plain").POST(java.net.http.HttpRequest.BodyPublishers.ofString("One upload, eight tries.")).build(),
+                        java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+            }));
+        }
+        start.countDown();
+        java.util.List<Integer> got = new java.util.ArrayList<>();
+        for (var f : codes) {
+            got.add(f.get());
+        }
+        pool.shutdown();
+        org.junit.jupiter.api.Assertions.assertTrue(got.stream().allMatch(c -> c == 201 || c == 409), got.toString());
+        mvc.perform(get("/api/v1/editions").param("volume", race).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
     }
 }

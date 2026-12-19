@@ -22,6 +22,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@code auth.enabled: false} (development) every call acts as the development user.
  */
 @Component
+@org.springframework.core.annotation.Order(10)
 public class TokenFilter extends OncePerRequestFilter {
 
     public static final String DEV_USER = "suci-dev-admin";   // the development user when sign-in is off (the seed admin's name)

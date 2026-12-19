@@ -66,6 +66,9 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Safe retries and read-your-writes** (Sprint 5, cluster thread): `Idempotency-Key` on every API write (kept per principal for a
+  day in `idempotency_keys`; replayed answers, 422 for a reused key, 409 while in flight; eight racing retries make one Edition), and
+  `Suci-Catalog-Position` / `Suci-Min-Position` (the database's WAL position) so reads can wait for a person's own writes.
 - **The Stacks API** (Sprint 5: F-API-01; schema 0.13.0): browse (a person sees only branches where they hold a role, at, above or below),
   create, move (within a Library; roles reissued at the new place and the old rows closed in transaction time; key rings and index
   paths follow; `node_moves` keeps each move) and rename. Edition names are never reused, and a move never loosens encryption or write
