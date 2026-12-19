@@ -147,6 +147,31 @@ public class ServerConfiguration {
     }
 
     @Bean
+    com.ash.suci.persistence.PgCatalogSearch catalogSearch(DataSource ds) {
+        return new com.ash.suci.persistence.PgCatalogSearch(ds);
+    }
+
+    /** The MCP server (F-MCP-01) at /api/v1/mcp: behind the same token filter as the API, so every call carries a Library Card. */
+    @Bean
+    com.ash.suci.mcp.SuciMcp suciMcp(com.ash.suci.persistence.PgCatalogSearch search, EditionService editions, PgDock dock,
+            com.ash.suci.app.security.Authority authority, com.ash.suci.persistence.PgAudit audit) {
+        var catalog = new com.ash.suci.app.mcp.LibraryCatalog(search, editions, dock, authority, audit);
+        return new com.ash.suci.mcp.SuciMcp(catalog, new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()), "/api/v1/mcp", "0.1.0", req -> {
+                    Object p = req.getAttribute(com.ash.suci.app.security.Principal.ATTRIBUTE);
+                    return p instanceof com.ash.suci.app.security.Principal pr && !(pr.isService() && !pr.roles().contains("*")) ? pr.user() : null;
+                });
+    }
+
+    @Bean
+    org.springframework.boot.web.servlet.ServletRegistrationBean<jakarta.servlet.http.HttpServlet> mcpServlet(com.ash.suci.mcp.SuciMcp mcp) {
+        var bean = new org.springframework.boot.web.servlet.ServletRegistrationBean<>(mcp.servlet(), "/api/v1/mcp");
+        bean.setName("suci-mcp");
+        bean.setAsyncSupported(true);
+        return bean;
+    }
+
+    @Bean
     PgDock dockStore(DataSource ds) {
         return new PgDock(ds);
     }

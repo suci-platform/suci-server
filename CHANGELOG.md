@@ -66,6 +66,10 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **MCP server for agents** (Sprint 5: F-MCP-01, skeleton): `/api/v1/mcp` on the official MCP Java SDK (2.2.1, stateless Streamable
+  HTTP: any node answers), behind the same token filter as the API. Tools `search_catalog` (Volume names and Tier 1 extracts, the
+  Edition in effect only) and `get_edition` (every integrity check before serving; text, extracts and citation facts). The agent's Library
+  Card decides what exists for it; every call is audited under its own name. Tested with the SDK's own client.
 - **Write protection of the lake** (Sprint 5: F-LAKE-03; schema 0.12.0): Object Lock in compliance mode per Wing (an Edition's data and
   commit files locked until its signed retain-until date; tested against MinIO, where even the store's root cannot delete them), or the
   audit trail: catalogue cards hash-chained per Library by the database, lake files' SHA-256 recorded, files read-only on a folder. The

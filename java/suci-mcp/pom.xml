@@ -9,5 +9,12 @@
   <dependencies>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-query</artifactId><version>${project.version}</version></dependency>
+    <!-- the official MCP Java SDK: the protocol, its stateless Streamable HTTP servlet, and Jackson 2 for JSON -->
+    <dependency><groupId>io.modelcontextprotocol.sdk</groupId><artifactId>mcp-core</artifactId><version>${mcp.sdk.version}</version></dependency>
+    <dependency><groupId>io.modelcontextprotocol.sdk</groupId><artifactId>mcp-json-jackson2</artifactId><version>${mcp.sdk.version}</version></dependency>
+    <dependency><groupId>jakarta.servlet</groupId><artifactId>jakarta.servlet-api</artifactId><version>6.0.0</version><scope>provided</scope></dependency>
   </dependencies>
+  <properties>
+    <mcp.sdk.version>2.2.1</mcp.sdk.version>
+  </properties>
 </project>

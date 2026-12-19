@@ -41,7 +41,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** The server end to end, as the console uses it: service sign-in, sessions, the shell model by powers, health and the cluster map. */
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "SUCI_TEST_DB_URL", matches = ".+")
 class SuciServerTest {
@@ -95,6 +95,9 @@ class SuciServerTest {
                 dir.add(CallNumber.parse("cn=" + v + ",ou=Ledgers,ou=Records,o=Vault"), NodeType.VOLUME, v);
             }
             dir.add(CallNumber.parse("ou=Archive,o=Vault"), NodeType.WING, "Archive");
+            dir.add(CallNumber.parse("cn=Agent Guidance,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Agent Guidance");
+            ac.addPrincipal("risk-bot", PrincipalKind.AGENT, "Risk assistant (an AI agent)");
+            ac.assignRole("risk-bot", "reader", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
             ac.addPrincipal("cora", PrincipalKind.USER, "Cora Curator");
             ac.addPrincipal("aud", PrincipalKind.USER, "Ada Auditor");
@@ -726,13 +729,14 @@ class SuciServerTest {
 
     @Test
     void theLakeAuditFindsEveryChangeToTheCatalogueOrTheLake() throws Exception {
+        int before = lakeAudit().get("cards").asInt();                 // other tests may have published in the Vault already
         var a = publish("wes", GL, "Ledger close, January.");
         publish("wes", "cn=Trade Ledger,ou=Ledgers,ou=Records,o=Vault", "Trades, January.");
         var c = publish("wes", "cn=Cash Ledger,ou=Ledgers,ou=Records,o=Vault", "Cash, January.");
         var first = lakeAudit();
         org.junit.jupiter.api.Assertions.assertEquals("INTACT", first.get("verdict").asText(), first.toString());
-        org.junit.jupiter.api.Assertions.assertEquals(3, first.get("cards").asInt());
-        org.junit.jupiter.api.Assertions.assertEquals(6, first.get("filesChecked").asInt(), "a data file and a commit file each");
+        org.junit.jupiter.api.Assertions.assertEquals(before + 3, first.get("cards").asInt());
+        org.junit.jupiter.api.Assertions.assertEquals(2 * (before + 3), first.get("filesChecked").asInt(), "a data file and a commit file each");
         String seq = first.get("head").get("seq").asText(), hash = first.get("head").get("hash").asText();
         org.junit.jupiter.api.Assertions.assertTrue(first.get("signedHead").get("signature").asText().length() > 3000, "signed with ML-DSA-65 + Ed25519");
 
@@ -802,5 +806,87 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.own.mode").value("AUDIT_TRAIL"));
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"FOREVER\"}")).andExpect(status().isBadRequest());
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------ MCP (agents)
+
+    @org.springframework.boot.test.web.server.LocalServerPort
+    int port;
+
+    io.modelcontextprotocol.client.McpSyncClient mcp(String who) {
+        var transport = io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
+                .endpoint("/api/v1/mcp").requestBuilder(java.net.http.HttpRequest.newBuilder().header("Authorization", bearer(who))).build();
+        var client = io.modelcontextprotocol.client.McpClient.sync(transport).requestTimeout(java.time.Duration.ofSeconds(20)).build();
+        client.initialize();
+        return client;
+    }
+
+    static String text(io.modelcontextprotocol.spec.McpSchema.CallToolResult r) {
+        return ((io.modelcontextprotocol.spec.McpSchema.TextContent) r.content().get(0)).text();
+    }
+
+    static final String GUIDANCE = "cn=Agent Guidance,ou=Credit,ou=Risk,o=Bank";
+
+    @Test
+    void anAgentSearchesAndReadsOnlyWhatItsLibraryCardAllows() throws Exception {
+        String acq = publishDoc(GUIDANCE, """
+                ---
+                title: Guidance on Wrong-Way Risk
+                ---
+                Wrong-way risk arises when exposure to a counterparty rises as its credit quality falls. For LEI 5493001KJTIIGC8Y1R12 the
+                unsecured limit is EUR 25,000,000.
+                """, "text/markdown").get("acquisition").get("acquisitionId").asText();
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", awaitAcquisition(acq).get("state").asText());
+        String vault = publish("wes", "cn=Cash Ledger,ou=Ledgers,ou=Records,o=Vault", "Wrong-way risk in the cash ledger.").get("edition").asText();
+
+        try (var bot = mcp("risk-bot")) {
+            var tools = bot.listTools().tools().stream().map(io.modelcontextprotocol.spec.McpSchema.Tool::name).sorted().toList();
+            org.junit.jupiter.api.Assertions.assertEquals(List.of("get_edition", "search_catalog"), tools);
+            org.junit.jupiter.api.Assertions.assertTrue(bot.listTools().tools().get(0).annotations().readOnlyHint());
+
+            var found = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "wrong-way 5493001KJTIIGC8Y1R12")));
+            org.junit.jupiter.api.Assertions.assertFalse(found.isError(), text(found));
+            org.junit.jupiter.api.Assertions.assertTrue(text(found).contains("Guidance on Wrong-Way Risk") && text(found).contains(GUIDANCE + "@1"), text(found));
+            var any = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "wrong-way")));
+            org.junit.jupiter.api.Assertions.assertFalse(text(any).contains("Vault"), "the Vault is outside the agent's card: " + text(any));
+
+            var read = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("get_edition", java.util.Map.of("edition", GUIDANCE + "@1")));
+            org.junit.jupiter.api.Assertions.assertFalse(read.isError(), text(read));
+            org.junit.jupiter.api.Assertions.assertTrue(text(read).contains("exposure to a counterparty rises") && text(read).contains("verified: VERIFIED"), text(read));
+            @SuppressWarnings("unchecked")
+            var facts = (java.util.Map<String, Object>) read.structuredContent();
+            org.junit.jupiter.api.Assertions.assertEquals("Guidance on Wrong-Way Risk", facts.get("title"));
+            org.junit.jupiter.api.Assertions.assertTrue(facts.get("extracts").toString().contains("5493001KJTIIGC8Y1R12"));
+            var byVolume = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("get_edition", java.util.Map.of("edition", GUIDANCE, "maxChars", 100)));
+            org.junit.jupiter.api.Assertions.assertTrue(text(byVolume).contains("[cut at 100 characters"), text(byVolume));
+
+            var outside = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("get_edition", java.util.Map.of("edition", vault)));
+            org.junit.jupiter.api.Assertions.assertTrue(outside.isError() && text(outside).startsWith("there is no such Edition"), "not forbidden: not there");
+            var bad = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "x")));
+            org.junit.jupiter.api.Assertions.assertTrue(bad.isError());
+        }
+        try (var nobody = mcp("ted")) {
+            var none = nobody.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "wrong-way")));
+            org.junit.jupiter.api.Assertions.assertTrue(text(none).startsWith("No Edition you may read"), text(none));
+        }
+        // every call is in the audit log under the agent's own name
+        mvc.perform(get("/api/v1/admin/audit").param("principal", "risk-bot").header("Authorization", bearer("aud"))).andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.containsString("via MCP")));
+    }
+
+    @Test
+    void mcpNeedsALibraryCard() throws Exception {
+        var http = java.net.http.HttpClient.newHttpClient();
+        String init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+                + "\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}";
+        var noCard = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + "/api/v1/mcp"))
+                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(init)).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        org.junit.jupiter.api.Assertions.assertEquals(401, noCard.statusCode());
+        var console = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + "/api/v1/mcp"))
+                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").header("Authorization", SERVICE)
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":"
+                        + "{\"name\":\"search_catalog\",\"arguments\":{\"query\":\"policy\"}}}")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        org.junit.jupiter.api.Assertions.assertTrue(console.body().contains("needs a Library Card"), "the console's own token is not a reader: " + console.body());
     }
 }

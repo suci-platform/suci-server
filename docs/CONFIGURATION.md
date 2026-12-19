@@ -193,3 +193,19 @@ it elsewhere, and give it back later (`seq`, `hash`) to show nothing was cut fro
 | `suci.lake.s3.access-key`, `secret-key` | (AWS default chain) | In the secrets file; otherwise the environment, profile or machine role |
 
 Azure Blob immutability and Google Cloud Storage retention locks come with those stores' support; a lake on them is refused at start.
+
+## Agents: the MCP server
+
+`/api/v1/mcp` speaks the Model Context Protocol (Streamable HTTP, built on the official MCP Java SDK) without sessions, so any node
+answers any call. Every call carries a Library Card (`Authorization: Bearer <token>`); the agent sees exactly what that card may see,
+as the REST API does, and every call is in the audit log under the card's principal. An Edition outside the card is "not found".
+
+| Tool | What it does |
+|---|---|
+| `search_catalog` (`query`, `under`, `limit`) | Editions in effect whose Volume name or extracted facts (front matter, identifiers, terms, amounts, tables) hold every word of the query |
+| `get_edition` (`edition`, `maxChars`) | An Edition by name (`<Volume>@<n>`), by Volume (the one in effect), or by card id: checked (signature, card, lake, hashes) before it is served, with its text and extracts |
+
+Both only read. Full-text and semantic search arrive with the index (Sprint 11); `ask_reading_room`, `compare_editions` and the governed
+write tools follow (R2–R4). Example, from an MCP client that takes HTTP servers:
+
+    claude mcp add --transport http suci http://<node>:19490/api/v1/mcp --header "Authorization: Bearer <the agent's card>"
