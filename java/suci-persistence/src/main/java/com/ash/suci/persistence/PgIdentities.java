@@ -108,8 +108,8 @@ public final class PgIdentities implements Identities {
     }
 
     @Override
-    public boolean seedIfEmpty(String username, String displayName, String password, List<String> roles) {
-        String hash = Passwords.hash(password);                      // slow on purpose: before the transaction
+    public boolean seedAccountsIfEmpty(List<SeedAccount> accounts) {
+        List<String> hashes = accounts.stream().map(a -> Passwords.hash(a.password())).toList();   // slow on purpose: before the transaction
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -123,15 +123,19 @@ public final class PgIdentities implements Identities {
                         }
                     }
                 }
-                exec(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES (?, 'USER', ?) "
-                        + "ON CONFLICT (principal_id) DO UPDATE SET active = TRUE, deactivated_at = NULL", username, displayName);
-                exec(c, "INSERT INTO principal_passwords (principal_id, hash) VALUES (?, ?)", username, hash);
-                for (String role : roles) {                          // the whole installation: the empty path contains every node
-                    exec(c, "INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) "
-                            + "VALUES (?, ?, ''::ltree, now(), 'system:seed')", username, role);
+                for (int i = 0; i < accounts.size(); i++) {
+                    SeedAccount a = accounts.get(i);
+                    String username = a.username();
+                    exec(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES (?, 'USER', ?) "
+                            + "ON CONFLICT (principal_id) DO UPDATE SET active = TRUE, deactivated_at = NULL", username, a.displayName());
+                    exec(c, "INSERT INTO principal_passwords (principal_id, hash) VALUES (?, ?)", username, hashes.get(i));
+                    for (String role : a.roles()) {                          // the whole installation: the empty path contains every node
+                        exec(c, "INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) "
+                                + "VALUES (?, ?, ''::ltree, now(), 'system:seed')", username, role);
+                    }
+                    exec(c, "INSERT INTO audit_log (principal_id, action, target, outcome, detail, node_id) VALUES ('system', 'user.seeded', ?, 'ALLOWED', "
+                            + "'{\"why\":\"seeded at first start: no account had a password\"}'::jsonb, 'seed')", username);
                 }
-                exec(c, "INSERT INTO audit_log (principal_id, action, target, outcome, detail, node_id) VALUES ('system', 'user.seeded', ?, 'ALLOWED', "
-                        + "'{\"why\":\"the first administrator: no account had a password\"}'::jsonb, 'seed')", username);
                 c.commit();
                 return true;
             } catch (SQLException | RuntimeException e) {
