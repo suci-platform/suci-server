@@ -1210,4 +1210,70 @@ class SuciServerTest {
         upload(vol, "take-2", "Second.").andExpect(status().isCreated());
         mvc.perform(get("/api/v1/acquisitions").param("volume", vol).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(2));
     }
+
+    // ------------------------------------------------------------------------------------------------------------- leakage suite
+
+    /** Publishes as `who` and waits for the Dock to finish; returns {cardId, editionDn, acquisitionId}. */
+    String[] publishLeak(String who, String volume, String text, String effectiveAt) throws Exception {
+        var req = post("/api/v1/editions").param("volume", volume).param("fileName", "doc.md").header("Authorization", bearer(who))
+                .contentType(MediaType.parseMediaType("text/markdown")).content(text);
+        if (effectiveAt != null) {
+            req = req.param("effectiveAt", effectiveAt);
+        }
+        var out = json.readTree(mvc.perform(req).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String acq = out.path("acquisition").path("acquisitionId").asText();
+        for (int i = 0; i < 200; i++) {
+            var a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer(who))).andReturn().getResponse().getContentAsString());
+            if (!"RUNNING".equals(a.path("state").asText())) {
+                org.junit.jupiter.api.Assertions.assertEquals("DONE", a.path("state").asText(), a.toString());
+                break;
+            }
+            Thread.sleep(50);
+        }
+        return new String[] {out.path("cardId").asText(), out.path("edition").asText(), acq};
+    }
+
+    @Test
+    void theLeakageSuiteFindsNothing() throws Exception {
+        LeakageWorld w = new LeakageWorld();
+        try (HikariDataSource ds = Database.open(new SuciConfig.Database(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", ""), 2), "leak")) {
+            w.build(ds);
+        }
+        List<com.ash.suci.eval.leakage.World.Edition> eds = new java.util.ArrayList<>();
+        List<com.ash.suci.eval.leakage.World.Acquisition> acqs = new java.util.ArrayList<>();
+        Object[][] plan = {{"lk-pub", w.terms, null, false}, {"lk-pub", w.terms, null, true}, {"lk-pub", w.terms, Instant.now().plus(365, java.time.temporal.ChronoUnit.DAYS).toString(), false},
+                {"lk-will", w.fees, null, true}, {"lk-pub", w.rates, null, true}, {"lk-pub", w.limits, null, true}};
+        for (int i = 0; i < plan.length; i++) {
+            String canary = w.canary(i);
+            String[] r = publishLeak((String) plan[i][0], (String) plan[i][1], w.text(canary, "Leak " + i), (String) plan[i][2]);
+            eds.add(new com.ash.suci.eval.leakage.World.Edition((String) plan[i][1], r[0], r[1], canary, (Boolean) plan[i][3]));
+            acqs.add(new com.ash.suci.eval.leakage.World.Acquisition(r[2], (String) plan[i][1], (String) plan[i][0]));
+        }
+        java.util.Map<String, String> auth = new java.util.HashMap<>();
+        for (String u : List.of("lk-pub", "lk-rhea", "lk-cass", "lk-will", "lk-ada", "lk-dina", "lk-noah", "lk-ex", "lk-gone", "lk-audra", "lk-gina")) {
+            auth.put(u, bearer(u));
+        }
+        for (String bot : List.of("lk-bot", "lk-bot-off")) {
+            auth.put(bot, "Bearer " + json.readTree(mvc.perform(post("/api/v1/admin/people/" + bot + "/keys").header("Authorization", bearer("sys"))
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"leak\"}")).andExpect(status().isCreated()).andReturn().getResponse()
+                    .getContentAsString()).path("token").asText());
+        }
+        for (String off : List.of("lk-bot-off", "lk-gone")) {
+            mvc.perform(post("/api/v1/admin/people/" + off + "/deactivate").header("Authorization", bearer("sys"))).andExpect(status().isOk());
+        }
+        var world = new com.ash.suci.eval.leakage.World(w.nodes, eds, w.actors(auth), acqs);
+        var report = new com.ash.suci.eval.leakage.LeakageSuite(java.net.URI.create("http://localhost:" + port), world).run();
+        java.nio.file.Files.writeString(java.nio.file.Path.of("target", "leakage-report.md"), report.markdown());
+        org.junit.jupiter.api.Assertions.assertTrue(report.clean(), report.markdown().lines().limit(60).collect(java.util.stream.Collectors.joining("\n")));
+        org.junit.jupiter.api.Assertions.assertTrue(report.probes() > 1000, "the suite ran: " + report.probes() + " probes");
+        // the control: tell the suite that Rhea may see nothing; what she is really given must now show up as disclosures
+        var rhea = world.actors().stream().filter(x -> x.name().equals("lk-rhea")).findFirst().orElseThrow();
+        var blind = new com.ash.suci.eval.leakage.World.Actor("lk-rhea", rhea.authorization(), true, java.util.Set.of(), java.util.Set.of(),
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), false);
+        var control = new com.ash.suci.eval.leakage.LeakageSuite(java.net.URI.create("http://localhost:" + port),
+                new com.ash.suci.eval.leakage.World(w.nodes, eds, List.of(blind), acqs)).run();
+        org.junit.jupiter.api.Assertions.assertTrue(control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.CONTENT) >= 4
+                && control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.EXISTENCE) >= 10, "the suite sees a leak when there is one:\n" + control.markdown());
+    }
 }

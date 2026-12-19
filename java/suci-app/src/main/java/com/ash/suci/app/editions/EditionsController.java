@@ -158,10 +158,11 @@ public class EditionsController {
         PgEditions.Card card = editions.card(uuid(cardId)).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, "there is no such Edition"));
         boolean reader = authority.holds(who, "content.read", card.volume());
         boolean auditor = authority.holds(who, "audit.read", null);
-        if (!reader && !auditor) {
+        // a reader verifies what they may read (the Edition in effect; a curator, every one); an auditor verifies any, without opening it
+        boolean open = reader && (editions.readerSees(card.cardId()) || authority.holds(who, "content.curate", card.volume()));
+        if (!open && !auditor) {
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no such Edition");
         }
-        boolean open = reader && (editions.readerSees(card.cardId()) || authority.holds(who, "content.curate", card.volume()));
         List<EditionService.Check> checks = editions.verify(card, open);
         boolean ok = checks.stream().allMatch(EditionService.Check::ok);
         boolean shredded = checks.stream().anyMatch(c -> c.name().equals("shredded"));

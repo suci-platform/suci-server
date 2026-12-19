@@ -243,20 +243,30 @@ public class StacksController {
         m.put("name", n.name());
         m.put("type", n.type().name());
         m.put("createdAt", n.createdAt());
-        m.put("children", n.children());
+        boolean all = authority.profile(who).powers().contains("*");
+        m.put("children", all ? n.children() : stacks.reachableChildren(who, n.callNumber()));          // never counts a hidden node
         m.put("mayHold", java.util.Arrays.stream(NodeType.values()).filter(t -> t.mayBeUnder(n.type())).map(Enum::name).toList());
         boolean read = authority.holds(who, "content.read", n.callNumber());
-        if (n.type() == NodeType.VOLUME && read) {
+        boolean curate = authority.holds(who, "content.curate", n.callNumber());
+        if (n.type() == NodeType.VOLUME && curate) {
             Map<String, Object> e = new LinkedHashMap<>();
             e.put("count", n.editions());
             e.put("latestVersion", n.latestVersion());
             e.put("latestAt", n.latestAt());
             m.put("editions", e);
+        } else if (n.type() == NodeType.VOLUME && read) {
+            // a reader sees the Edition in effect and nothing of the others: not how many there are, nor that a newer one is scheduled
+            var inEffect = stacks.readerEdition(n.id());
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("count", inEffect.isPresent() ? 1 : 0);
+            e.put("latestVersion", inEffect.map(x -> x[0]).orElse(null));
+            e.put("latestAt", inEffect.map(x -> x[1]).orElse(null));
+            m.put("editions", e);
         }
         Map<String, Object> you = new LinkedHashMap<>();
         you.put("read", read);
         you.put("write", authority.holds(who, "content.write", n.callNumber()));
-        you.put("curate", authority.holds(who, "content.curate", n.callNumber()));
+        you.put("curate", curate);
         you.put("manage", authority.holds(who, "directory.manage", n.callNumber()));
         m.put("you", you);
         return m;

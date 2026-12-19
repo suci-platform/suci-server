@@ -5,6 +5,7 @@ import static com.ash.suci.persistence.PgAccessControl.bind;
 
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.directory.NodeType;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -77,12 +78,10 @@ public final class PgStacks {
         if (nodes.isEmpty()) {
             return out;
         }
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM role_assignments r WHERE "
-                + "(r.principal_id = ? OR r.principal_id IN (SELECT g.group_id FROM group_members g WHERE g.member_id = ? AND g.tx_to IS NULL AND g.valid_from <= now() "
-                + "AND (g.valid_to IS NULL OR g.valid_to > now()))) AND r.tx_to IS NULL AND r.valid_from <= now() AND (r.valid_to IS NULL OR r.valid_to > now()) "
-                + "AND (r.scope_path <@ ?::ltree OR r.scope_path @> ?::ltree OR nlevel(r.scope_path) = 0))")) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT " + REACH.formatted("?::ltree"))) {
+            Array ids = ids(c, principal);
             for (CallNumber n : nodes) {
-                bind(ps, principal, principal, n.ltree(), n.ltree());
+                bind(ps, ids, n.ltree(), n.ltree(), ids, n.ltree(), n.ltree(), ids, n.ltree());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next() && rs.getBoolean(1)) {
                         out.add(n);
@@ -93,6 +92,62 @@ public final class PgStacks {
         } catch (SQLException e) {
             throw new IllegalStateException("cannot read roles: " + e.getMessage(), e);
         }
+    }
+
+    /** How many children of a node {@code principal} may see: a count never includes a node it hides. */
+    public int reachableChildren(String principal, CallNumber node) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM library_nodes k "
+                + "WHERE k.ltree_path ~ (?::text || '.*{1}')::lquery AND " + REACH.formatted("k.ltree_path"))) {
+            Array ids = ids(c, principal);
+            bind(ps, node.ltree(), ids, ids, ids);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("cannot read roles: " + e.getMessage(), e);
+        }
+    }
+
+    /** What a reader sees of a Volume: the Edition in effect now (its version and when it was committed), if there is one. */
+    public Optional<Object[]> readerEdition(UUID volume) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT version_num, committed_at FROM catalog_cards "
+                + "WHERE card_id = reader_edition(?, now(), now())")) {
+            bind(ps, volume);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new Object[] {rs.getInt(1), rs.getTimestamp(2).toInstant()}) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Whether a node may be seen by the identities {@code ?::text[]} (a principal and its groups): a role or a direct ALLOW at, above or
+     * below it (or a role over the whole installation), and no READ DENY at or above it. {@code %1$s} is the node's path.
+     */
+    private static final String REACH = "(EXISTS (SELECT 1 FROM role_assignments r WHERE r.principal_id = ANY(?) AND r.tx_to IS NULL AND r.valid_from <= now() "
+            + "AND (r.valid_to IS NULL OR r.valid_to > now()) AND (r.scope_path <@ %1$s OR r.scope_path @> %1$s OR nlevel(r.scope_path) = 0)) "
+            + "OR EXISTS (SELECT 1 FROM library_acl_history a JOIN library_nodes an ON an.node_id = a.node_id WHERE a.principal_id = ANY(?) "
+            + "AND a.effect = 'ALLOW' AND a.tx_to IS NULL AND a.valid_from <= now() AND (a.valid_to IS NULL OR a.valid_to > now()) "
+            + "AND (an.ltree_path <@ %1$s OR an.ltree_path @> %1$s))) "
+            + "AND NOT EXISTS (SELECT 1 FROM library_acl_history a JOIN library_nodes an ON an.node_id = a.node_id WHERE a.principal_id = ANY(?) "
+            + "AND a.effect = 'DENY' AND a.permission = 'READ' AND a.tx_to IS NULL AND a.valid_from <= now() AND (a.valid_to IS NULL OR a.valid_to > now()) "
+            + "AND an.ltree_path @> %1$s)";
+
+    /** The principal and the groups it is in now. */
+    private static Array ids(Connection c, String principal) throws SQLException {
+        List<String> ids = new ArrayList<>(List.of(principal));
+        try (PreparedStatement ps = c.prepareStatement("SELECT g.group_id FROM group_members g WHERE g.member_id = ? AND g.tx_to IS NULL "
+                + "AND g.valid_from <= now() AND (g.valid_to IS NULL OR g.valid_to > now())")) {
+            bind(ps, principal);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getString(1));
+                }
+            }
+        }
+        return c.createArrayOf("text", ids.toArray());
     }
 
     /** Whether an Edition was ever published under this exact Call Number (then no other node may take it). */

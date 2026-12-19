@@ -14,6 +14,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class CallNumberTest {
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cn=\\00,o=Bank", "cn=Line\nBreak,o=Bank", "cn=\u202Ekoob,o=Bank", "o=Bank\u2066x", "cn=Tab\there,o=Bank"})
+    void namesHoldNoControlOrDirectionCharacters(String dn) {
+        assertThrows(CallNumberException.class, () -> CallNumber.parse(dn));
+    }
+
     @Test
     void parsesAndCanonicalises() {
         CallNumber c = CallNumber.parse("CN=Basel III , OU=Credit Risk,O=Bank");

@@ -73,6 +73,18 @@ public final class PgPeople {
     }
 
     /** The groups a principal is in now. */
+    /** Whether a principal is deactivated: false for one that is active, and for a name with no principal (a service's token). */
+    public boolean deactivated(String id) {
+        try (var c = ds.getConnection(); var ps = c.prepareStatement("SELECT NOT active FROM principals WHERE principal_id = ?")) {
+            ps.setString(1, id);
+            try (var rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("cannot read principals: " + e.getMessage(), e);
+        }
+    }
+
     public List<String> groups(String id) {
         return strings("SELECT group_id FROM group_members WHERE member_id = ? AND tx_to IS NULL AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()) "
                 + "ORDER BY group_id", id);

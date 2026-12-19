@@ -78,6 +78,13 @@ public class TokenFilter extends OncePerRequestFilter {
             res.getWriter().write("{\"status\":401,\"code\":\"" + ErrorCode.UNAUTHENTICATED.code() + "\",\"detail\":\"a valid token is required\"}");
             return;
         }
+        if (people.deactivated(claims.get().subject())) {
+            // a token outlives a deactivation by up to its lifetime unless it is checked here, on every request
+            res.setStatus(401);
+            res.setContentType("application/problem+json");
+            res.getWriter().write("{\"status\":401,\"code\":\"" + ErrorCode.UNAUTHENTICATED.code() + "\",\"detail\":\"a valid token is required\"}");
+            return;
+        }
         req.setAttribute(Principal.ATTRIBUTE, new Principal(claims.get().subject(), claims.get().roles()));
         chain.doFilter(req, res);
     }

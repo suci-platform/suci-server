@@ -351,6 +351,22 @@ public final class PgAccessControl implements AccessControl {
                     }
                 }
             }
+            // ACL lines at or above the node: a direct ALLOW adds a content permission, a DENY takes it away whatever the roles say
+            // (the same rule as scope(), so a check by permission and a check by scope never disagree)
+            Set<String> denied = new TreeSet<>();
+            for (AclEntry e : lines(c, ids, asOf)) {
+                if (!e.node().equals(node) && !e.node().contains(node)) {
+                    continue;
+                }
+                for (Map.Entry<String, Permission> x : CONTENT.entrySet()) {
+                    if (e.effect() == Effect.ALLOW && e.permission().includes(x.getValue())) {
+                        out.add(x.getKey());
+                    } else if (e.effect() == Effect.DENY && x.getValue().includes(e.permission())) {
+                        denied.add(x.getKey());
+                    }
+                }
+            }
+            out.removeAll(denied);
             return out;
         });
     }

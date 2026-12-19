@@ -66,6 +66,14 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Leakage suite v1** (Sprint 6; F-SEC-12): `suci-eval` probes every REST and MCP surface as thirteen people and agents (readers,
+  curators, a writer, an admin, a group member, a DENY, an ended role, a deactivated user, a revoked agent, an auditor, nobody) against
+  a Library whose every name and Edition carries a unique token; it counts content, existence, count, access and error disclosures and
+  misses, and a control run proves it sees a leak when there is one. It runs in `mvnw install` (`SuciServerTest`, report in
+  `suci-app/target/leakage-report.md`). Its first run found, now fixed: a READ DENY was ignored by content reads and by browsing; a
+  deactivated person's token kept working until it expired; child counts and a reader's Edition count and latest version counted
+  what they could not see; a reader could verify superseded and scheduled Editions; a NUL in a Call Number gave a 500 (names now
+  refuse control and direction characters). 2,833 probes, 0 findings.
 - **Failover you can kill a node in** (Sprint 6, cluster thread; schema 0.15.0): an Idempotency-Key's claim belongs to its node and is
   taken over once that node is gone; uploads keep their key in the acquisition (`UNIQUE (acquired_by, idem_key)`), so a retry after a
   crash returns the Edition already made; Dock work of a dead node is taken back at once; LOCAL master keys carry a fingerprint on

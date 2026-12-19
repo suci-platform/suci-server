@@ -26,6 +26,11 @@ public record CallNumber(List<Rdn> rdns) {
             if (value == null || value.isEmpty()) {
                 throw new CallNumberException("empty value for " + type);
             }
+            if (value.chars().anyMatch(ch -> Character.isISOControl(ch) || ch == '\u2028' || ch == '\u2029' || (ch >= '\u202A' && ch <= '\u202E')
+                    || (ch >= '\u2066' && ch <= '\u2069'))) {
+                // no control characters (NUL ends a string in some systems) and no bidirectional overrides (a name that reads as another)
+                throw new CallNumberException("a name may not hold control or direction characters: " + type);
+            }
             type = type.toLowerCase(Locale.ROOT);
         }
 
