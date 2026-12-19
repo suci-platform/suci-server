@@ -2,6 +2,7 @@
 package com.ash.suci.app.editions;
 
 import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.core.keys.KeyChecks;
 import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.core.keys.LocalMasterKey;
 import com.ash.suci.core.keys.MasterKey;
@@ -27,10 +28,20 @@ public final class LocalMasterKeys implements BiFunction<String, String, MasterK
 
     private static final Pattern REF = Pattern.compile("[a-z0-9][a-z0-9._-]{0,62}");
     private final Path dir;
+    private final KeyChecks checks;
     private final ConcurrentHashMap<String, MasterKey> loaded = new ConcurrentHashMap<>();
 
     public LocalMasterKeys(Path dir) {
+        this(dir, KeyChecks.NONE);
+    }
+
+    /**
+     * {@code checks}: the fingerprints kept on the key rings. A key file is made only for a ring no node has used yet; a node without
+     * the file, or with another key in it, is refused (it would wrap data keys nobody else can open, or fail to open everyone else's).
+     */
+    public LocalMasterKeys(Path dir, KeyChecks checks) {
         this.dir = dir;
+        this.checks = checks;
     }
 
     @Override
@@ -42,7 +53,24 @@ public final class LocalMasterKeys implements BiFunction<String, String, MasterK
         if (!REF.matcher(ref).matches()) {
             throw new KeyException("a LOCAL master key reference is a file name ([a-z0-9._-], up to 63): " + ref);
         }
-        return loaded.computeIfAbsent(ref, r -> new LocalMasterKey(r, readOrCreate(dir.resolve(r + ".key"))));
+        return loaded.computeIfAbsent(ref, this::load);              // a refusal is not kept: the next use reads the folder again
+    }
+
+    private MasterKey load(String ref) {
+        Path file = dir.resolve(ref + ".key");
+        var expected = checks.expected(ref);
+        if (expected.isPresent() && !Files.exists(file)) {
+            throw new KeyException("the LOCAL master key '" + ref + "' was made on another node and this node does not have it (" + file
+                    + "): every node must share the same keys folder (or KMS). Copy the file from the node that made it; never make a new one");
+        }
+        LocalMasterKey key = new LocalMasterKey(ref, readOrCreate(file));
+        String mine = key.checkValue();
+        String recorded = expected.orElseGet(() -> checks.record(ref, mine));
+        if (!recorded.equals(mine)) {
+            throw new KeyException("this node's master key file " + file + " is not the key ring's (fingerprint " + mine + ", the ring's "
+                    + recorded + "): it would wrap keys no other node can open. Use the same keys folder (or KMS) on every node");
+        }
+        return key;
     }
 
     private static byte[] readOrCreate(Path file) {

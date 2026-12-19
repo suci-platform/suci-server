@@ -64,9 +64,16 @@ public final class PgDock {
     }
 
     private final DataSource ds;
+    private final Duration staleAfter;
 
     public PgDock(DataSource ds) {
+        this(ds, null);
+    }
+
+    /** {@code staleAfter}: a claim held by a node unheard for this long, or restarted since it claimed, is taken back at once. */
+    public PgDock(DataSource ds, Duration staleAfter) {
         this.ds = ds;
+        this.staleAfter = staleAfter;
     }
 
     /**
@@ -75,7 +82,14 @@ public final class PgDock {
      */
     public static void start(Connection c, UUID acquisition, UUID card, UUID volume, String by, String node, Map<String, String> done,
             String next) throws SQLException {
-        exec(c, "INSERT INTO acquisitions (acquisition_id, card_id, volume_node_id, acquired_by) VALUES (?, ?, ?, ?)", acquisition, card, volume, by);
+        start(c, acquisition, card, volume, by, null, node, done, next);
+    }
+
+    /** As above, with the Idempotency-Key the upload came with ({@code UNIQUE (acquired_by, idem_key)}: a second run fails here). */
+    public static void start(Connection c, UUID acquisition, UUID card, UUID volume, String by, String idemKey, String node, Map<String, String> done,
+            String next) throws SQLException {
+        exec(c, "INSERT INTO acquisitions (acquisition_id, card_id, volume_node_id, acquired_by, idem_key) VALUES (?, ?, ?, ?, ?)", acquisition, card,
+                volume, by, idemKey);
         for (Map.Entry<String, String> d : done.entrySet()) {
             exec(c, "INSERT INTO saga_steps (card_id, step, node_id, detail) VALUES (?, ?, ?, ?::jsonb)", card, d.getKey(), node, d.getValue());
             event(c, acquisition, "{\"step\":\"" + d.getKey() + "\",\"state\":\"DONE\",\"node\":\"" + node + "\",\"detail\":" + d.getValue() + "}");
@@ -83,14 +97,33 @@ public final class PgDock {
         enqueue(c, acquisition, card, next);
     }
 
+    /** The acquisition a person made with this Idempotency-Key: {acquisition, card}. */
+    public Optional<UUID[]> byKey(String by, String idemKey) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT acquisition_id, card_id FROM acquisitions WHERE acquired_by = ? AND idem_key = ?")) {
+            bind(ps, by, idemKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new UUID[] {rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)}) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
     /** The next piece of work this node may do, if any: ready work, or work whose claim ran out. */
     public Optional<Work> claim(String node, Duration lease) {
         return tx(c -> {
             try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'CLAIMED', claimed_by = ?, attempts = attempts + 1, "
                     + "claim_expires = now() + make_interval(secs => ?) WHERE work_id = (SELECT work_id FROM work_queue WHERE kind = ? AND "
-                    + "((state = 'READY' AND available_at <= now()) OR (state = 'CLAIMED' AND claim_expires < now())) ORDER BY work_id "
-                    + "FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, payload::text, attempts")) {
-                bind(ps, node, (double) lease.toSeconds(), KIND);
+                    + "((state = 'READY' AND available_at <= now()) OR (state = 'CLAIMED' AND claim_expires < now())" + (staleAfter == null ? "" :
+                    // its node is gone (unheard, or restarted since): the claim died with it; no need to wait out the lease
+                    " OR (state = 'CLAIMED' AND NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.node_id = work_queue.claimed_by "
+                    + "AND m.heartbeat_at > now() - make_interval(secs => ?) AND m.started_at <= work_queue.claim_expires - make_interval(secs => ?)))")
+                    + ") ORDER BY work_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, payload::text, attempts")) {
+                if (staleAfter == null) {
+                    bind(ps, node, (double) lease.toSeconds(), KIND);
+                } else {
+                    bind(ps, node, (double) lease.toSeconds(), KIND, (double) staleAfter.toSeconds(), (double) lease.toSeconds());
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next() ? Optional.of(new Work(rs.getLong(1), rs.getString(2), rs.getInt(3))) : Optional.empty();
                 }

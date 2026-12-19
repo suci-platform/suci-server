@@ -262,3 +262,23 @@ suci-admin grant ledger-bot reader --scope "ou=Ledgers,o=Bank"
 suci-admin issue-key ledger-bot --label "ledger assistant, production" --days 90
 suci-admin lake-audit o=Bank
 ```
+
+## Running several nodes
+
+Every node uses the same database, the same lake and the same master keys; anything else is per node (`suci.node.id`, its port, its
+signing key). `suci.node.address` defaults to `http://127.0.0.1:<server.port>`; set `SUCI_NODE_ADDRESS` to the address the console and
+the other nodes reach this one at.
+
+- **Master keys.** A LOCAL key ring's master key is a file in the keys folder (`SUCI_KEYS_DIR`, default `<suci.home>/keys`). Every node
+  must see the same file: share the folder, or use a KMS. The ring records a fingerprint of its key on first use (`key_rings.check_value`,
+  an HMAC that reveals nothing of the key). A node without the file never makes a new one, and a node with another key is refused; either
+  way it reports `DOWN` on `/api/v1/health/ready` with the reason, stays out of the cluster map (so no console sends it work), and joins by
+  itself within a heartbeat once the right file is in place.
+- **A node dies mid-request.** The console sends the same write to another node with the same Idempotency-Key. The key's claim belongs to
+  the node that took it; once that node is unheard for three heartbeats, or has restarted, another node takes the claim over (the console
+  waits up to 30 s meanwhile, on `409` with `Retry-After`). An upload carries its key into its own transaction, so a retry after a crash
+  at the worst moment returns the Edition already made instead of making a second.
+- **Its Dock work** is taken back the same way, at once, rather than after the claim's lease (`SUCI_DOCK_CLAIM_SECONDS`, 120).
+
+Tested: two nodes and two consoles, 60 uploads from four threads, one node killed (`SIGKILL`) mid-run and restarted: 60 accepted, exactly
+60 Editions, every acquisition done within seconds, lake audit `INTACT`.

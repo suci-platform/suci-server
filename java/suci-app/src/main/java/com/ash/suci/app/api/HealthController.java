@@ -29,7 +29,14 @@ public class HealthController {
 
     @GetMapping("/ready")
     public ResponseEntity<Map<String, Object>> ready() {
-        boolean ok = node.schemaReady();
-        return ResponseEntity.status(ok ? 200 : 503).body(Map.of("status", ok ? "UP" : "DOWN", "node", config.node().id(), "schema", ok ? "ok" : "mismatch or unreachable"));
+        boolean schema = node.schemaReady();
+        java.util.List<String> keys = schema ? node.keyProblems() : java.util.List.of();
+        boolean ok = schema && keys.isEmpty();
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("status", ok ? "UP" : "DOWN");
+        body.put("node", config.node().id());
+        body.put("schema", schema ? "ok" : "mismatch or unreachable");
+        body.put("keys", keys.isEmpty() ? "ok" : keys);
+        return ResponseEntity.status(ok ? 200 : 503).body(body);
     }
 }

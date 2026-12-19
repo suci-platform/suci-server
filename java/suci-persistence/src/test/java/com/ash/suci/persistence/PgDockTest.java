@@ -65,6 +65,36 @@ class PgDockTest {
         return new UUID[] {acq, card.cardId()};
     }
 
+    static void sql(String update) throws SQLException {
+        try (var c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute(update);
+        }
+    }
+
+    @Test
+    void aDeadNodesClaimIsTakenBackAtOnceNotAfterItsLease() throws Exception {
+        PgDock clustered = new PgDock(db.ds, Duration.ofSeconds(6));
+        sql("INSERT INTO cluster_members (node_id, address, version, ready) VALUES ('k1', 'http://k1', 'dev', TRUE) ON CONFLICT (node_id) DO UPDATE "
+                + "SET heartbeat_at = now(), started_at = now() - interval '1 hour'");
+        UUID[] a = acquisition();
+        while (true) {                                                  // other tests may have left work: take ours
+            var w = clustered.claim("k1", Duration.ofMinutes(10)).orElseThrow();
+            if (w.payloadJson().contains(a[0].toString())) {
+                break;
+            }
+            sql("UPDATE work_queue SET state = 'DONE' WHERE work_id = " + w.id());
+        }
+        assertTrue(clustered.claim("k2", Duration.ofMinutes(10)).isEmpty(), "k1 is alive: its claim stands for its whole lease");
+        sql("UPDATE cluster_members SET heartbeat_at = now() - interval '1 minute' WHERE node_id = 'k1'");          // k1 dies
+        var taken = clustered.claim("k2", Duration.ofMinutes(10)).orElseThrow();
+        assertTrue(taken.payloadJson().contains(a[0].toString()), "taken back within the heartbeat window, not after ten minutes");
+
+        sql("INSERT INTO cluster_members (node_id, address, version, ready) VALUES ('k2', 'http://k2', 'dev', TRUE) ON CONFLICT (node_id) DO UPDATE "
+                + "SET heartbeat_at = now()");
+        sql("UPDATE cluster_members SET started_at = now() + interval '1 second' WHERE node_id = 'k2'");             // k2 restarts
+        assertTrue(clustered.claim("k3", Duration.ofMinutes(10)).isPresent(), "a claim made before its node restarted died with the old process");
+    }
+
     @Test
     void aClaimLeftByAStoppedNodeIsTakenOverAndOnlyTheNewOwnerFinishes() throws Exception {
         UUID[] a = acquisition();

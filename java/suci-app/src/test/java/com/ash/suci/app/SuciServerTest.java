@@ -99,6 +99,7 @@ class SuciServerTest {
             dir.add(CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Mover");
             dir.add(CallNumber.parse("cn=Retry,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Retry");
             dir.add(CallNumber.parse("cn=Retry Race,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Retry Race");
+            dir.add(CallNumber.parse("cn=Takeover,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Takeover");
             dir.add(CallNumber.parse("cn=Secret Ledger,ou=Ledgers,ou=Records,o=Vault"), NodeType.VOLUME, "Secret Ledger");
             ac.addPrincipal("vera", PrincipalKind.USER, "Vera Volume-Reader");
             ac.assignRole("vera", "reader", CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
@@ -929,6 +930,8 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertEquals(List.of("cn=Mover,ou=Credit,ou=Risk,o=Bank"), callNumbers(stacks("vera", "ou=Credit,ou=Risk,o=Bank")));
         mvc.perform(get("/api/v1/stacks").param("under", "o=Vault").header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
         var credit = stacks("wes", "ou=Credit,ou=Risk,o=Bank");
+        org.junit.jupiter.api.Assertions.assertEquals("[\"STACK\",\"VOLUME\"]", credit.get("node").get("mayHold").toString(), "what may be added here");
+        org.junit.jupiter.api.Assertions.assertEquals("[\"WING\"]", stacks("wes", null).get("children").get(0).get("mayHold").toString());
         org.junit.jupiter.api.Assertions.assertEquals("STACK", credit.get("node").get("type").asText());
         org.junit.jupiter.api.Assertions.assertEquals("REQUIRED", credit.get("node").get("protection").get("encryption").asText());
         org.junit.jupiter.api.Assertions.assertTrue(credit.get("node").get("you").get("write").asBoolean());
@@ -1167,5 +1170,44 @@ class SuciServerTest {
         String cleoKey = json.readTree(admin("cleo", "/api/v1/admin/people/cleo/keys", "{\"days\":1}").andReturn().getResponse().getContentAsString()).get("token").asText();
         Cli audit = cli(cleoKey, "audit", "--days", "1", "--json");
         org.junit.jupiter.api.Assertions.assertTrue(audit.out().contains("key.issue") && audit.out().contains("teller-bot"), audit.err());
+    }
+
+    int sql(String update) throws Exception {
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement()) {
+            return st.executeUpdate(update);
+        }
+    }
+
+    org.springframework.test.web.servlet.ResultActions upload(String volume, String key, String text) throws Exception {
+        return mvc.perform(post("/api/v1/acquisitions").param("volume", volume).header("Authorization", bearer("wes")).header("Idempotency-Key", key)
+                .contentType(MediaType.TEXT_PLAIN).content(text));
+    }
+
+    @Test
+    void aRetryTakesOverFromADeadNodeAndStillMakesOneEdition() throws Exception {
+        String vol = "cn=Takeover,ou=Credit,ou=Risk,o=Bank";
+        String first = json.readTree(upload(vol, "take-1", "Committed, then the node died.").andExpect(status().isCreated()).andReturn().getResponse()
+                .getContentAsString()).get("cardId").asText();
+
+        // the node committed the Edition, then died before it could record the answer: the claim is left "running" on a dead node
+        org.junit.jupiter.api.Assertions.assertEquals(1, sql("UPDATE suci.idempotency_keys SET status = NULL, response = NULL, node_id = 'gone-9' "
+                + "WHERE principal = 'wes' AND idem_key = 'take-1'"));
+        var again = upload(vol, "take-1", "Committed, then the node died.").andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("Idempotent-Replayed")).andReturn().getResponse();      // run again here, not replayed
+        org.junit.jupiter.api.Assertions.assertEquals(first, json.readTree(again.getContentAsString()).get("cardId").asText(), "the Edition it made");
+        mvc.perform(get("/api/v1/acquisitions").param("volume", vol).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
+        upload(vol, "take-1", "Committed, then the node died.").andExpect(header().string("Idempotent-Replayed", "true"));   // and now recorded
+
+        // still running on a live node (this one): wait
+        String self = json.readTree(mvc.perform(get("/api/v1/cluster")).andReturn().getResponse().getContentAsString()).get("members").get(0).get("node_id").asText();
+        upload(vol, "take-2", "Second.").andExpect(status().isCreated());
+        sql("UPDATE suci.idempotency_keys SET status = NULL, response = NULL, node_id = '" + self + "' WHERE principal = 'wes' AND idem_key = 'take-2'");
+        upload(vol, "take-2", "Second.").andExpect(status().isConflict()).andExpect(header().string("Retry-After", "1"));
+
+        // the same node restarted since it claimed the key: the claim died with the old process
+        sql("UPDATE suci.idempotency_keys SET created_at = now() - interval '1 hour' WHERE principal = 'wes' AND idem_key = 'take-2'");
+        upload(vol, "take-2", "Second.").andExpect(status().isCreated());
+        mvc.perform(get("/api/v1/acquisitions").param("volume", vol).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(2));
     }
 }

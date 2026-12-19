@@ -83,7 +83,7 @@ public class ServerConfiguration {
 
     @Bean
     PgEditionKeys editionKeys(DataSource ds, EditionSettings settings) {
-        return new PgEditionKeys(ds, new LocalMasterKeys(settings.keysDir()));
+        return new PgEditionKeys(ds, new LocalMasterKeys(settings.keysDir(), PgEditionKeys.checks(ds)));
     }
 
     @Bean
@@ -182,8 +182,9 @@ public class ServerConfiguration {
     }
 
     @Bean
-    com.ash.suci.persistence.PgIdempotency idempotency(DataSource ds) {
-        var store = new com.ash.suci.persistence.PgIdempotency(ds);
+    com.ash.suci.persistence.PgIdempotency idempotency(DataSource ds, SuciConfig config) {
+        // a claim's node is gone when unheard for three heartbeats (as the cluster map judges it) or restarted since
+        var store = new com.ash.suci.persistence.PgIdempotency(ds, config.node().id(), java.time.Duration.ofSeconds(3L * config.cluster().heartbeatSeconds()));
         // keys are kept a day; any node may sweep (a delete by age is the same from every node)
         Thread.ofVirtual().name("suci-idempotency-sweep").start(() -> {
             while (!Thread.currentThread().isInterrupted()) {
@@ -206,8 +207,8 @@ public class ServerConfiguration {
     }
 
     @Bean
-    PgDock dockStore(DataSource ds) {
-        return new PgDock(ds);
+    PgDock dockStore(DataSource ds, SuciConfig config) {
+        return new PgDock(ds, java.time.Duration.ofSeconds(3L * config.cluster().heartbeatSeconds()));
     }
 
     @Bean

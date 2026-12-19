@@ -189,6 +189,57 @@ public final class PgEditionKeys implements EditionKeys {
                 + "WHERE NOT EXISTS (SELECT 1 FROM key_rings)", ringId, provider, masterRef, by) == 1;
     }
 
+    /** What stops this node from using its rings' master keys (empty: all of them open here). */
+    public List<String> masterKeyProblems() {
+        List<String> out = new ArrayList<>();
+        for (String ref : localRefs()) {
+            try {
+                masters.apply("LOCAL", ref);
+            } catch (RuntimeException e) {
+                out.add(e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /** The LOCAL master key references of every ring, active or not (old Editions still open with them). */
+    public List<String> localRefs() {
+        return many("SELECT DISTINCT master_ref FROM key_rings WHERE provider = 'LOCAL' ORDER BY 1", rs -> rs.getString(1));
+    }
+
+    /** The fingerprints of LOCAL master keys, kept on their rings. */
+    public static com.ash.suci.core.keys.KeyChecks checks(DataSource ds) {
+        return new com.ash.suci.core.keys.KeyChecks() {
+            @Override
+            public java.util.Optional<String> expected(String ref) {
+                try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
+                        "SELECT check_value FROM key_rings WHERE provider = 'LOCAL' AND master_ref = ? AND check_value IS NOT NULL LIMIT 1")) {
+                    bind(ps, ref);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        return rs.next() ? java.util.Optional.of(rs.getString(1)) : java.util.Optional.empty();
+                    }
+                } catch (SQLException e) {
+                    throw new IllegalStateException("key checks: " + e.getMessage(), e);
+                }
+            }
+
+            @Override
+            public String record(String ref, String checkValue) {
+                try (Connection c = ds.getConnection()) {
+                    try (PreparedStatement ps = c.prepareStatement("UPDATE key_rings SET check_value = ? WHERE provider = 'LOCAL' AND master_ref = ? "
+                            + "AND check_value IS NULL AND NOT EXISTS (SELECT 1 FROM key_rings k WHERE k.provider = 'LOCAL' AND k.master_ref = ? "
+                            + "AND k.check_value IS NOT NULL)")) {
+                        bind(ps, checkValue, ref, ref);
+                        ps.executeUpdate();
+                    }
+                    return expected(ref).orElse(checkValue);
+                } catch (SQLException e) {
+                    throw new IllegalStateException("key checks: " + e.getMessage(), e);
+                }
+            }
+        };
+    }
+
     /** The providers of the active rings (production warns about LOCAL ones). */
     public java.util.Set<String> activeProviders() {
         return new java.util.TreeSet<>(many("SELECT DISTINCT provider FROM key_rings WHERE active", rs -> rs.getString(1)));

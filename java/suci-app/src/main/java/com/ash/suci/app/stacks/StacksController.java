@@ -244,6 +244,7 @@ public class StacksController {
         m.put("type", n.type().name());
         m.put("createdAt", n.createdAt());
         m.put("children", n.children());
+        m.put("mayHold", java.util.Arrays.stream(NodeType.values()).filter(t -> t.mayBeUnder(n.type())).map(Enum::name).toList());
         boolean read = authority.holds(who, "content.read", n.callNumber());
         if (n.type() == NodeType.VOLUME && read) {
             Map<String, Object> e = new LinkedHashMap<>();

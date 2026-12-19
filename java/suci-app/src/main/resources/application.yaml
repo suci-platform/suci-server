@@ -38,7 +38,7 @@ suci:
   profile: ${SUCI_PROFILE:}
   node:
     id: ${SUCI_NODE_ID:suci-1}                           # unique in the cluster: 1-63 lower-case letters, digits or '-'
-    address: ${SUCI_NODE_ADDRESS:http://127.0.0.1:19490}  # how the console and the other nodes reach this one
+    address: ${SUCI_NODE_ADDRESS:http://127.0.0.1:${server.port:19490}}  # how the console and the other nodes reach this one
   database:
     # the named database "catalog" (as Drishti's [db.<name>] sections): [db.catalog] url= / user= / password= in a settings file move it;
     # the variables still work under it. password-file= (or db.catalog.password-file) names a mounted secret file instead.

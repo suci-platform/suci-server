@@ -10,4 +10,9 @@ public interface MasterKey {
     byte[] wrap(byte[] dataKey);
 
     byte[] unwrap(byte[] wrapped);
+
+    /** A fingerprint of the key, to tell whether two nodes hold the same one (null: the provider checks this itself). */
+    default String checkValue() {
+        return null;
+    }
 }

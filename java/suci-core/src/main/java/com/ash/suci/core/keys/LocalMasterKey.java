@@ -20,6 +20,18 @@ public final class LocalMasterKey implements MasterKey {
         return Envelope.seal(key, dataKey, "suci-kek:" + ref);
     }
 
+    /** HMAC-SHA256 of a fixed label under the key, first 8 bytes in hex: tells keys apart, reveals nothing of them. */
+    @Override
+    public String checkValue() {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            return java.util.HexFormat.of().formatHex(mac.doFinal("suci-key-check/1".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0, 8);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new KeyException("cannot fingerprint a master key: " + e.getMessage(), e);
+        }
+    }
+
     @Override
     public byte[] unwrap(byte[] wrapped) {
         return Envelope.open(key, wrapped, "suci-kek:" + ref);

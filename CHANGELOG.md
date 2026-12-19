@@ -66,6 +66,11 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Failover you can kill a node in** (Sprint 6, cluster thread; schema 0.15.0): an Idempotency-Key's claim belongs to its node and is
+  taken over once that node is gone; uploads keep their key in the acquisition (`UNIQUE (acquired_by, idem_key)`), so a retry after a
+  crash returns the Edition already made; Dock work of a dead node is taken back at once; LOCAL master keys carry a fingerprint on
+  their ring, and a node without the same key is not ready (it made its own before: an Edition another node wrote could not be opened);
+  `suci.node.address` follows `server.port`; `/api/v1/stacks` says what each node may hold (`mayHold`).
 - **People, agent keys and `suci-admin`** (Sprint 5, F-ADM; schema 0.14.0): `/api/v1/admin/people` (find, add, deactivate and
   reactivate, group membership, scoped to the installation or one Library); access keys in `access_keys` (an agent's Library Card,
   or a person's own CLI key; hashed, always expiring, revocable, dead with a deactivated principal, audited); and `suci-admin`, a

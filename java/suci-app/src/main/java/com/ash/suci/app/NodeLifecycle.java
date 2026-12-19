@@ -25,12 +25,37 @@ public class NodeLifecycle {
     private final SuciConfig config;
     private final Cluster cluster;
     private final DataSource ds;
+    private final com.ash.suci.persistence.PgEditionKeys keys;
     private volatile boolean joined;
+    private volatile boolean ready;
+    private volatile java.util.List<String> keyProblems = java.util.List.of();
 
-    public NodeLifecycle(SuciConfig config, Cluster cluster, DataSource ds) {
+    public NodeLifecycle(SuciConfig config, Cluster cluster, DataSource ds, com.ash.suci.persistence.PgEditionKeys keys) {
         this.config = config;
         this.cluster = cluster;
         this.ds = ds;
+        this.keys = keys;
+    }
+
+    /**
+     * Whether this node holds every master key the catalogue's rings were made with: a node that would wrap keys no other node can
+     * open (or cannot open theirs) stays out of the cluster map until it does. Checked on joining and on every heartbeat.
+     */
+    public java.util.List<String> keyProblems() {
+        try {
+            keyProblems = keys.masterKeyProblems();
+        } catch (RuntimeException e) {
+            keyProblems = java.util.List.of("cannot check the master keys: " + e.getMessage());
+        }
+        return keyProblems;
+    }
+
+    private boolean evaluate() {
+        boolean now = schemaReady() && keyProblems().isEmpty();
+        if (!now && !keyProblems.isEmpty() && (ready || !joined)) {
+            keyProblems.forEach(p -> LOG.error("Not ready: {}", p));
+        }
+        return now;
     }
 
     /** Whether the database answers and holds the schema this build expects. */
@@ -47,8 +72,9 @@ public class NodeLifecycle {
     public void join() {
         cluster.join(config.node().id(), config.node().address(), SuciApplication.class.getPackage().getImplementationVersion() == null
                 ? "dev" : SuciApplication.class.getPackage().getImplementationVersion());
+        boolean ready = evaluate();
         joined = true;
-        boolean ready = schemaReady();
+        this.ready = ready;
         cluster.ready(config.node().id(), ready);
         LOG.info("node {} joined the cluster at {}; ready: {}", config.node().id(), config.node().address(), ready);
     }
@@ -58,6 +84,15 @@ public class NodeLifecycle {
         if (joined && !cluster.heartbeat(config.node().id())) {
             LOG.warn("node {} was reaped by the cluster; joining again", config.node().id());
             join();
+            return;
+        }
+        if (joined) {
+            boolean now = evaluate();
+            if (now != ready) {
+                ready = now;
+                cluster.ready(config.node().id(), now);
+                LOG.info("node {} is {} ready", config.node().id(), now ? "now" : "no longer");
+            }
         }
     }
 

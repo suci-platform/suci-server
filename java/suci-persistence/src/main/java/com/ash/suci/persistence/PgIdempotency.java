@@ -24,18 +24,40 @@ public final class PgIdempotency {
     }
 
     private final DataSource ds;
+    private final String node;
+    private final Duration staleAfter;
 
-    public PgIdempotency(DataSource ds) {
+    /** {@code node}: this node's id; a claim whose node has not been heard from for {@code staleAfter}, or restarted since, is taken over. */
+    public PgIdempotency(DataSource ds, String node, Duration staleAfter) {
         this.ds = ds;
+        this.node = node;
+        this.staleAfter = staleAfter;
     }
 
-    /** Takes the key for this request, or says what became of it. */
+    public PgIdempotency(DataSource ds) {
+        this(ds, "local", Duration.ofSeconds(30));
+    }
+
+    /**
+     * Takes the key for this request, or says what became of it. A claim still running on a node that has since died (or restarted)
+     * is taken over: the request runs again here. Writes that must not run twice (an Edition) also carry the key into their own
+     * transaction, so the second run finds the first one's result.
+     */
     public Claim claim(String principal, String key, String requestHash) {
         try (Connection c = ds.getConnection()) {
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO idempotency_keys (principal, idem_key, request_hash) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")) {
-                bind(ps, principal, key, requestHash);
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO idempotency_keys (principal, idem_key, request_hash, node_id) VALUES (?, ?, ?, ?) "
+                    + "ON CONFLICT DO NOTHING")) {
+                bind(ps, principal, key, requestHash, node);
                 if (ps.executeUpdate() == 1) {
                     return new Claim(State.FIRST, null, null);
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement("UPDATE idempotency_keys k SET node_id = ?, created_at = now() WHERE k.principal = ? AND k.idem_key = ? "
+                    + "AND k.request_hash = ? AND k.status IS NULL AND NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.node_id = k.node_id "
+                    + "AND m.heartbeat_at > now() - make_interval(secs => ?) AND m.started_at <= k.created_at)")) {
+                bind(ps, node, principal, key, requestHash, (double) staleAfter.toSeconds());
+                if (ps.executeUpdate() == 1) {
+                    return new Claim(State.FIRST, null, null);         // its node is gone: run it here
                 }
             }
             try (PreparedStatement ps = c.prepareStatement("SELECT request_hash, status, response::text FROM idempotency_keys WHERE principal = ? AND idem_key = ?")) {
@@ -58,12 +80,12 @@ public final class PgIdempotency {
 
     /** The first answer, kept for retries. */
     public void complete(String principal, String key, int status, String responseJson) {
-        run("UPDATE idempotency_keys SET status = ?, response = ?::jsonb WHERE principal = ? AND idem_key = ?", status, responseJson, principal, key);
+        run("UPDATE idempotency_keys SET status = ?, response = ?::jsonb WHERE principal = ? AND idem_key = ? AND status IS NULL", status, responseJson, principal, key);
     }
 
     /** The request failed on the server's side: a retry may run it again. */
     public void release(String principal, String key) {
-        run("DELETE FROM idempotency_keys WHERE principal = ? AND idem_key = ? AND status IS NULL", principal, key);
+        run("DELETE FROM idempotency_keys WHERE principal = ? AND idem_key = ? AND status IS NULL AND node_id = ?", principal, key, node);
     }
 
     /** Keys older than {@code keep} are forgotten (a retry after that runs again). */

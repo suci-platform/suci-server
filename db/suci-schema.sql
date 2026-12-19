@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.14.0');
+INSERT INTO schema_info (version) VALUES ('0.15.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -298,6 +298,8 @@ CREATE TABLE key_rings (
   master_ref    TEXT NOT NULL,                        -- the KMS key ARN / HSM label / local key file name; never the key
   scope_path    ltree NOT NULL,                       -- the subtree whose new Editions it wraps (the deepest ring wins)
   active        BOOLEAN NOT NULL DEFAULT TRUE,        -- rotation: a new ring for new keys; old keys stay readable
+  check_value   TEXT CHECK (check_value ~ '^[0-9a-f]{16}$'),  -- LOCAL: a fingerprint of the master key (HMAC, reveals nothing of it),
+                                                      --   recorded on first use; a node with another key, or none, is refused
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_by    TEXT NOT NULL);
 CREATE INDEX key_rings_scope ON key_rings USING GIST (scope_path);
@@ -429,7 +431,9 @@ CREATE TABLE acquisitions (
   state           TEXT NOT NULL DEFAULT 'RUNNING' CHECK (state IN ('RUNNING','DONE','FAILED')),
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   finished_at     TIMESTAMPTZ,
-  error           TEXT);
+  error           TEXT,
+  idem_key        TEXT,                               -- the Idempotency-Key it came with: committed with the Edition, so a retry after
+  UNIQUE (acquired_by, idem_key));                    --   a node died mid-request finds it instead of making a second Edition
 CREATE INDEX acquisitions_by ON acquisitions (acquired_by, created_at DESC);
 CREATE INDEX acquisitions_volume ON acquisitions (volume_node_id, created_at DESC);
 
@@ -725,6 +729,7 @@ CREATE TABLE idempotency_keys (
   principal      TEXT NOT NULL,
   idem_key       TEXT NOT NULL,
   request_hash   TEXT NOT NULL,                      -- the same key with another request is refused
+  node_id        TEXT,                               -- the node running it while status is null; a retry takes over when it is gone
   status         INT,
   response       JSONB,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),

@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -84,6 +85,44 @@ public final class DockService {
 
     /** Authorised already by the caller: commits the Edition and starts its saga, both in one transaction. */
     public Acquired acquire(String who, PgEditions.Volume volume, EditionService.Upload upload) {
+        return acquire(who, volume, upload, null);
+    }
+
+    /**
+     * With the request's Idempotency-Key: when this person already made an acquisition with it (the first try's node died before it
+     * could answer), that one is the answer; a second run racing the first fails on the key and answers with the first's.
+     */
+    public Acquired acquire(String who, PgEditions.Volume volume, EditionService.Upload upload, String idemKey) {
+        if (idemKey != null) {
+            Optional<Acquired> earlier = earlier(who, idemKey);
+            if (earlier.isPresent()) {
+                return earlier.get();
+            }
+        }
+        try {
+            return run(who, volume, upload, idemKey);
+        } catch (RuntimeException e) {
+            if (idemKey != null && isKeyClash(e)) {
+                return earlier(who, idemKey).orElseThrow(() -> e);
+            }
+            throw e;
+        }
+    }
+
+    private Optional<Acquired> earlier(String who, String idemKey) {
+        return dock.byKey(who, idemKey).flatMap(ids -> editions.card(ids[1]).map(card -> new Acquired(ids[0], card, true)));
+    }
+
+    private static boolean isKeyClash(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t.getMessage() != null && t.getMessage().contains("acquisitions_acquired_by_idem_key_key")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Acquired run(String who, PgEditions.Volume volume, EditionService.Upload upload, String idemKey) {
         UUID acquisition = UUID.randomUUID();
         PgEditions.Card card = editions.publish(who, volume, upload, (c, n) -> {
             Map<String, String> done = new LinkedHashMap<>();
@@ -95,13 +134,14 @@ public final class DockService {
             commit.put("protection", n.protection());
             commit.put("signingKey", n.signingKeyId());
             done.put("commit", json(commit));
-            PgDock.start(c, acquisition, n.cardId(), volume.nodeId(), who, nodeId, done, QUEUED.getFirst());
+            PgDock.start(c, acquisition, n.cardId(), volume.nodeId(), who, idemKey, nodeId, done, QUEUED.getFirst());
         });
         nudge.run();
-        return new Acquired(acquisition, card);
+        return new Acquired(acquisition, card, false);
     }
 
-    public record Acquired(UUID acquisition, PgEditions.Card card) {
+    /** {@code again}: the answer is an earlier acquisition made with the same Idempotency-Key. */
+    public record Acquired(UUID acquisition, PgEditions.Card card, boolean again) {
     }
 
     /** Thrown by a step that must not be retried (the Edition fails its checks): the acquisition fails at once. */

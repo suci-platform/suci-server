@@ -69,7 +69,8 @@ public class EditionsController {
             @RequestParam(name = "classification", required = false) String classification,
             @RequestHeader(name = HttpHeaders.CONTENT_TYPE, required = false) String contentType,
             @RequestHeader(name = HttpHeaders.CONTENT_LENGTH, required = false) Long length,
-            @RequestBody(required = false) byte[] body, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+            @RequestBody(required = false) byte[] body, @RequestAttribute(Principal.ATTRIBUTE) Principal p,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idemKey) {
         String who = entitlements.requireUser(p);
         CallNumber at = node(volume);
         if (!authority.holds(who, "content.write", at)) {
@@ -81,9 +82,11 @@ public class EditionsController {
         }
         PgEditions.Volume v = editions.volume(at);
         var acquired = dock.acquire(who, v, new EditionService.Upload(body, contentType, fileName, instant("effectiveAt", effectiveAt),
-                instant("expiresAt", expiresAt), encrypt, personalData, subject, classification));
+                instant("expiresAt", expiresAt), encrypt, personalData, subject, classification), idemKey);
         PgEditions.Card card = acquired.card();
-        audit.record(who, "edition.publish", card.editionDn(), "ALLOWED", false);
+        if (!acquired.again()) {
+            audit.record(who, "edition.publish", card.editionDn(), "ALLOWED", false);
+        }
         Map<String, Object> out = view(card);
         out.put("acquisition", Map.of("acquisitionId", acquired.acquisition(), "state", "RUNNING",
                 "status", "/api/v1/acquisitions/" + acquired.acquisition(), "stream", "/api/v1/acquisitions/" + acquired.acquisition() + "/events"));

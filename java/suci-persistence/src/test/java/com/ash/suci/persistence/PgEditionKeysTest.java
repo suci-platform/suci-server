@@ -56,6 +56,17 @@ class PgEditionKeysTest {
     }
 
     @Test
+    void aRingRecordsItsMasterKeysFingerprintOnceAndListsItsLocalKeys() {
+        var checks = PgEditionKeys.checks(db.ds);
+        assertTrue(checks.expected("bank-2026.key").isEmpty(), "nothing until first use");
+        assertEquals("00112233aabbccdd", checks.record("bank-2026.key", "00112233aabbccdd"));
+        assertEquals("00112233aabbccdd", checks.record("bank-2026.key", "ffffffffffffffff"), "the first fingerprint stays; a second is told the first");
+        assertEquals("00112233aabbccdd", checks.expected("bank-2026.key").orElseThrow());
+        assertTrue(keys.localRefs().contains("bank-2026.key"));
+        assertTrue(keys.masterKeyProblems().isEmpty(), "this test's master key function opens every ring");
+    }
+
+    @Test
     void aDataKeyIsStoredOnlyWrappedAndOpensTheContent() throws SQLException {
         EditionKey k = keys.newEditionKey(POLICY);
         byte[] sealed = Envelope.seal(k.dataKey(), "Limit: 25% of capital".getBytes(StandardCharsets.UTF_8), POLICY + "@1|" + k.keyId());
