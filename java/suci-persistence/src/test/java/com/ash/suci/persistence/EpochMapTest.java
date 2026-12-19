@@ -34,8 +34,9 @@ import org.junit.jupiter.api.Test;
  * <li>every listed table has one enabled statement trigger that bumps exactly the epochs the map gives it, for every statement the map says
  * counts (TRUNCATE included), and no trigger bumps an epoch for a table the map does not list: so no statement can change a listed table
  * without its epochs moving in the same transaction;</li>
- * <li>a real change to each table moves its epochs, and only those, inside the changing transaction; a new library node, a display name
- * and a key's last use move nothing; a SCIM-sized burst of statements moves each epoch once;</li>
+ * <li>a real change to each table moves its epochs, and only those, inside the changing transaction; a new Wing, a display name
+ * and a key's last use move nothing; a new Library moves acl and library-card-scope (a conditional row trigger); a SCIM-sized burst
+ * of statements moves each epoch once;</li>
  * <li>no Java source bumps an epoch itself except the bulk loader (whose change is not a table the map can list).</li>
  * </ul>
  */
@@ -72,14 +73,33 @@ class EpochMapTest {
     @Test
     void everyListedTableHasOneStatementTriggerBumpingExactlyItsEpochsForEveryStatementThatCounts() throws SQLException {
         Map<String, Set<String>> found = new TreeMap<>();
+        Set<String> rowFound = new TreeSet<>();
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
                 "SELECT c.relname, t.tgname, t.tgtype, t.tgenabled, t.tgnargs, encode(t.tgargs, 'escape'), "
-                        + "ARRAY(SELECT a.attname FROM unnest(t.tgattr::int2[]) k JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = k ORDER BY a.attname) "
+                        + "ARRAY(SELECT a.attname FROM unnest(t.tgattr::int2[]) k JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = k ORDER BY a.attname), "
+                        + "pg_get_triggerdef(t.oid) "
                         + "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid "
                         + "WHERE p.proname = 'epochs_bump' AND c.relnamespace = 'suci'::regnamespace ORDER BY 1")) {
             while (rs.next()) {
                 String table = rs.getString(1);
                 int type = rs.getInt(3);
+                if ((type & 1) != 0) {
+                    // a conditional row trigger: only the map's RowWatch may have one, with its event, condition and epochs
+                    Epochs.RowWatch rw = Epochs.ROW_WATCH.get(table);
+                    if (rw == null || rowFound.contains(table)) {
+                        fail("the row trigger " + rs.getString(2) + " on " + table + " is not in the map, or is there twice");
+                    }
+                    assertEquals(4, type & (2 | 4 | 8 | 16 | 32 | 64), table + ": an AFTER INSERT row trigger");
+                    assertEquals(Epochs.Event.INSERT, rw.event());
+                    assertEquals("O", rs.getString(4), table + ": the row trigger is enabled");
+                    assertTrue(rs.getString(8).contains("WHEN (" + rw.when() + ")"), table + ": the condition: " + rs.getString(8));
+                    Set<String> rowEpochs = new TreeSet<>(Arrays.asList(rs.getString(6).split("\\\\000")));
+                    rowEpochs.remove("");
+                    assertEquals(rw.epochs(), rowEpochs, table + ": the epochs the row trigger bumps");
+                    assertTrue(Epochs.bumpedBy(table).containsAll(rw.epochs()), table + ": its epochs depend on the table");
+                    rowFound.add(table);
+                    continue;
+                }
                 Epochs.Watch w = Epochs.WATCH.get(table);
                 if (w == null) {
                     fail("the trigger " + rs.getString(2) + " bumps epochs for " + table + ", which the map does not list");
@@ -114,6 +134,7 @@ class EpochMapTest {
             }
         }
         assertEquals(Epochs.WATCH.keySet(), found.keySet(), "every table the map lists has its trigger");
+        assertEquals(Epochs.ROW_WATCH.keySet(), rowFound, "every conditional row trigger the map lists is there");
         Epochs.DEPENDS_ON.forEach((epoch, tables) -> assertTrue(Epochs.WATCH.keySet().containsAll(tables), epoch + " depends on watched tables only"));
     }
 
@@ -158,6 +179,22 @@ class EpochMapTest {
                 assertEquals(expected, moved, e.getKey() + ": the epochs moved inside the transaction");
                 c.rollback();
             }
+        }
+    }
+
+    @Test
+    void aNewLibraryMovesTheAccessEpochsAndANewWingDoesNot() throws SQLException {
+        try (Connection c = db.ds.getConnection()) {
+            Map<String, Long> before = epochs(c);
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) VALUES ('o=Vault', 'o_Vault', "
+                        + "ARRAY['o'], 'LIBRARY', 'Vault'), ('o=Annex', 'o_Annex', ARRAY['o'], 'LIBRARY', 'Annex')");
+            }
+            assertEquals(Epochs.ROW_WATCH.get("library_nodes").epochs(), moved(before, epochs(c)), "a role over the installation reaches a new Library");
+            Map<String, Long> inside = epochs(c);
+            assertEquals(before.get(Epochs.ACL) + 1, inside.get(Epochs.ACL), "once per transaction, however many Libraries");
+            c.rollback();
         }
     }
 

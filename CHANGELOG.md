@@ -3,6 +3,19 @@
 
 ## Sprint 10
 
+- **Epoch caches (Sprint 10).** A cache never serves an answer the database would refuse at that moment.
+  - **Listener.** `PgEpochClock` listens on its own connection. While that connection is down, every cache is bypassed, and a reconnect drops every entry.
+  - **`EpochCache`.**
+    - Each lookup first reads `cache_epochs` and the database `now()`, and new entries carry that reading.
+    - An entry is dropped when an epoch it depends on moves, or at its next date boundary.
+    - Node-keyed entries are capped at 256 per principal.
+    - Notifications only free memory.
+  - **What uses the caches.** `NowAccess` (card scope, permissions, roles) and `NowBindings` back `Authority`, `GraphScopes.forReader` and the Dock gate. As-of questions are never cached.
+  - **`VisibleNow`.** The Editions readers see now, as a bitmap over `card_no`, fed by `publication_log`. It is used only when the log head equals its applied position and `now()` is before its next boundary. A failed round forces a full rebuild.
+  - **Revocations are stamped with the database clock.** "End now" for a grant, a membership or a role writes the database's `now()`, not the server's.
+  - **Creating a Library bumps `acl` and `library-card-scope`.**
+  - **Shutdown.** A node leaving the cluster waits at most 2 s.
+  - **Tests.** `EpochDifferentialTest` compared 57,600 cached answers with direct SQL and found 0 wrong, with listener kills. The control finds a leak by step 21. Also `RevocationClockTest`, `NowAccessTimingTest` and `NowAccessBoundTest`.
 - **Facts as data (Sprint 10).**
   - **Tier 1 extraction.** Tier 1 now reads quantities from prose and table cells into `suci.facts` and each Edition's `urn:kg:facts/<card>` slice. It covers amounts, ratios, percentages, basis points, thresholds, limits, dates, durations and counts.
   - **New endpoints.**

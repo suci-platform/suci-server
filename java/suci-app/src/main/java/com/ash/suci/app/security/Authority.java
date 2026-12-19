@@ -11,7 +11,11 @@ import com.ash.suci.core.identity.Identities;
 import com.ash.suci.core.identity.UserProfile;
 import com.ash.suci.core.access.CardScope;
 import com.ash.suci.core.access.Permission;
+import com.ash.suci.core.epoch.EpochClock.Reading;
+import com.ash.suci.persistence.Epochs;
 import com.ash.suci.persistence.PgStacks;
+import com.ash.suci.persistence.epoch.EpochCache;
+import com.ash.suci.persistence.epoch.NowAccess;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -30,6 +34,9 @@ import org.springframework.stereotype.Component;
  * <p>An agent does no more than the people answerable for it: it holds a permission at a node only if it does and so does every person
  * behind it, its sponsor (or, for an agent made before sponsors were recorded, everyone who issued it a key). An agent with nobody behind
  * it, or with anyone behind it inactive, holds nothing: a sponsor's deactivation takes effect on their agents at once, wherever they read.
+ *
+ * <p>Questions about now go through the epoch caches ({@link NowAccess}, Sprint 10): one reading of the epochs per question, taken before
+ * anything is computed or used, so a change committed before the question is always seen. As-of questions ({@link #scope}) are never cached.
  */
 @Component
 public class Authority {
@@ -39,13 +46,18 @@ public class Authority {
     private final DataSource ds;
     private final PgStacks stacks;
     private final boolean signInOff;
+    private final NowAccess now;
+    private final EpochCache<String, Behind> behindNow;
 
-    public Authority(AccessControl access, Identities identities, DataSource ds, PgStacks stacks, SuciConfig config) {
+    public Authority(AccessControl access, Identities identities, DataSource ds, PgStacks stacks, SuciConfig config, NowAccess now) {
         this.access = access;
         this.identities = identities;
         this.ds = ds;
         this.stacks = stacks;
         this.signInOff = !config.auth().enabled();
+        this.now = now;
+        // who is behind an agent: principals (sponsor, active) and access_keys (who issued them), both of which bump acl; no dates
+        this.behindNow = new EpochCache<>("agent-behind", now.clock(), Set.of(Epochs.ACL), 50_000);
     }
 
     /** The stand-in for every call while sign-in is off (development only). With sign-in on, that name is an ordinary account. */
@@ -69,13 +81,14 @@ public class Authority {
         if (profile.powers().contains("*")) {
             return true;
         }
-        if (!own(user, permission, node)) {
+        Reading r = now.read();
+        if (!own(r, user, permission, node)) {
             return false;
         }
         if (!"AGENT".equals(profile.kind())) {
             return true;
         }
-        Behind behind = behind(user);
+        Behind behind = behind(r, user);
         if (!behind.agent()) {
             return true;
         }
@@ -83,7 +96,7 @@ public class Authority {
             return false;
         }
         for (String person : behind.people()) {
-            if (!own(person, permission, node)) {
+            if (!own(r, person, permission, node)) {
                 return false;
             }
         }
@@ -174,8 +187,44 @@ public class Authority {
         return true;
     }
 
-    private boolean own(String user, String permission, CallNumber node) {
-        return node == null ? access.installationPermissions(user, now()).contains(permission) : access.permissionsAt(user, node, now()).contains(permission);
+    private boolean own(Reading r, String user, String permission, CallNumber node) {
+        return node == null ? now.installationPermissions(r, user).contains(permission) : now.permissionsAt(r, user, node).contains(permission);
+    }
+
+    /**
+     * {@link #scope} now, from the epoch caches: the principal's Library Card, met, for an agent, with the card of every person behind it,
+     * all as of one reading.
+     */
+    public SubtreeScope scopeNow(Reading r, String principal, Permission permission) {
+        CardScope card = now.scope(r, principal, permission);
+        SubtreeScope s = new SubtreeScope(card.allowed(), card.denied());
+        Behind behind = behind(r, principal);
+        if (!behind.agent()) {
+            return s;
+        }
+        if (behind.holdsNothing()) {
+            return new SubtreeScope(List.of(), List.of());
+        }
+        for (String person : behind.people()) {
+            CardScope theirs = now.scope(r, person, permission);
+            s = SubtreeScope.intersect(s, new SubtreeScope(theirs.allowed(), theirs.denied()));
+        }
+        return s;
+    }
+
+    /** A reading of the epochs, for several questions about now that must agree with each other. */
+    public Reading read() {
+        return now.read();
+    }
+
+    /** {@link #behind(String)} as of a reading, from the cache. */
+    public Behind behind(Reading r, String principal) {
+        return behindNow.get(r, principal, x -> new EpochCache.Computed<>(behind(principal), null));
+    }
+
+    /** The roles the user holds over the node at a reading (none for the development stand-in). */
+    public Set<String> rolesAt(Reading r, String user, CallNumber node) {
+        return standIn(user) ? Set.of() : now.rolesAt(r, user, node);
     }
 
     /**
@@ -264,7 +313,7 @@ public class Authority {
     }
 
     public Set<String> rolesAt(String user, CallNumber node) {
-        return standIn(user) ? Set.of() : access.rolesAt(user, node, now());
+        return standIn(user) ? Set.of() : now.rolesAt(user, node);
     }
 
     public static AsOf now() {

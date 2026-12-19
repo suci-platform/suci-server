@@ -62,9 +62,13 @@ public final class Gate {
     private final ShaclGate shacl;
     private final PgDock dock;
     private final Supplier<TransactionalGraphWriter> writer;
+    private final java.util.function.Function<CallNumber, PgOntologies.View> bindingsNow;
 
-    public Gate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, Supplier<TransactionalGraphWriter> writer) {
+    /** {@code bindingsNow}: the bindings at a node now (the epoch cache, Sprint 10); as-of questions go to {@code ontologies}. */
+    public Gate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, Supplier<TransactionalGraphWriter> writer,
+            java.util.function.Function<CallNumber, PgOntologies.View> bindingsNow) {
         this.ontologies = ontologies;
+        this.bindingsNow = bindingsNow;
         this.shacl = shacl;
         this.dock = dock;
         this.writer = writer;
@@ -77,7 +81,7 @@ public final class Gate {
 
     /** The effective bindings at a Volume as they stood at {@code at} (valid and known then); null: now. */
     public List<Binding> resolve(CallNumber volume, Instant at) {
-        PgOntologies.View v = at == null ? ontologies.view(volume) : ontologies.view(volume, new AsOf(at, at));
+        PgOntologies.View v = at == null ? bindingsNow.apply(volume) : ontologies.view(volume, new AsOf(at, at));
         List<Binding> out = new ArrayList<>();
         for (PgOntologies.Binding b : v.effective()) {
             String version = ontologies.edition(b.versionIri()).map(PgOntologies.Edition::version).orElse(null);

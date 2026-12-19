@@ -92,7 +92,7 @@ public class RolesController {
             authority.require(who, "role.assign", CallNumber.parse(a[1]));
         }
         call(() -> {
-            access.endRole(id, Instant.now(), who);
+            access.endRole(id, null, who);              // now by the database's clock, the one caches read
             return null;
         });
         audit.record(who, "role.ended", id.toString(), "ALLOWED", false);

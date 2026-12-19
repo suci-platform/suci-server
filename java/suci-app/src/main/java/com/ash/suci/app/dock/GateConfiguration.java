@@ -11,6 +11,7 @@ import com.ash.suci.persistence.PgDock;
 import com.ash.suci.persistence.PgEditionKeys;
 import com.ash.suci.persistence.PgHoldShelf;
 import com.ash.suci.persistence.PgOntologies;
+import com.ash.suci.persistence.epoch.NowBindings;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -41,8 +42,8 @@ public class GateConfiguration {
     }
 
     @Bean
-    Gate dockGate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, GraphStores store) {
-        return new Gate(ontologies, shacl, dock, store::writer);
+    Gate dockGate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, GraphStores store, NowBindings bindings) {
+        return new Gate(ontologies, shacl, dock, store::writer, bindings::view);
     }
 
     @Bean
