@@ -11,7 +11,11 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
-    <!-- N-Quads streaming (RIOT) for the bulk loader -->
+    <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
+    <!-- tests only: SPARQL text is parsed by suci-query, and Jena in memory is the oracle the provider's answers are checked against -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-query</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <!-- RIOT streaming for the bulk loader; and the outbox body is N-Quads written exactly as the relay's OutboxBodies writes and reads it (Jena's N-Triples formatting) -->
     <dependency><groupId>org.apache.jena</groupId><artifactId>jena-arq</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>

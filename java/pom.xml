@@ -39,6 +39,9 @@
   <dependencyManagement>
     <dependencies>
       <!-- the platform's own libraries, each from its release tag: Sūci Tools -> Sūci Lake -> Sūci Server -->
+      <!-- Jena 6.4 runs SPARQL with commons-lang3 3.18+ (BasicThreadFactory.builder); the lake BOM pins 3.17.0. Declared before the BOMs so it wins;
+           3.x keeps binary compatibility, and the lake's tests run against it -->
+      <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.22.0</version></dependency>
       <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-bom</artifactId><version>${suci.tools.version}</version><type>pom</type><scope>import</scope></dependency>
       <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-bom</artifactId><version>${suci.lake.version}</version><type>pom</type><scope>import</scope></dependency>
       <!-- the Card Catalog database (PostgreSQL 17+, schema suci) -->

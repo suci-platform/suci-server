@@ -15,6 +15,12 @@ import java.util.Map;
  */
 public sealed interface QueryPlan {
 
+    /**
+     * The graph of a pattern written outside any {@code GRAPH} clause: the union of the graphs in the scope, as a set of triples (a triple
+     * held by two graphs in scope matches once). It is a marker, never stored: no graph has this IRI.
+     */
+    Expr.Const DEFAULT_GRAPH = new Expr.Const(new Term.Iri("urn:suci:graph:default"));
+
     /** One triple pattern. {@code graph} is null until the scope rewriter fills it; a provider refuses a pattern without one. */
     record Pattern(Expr graph, Expr subject, Expr predicate, Expr object) implements QueryPlan {
     }
