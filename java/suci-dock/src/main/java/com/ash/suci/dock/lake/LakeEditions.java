@@ -207,6 +207,87 @@ public final class LakeEditions {
         }
     }
 
+    /**
+     * The Edition row's document, read from the one data file its card records: the file's size and SHA-256 are checked against the
+     * card's record before a byte of it is parsed, so this is a stronger check than a scan, and it costs the same however large the
+     * table grows (a scan at the Edition's version reads the footer of every file the table held then). Empty when the file has no such
+     * row, or is not a plain Parquet file of {@code id} and {@code doc} (then read by {@link #read}).
+     */
+    public Optional<JsonNode> readFile(String cardId, String path, long bytes, String sha256) {
+        byte[] data;
+        try {
+            data = files.read(path);
+        } catch (IOException e) {
+            throw new LakeUnreadable("cannot read " + path + ": " + e.getMessage(), e);
+        }
+        if (data.length != bytes) {
+            throw new LakeEditionException(path + " holds " + data.length + " bytes; its Edition's card recorded " + bytes);
+        }
+        String actual;
+        try {
+            actual = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        if (!actual.equals(sha256)) {
+            throw new LakeEditionException(path + " is not the file its Edition's card recorded (SHA-256 " + actual + ", recorded " + sha256 + ")");
+        }
+        try (var reader = org.apache.parquet.hadoop.ParquetFileReader.open(new BytesFile(data))) {
+            var schema = reader.getFooter().getFileMetaData().getSchema();
+            if (!schema.containsField("id") || !schema.containsField("doc")) {
+                return Optional.empty();
+            }
+            var wanted = new org.apache.parquet.schema.MessageType(schema.getName(), schema.getType("id"), schema.getType("doc"));
+            reader.setRequestedSchema(wanted);
+            org.apache.parquet.column.page.PageReadStore pages;
+            while ((pages = reader.readNextRowGroup()) != null) {
+                var records = new org.apache.parquet.io.ColumnIOFactory().getColumnIO(wanted)
+                        .getRecordReader(pages, new org.apache.parquet.example.data.simple.convert.GroupRecordConverter(wanted));
+                for (long i = 0; i < pages.getRowCount(); i++) {
+                    var g = records.read();
+                    if (g.getFieldRepetitionCount("id") > 0 && cardId.equals(g.getString("id", 0))) {
+                        return Optional.of(JSON.readTree(g.getString("doc", 0)));
+                    }
+                }
+            }
+            return Optional.empty();
+        } catch (IOException e) {
+            throw new LakeEditionException("cannot read " + path + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** Parquet's view of a file already in memory (and already checked). */
+    private record BytesFile(byte[] data) implements org.apache.parquet.io.InputFile {
+        @Override
+        public long getLength() {
+            return data.length;
+        }
+
+        @Override
+        public org.apache.parquet.io.SeekableInputStream newStream() {
+            var in = new java.io.ByteArrayInputStream(data) {
+                long at() {
+                    return pos;
+                }
+
+                void to(long p) {
+                    pos = (int) p;
+                }
+            };
+            return new org.apache.parquet.io.DelegatingSeekableInputStream(in) {
+                @Override
+                public long getPos() {
+                    return in.at();
+                }
+
+                @Override
+                public void seek(long p) {
+                    in.to(p);
+                }
+            };
+        }
+    }
+
     /** The Edition row's document, as the table held it at {@code version}; empty when that version has no such row. */
     public Optional<JsonNode> read(UUID libraryId, String cardId, long version) {
         try (RowScan scan = Stores.of(runtime, format).scan(runtime, table(libraryId),
@@ -219,7 +300,12 @@ public final class LakeEditions {
             }
             return Optional.empty();
         } catch (IOException e) {
-            throw new LakeEditionException("cannot read the Edition from the lake: " + e.getMessage(), e);
+            throw new LakeUnreadable("cannot read the Edition from the lake: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            if (LakeUnreadable.io(e)) {                                  // a file another node is still writing, a dropped connection
+                throw new LakeUnreadable("cannot read the Edition from the lake: " + e, e);
+            }
+            throw e;
         }
     }
 

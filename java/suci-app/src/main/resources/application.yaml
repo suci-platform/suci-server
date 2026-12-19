@@ -25,6 +25,14 @@ spring:
 server:
   port: ${SUCI_PORT:19490}   # Sūci's own range (19xxx): Drishti uses 17480 (console), 17580 (QA console), 18480 (server)
   shutdown: graceful         # finish requests in flight on a stop
+logging:
+  level:
+    # the lake's libraries log three INFO lines for every Parquet file read and several for every Delta snapshot: at a bank's volume
+    # that fills a disk with nothing an operator needs (a million Editions: about 3 million lines). Their warnings and errors still show.
+    org.apache.parquet: WARN
+    org.apache.hadoop: WARN
+    io.delta: WARN
+    org.apache.iceberg: WARN
 management:
   endpoints:
     web:

@@ -66,6 +66,12 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Editions read from their own file**: opening an Edition reads the one data file its card records, after checking its size and
+  SHA-256 against the card; a scan of the table at the Edition's version read the footer of every file the table held, so the Dock
+  slowed as a Library grew (4 Editions/s after 20,000; now 171/s). Cards without recorded files are still read by a scan. A lake that
+  cannot be read just now (`LakeUnreadable`) is no longer an integrity failure: the Dock tries again and verification answers 503,
+  where twelve Editions were failed for good on a transient `EOFException`. The lake's libraries log at WARN: their per-read INFO lines
+  made a 250 MB log in 40,000 Editions.
 - **Group commit to the lake**: Editions arriving together for one Library share one lake commit (the first in line commits at once
   with whatever is waiting; up to 200 Editions or 64 MiB), each with its own version, signature, card and savepoint, so one that fails
   fails alone. New Delta tables checkpoint every 100 commits, not 10. Before, every Edition was its own commit and Delta wrote a

@@ -348,6 +348,29 @@ public final class EditionService {
         return checks;
     }
 
+    /**
+     * The Edition's row: from the data file its card records (checked by size and hash first; the same cost however large the table
+     * grows), else, for a card that records no files, by a scan of the table at the Edition's version.
+     */
+    private Optional<JsonNode> lakeRow(PgEditions.Card card) {
+        if (card.lakeFilesJson() != null) {
+            try {
+                for (JsonNode f : JSON.readTree(card.lakeFilesJson())) {
+                    String path = f.path("path").asText("");
+                    if (path.endsWith(".parquet") && !path.contains("/_delta_log/") && f.has("sha256")) {
+                        Optional<JsonNode> r = lake.readFile(card.cardId().toString(), path, f.path("bytes").asLong(), f.path("sha256").asText());
+                        if (r.isPresent()) {
+                            return r;
+                        }
+                    }
+                }
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new LakeEditionException("the card's record of its lake files is not JSON: " + e.getOriginalMessage());
+            }
+        }
+        return lake.read(card.libraryId(), card.cardId().toString(), LakeEditions.versionOf(card.lakeSnapshotRef()));
+    }
+
     private byte[] examine(PgEditions.Card card, boolean openContent, List<Check> checks) {
         Optional<PgEditions.SigningKeyRow> signedBy = editions.signingKey(card.signingKeyId());
         boolean sigOk = signedBy.isPresent() && SigningKey.verify(new SigningKey.PublicKeys(signedBy.get().keyId(), signedBy.get().mlDsa(),
@@ -359,7 +382,10 @@ public final class EditionService {
         checks.add(new Check("manifest", mismatch == null, mismatch == null ? "the card says what was signed" : mismatch));
         Optional<JsonNode> row;
         try {
-            row = lake.read(card.libraryId(), card.cardId().toString(), LakeEditions.versionOf(card.lakeSnapshotRef()));
+            row = lakeRow(card);
+        } catch (com.ash.suci.dock.lake.LakeUnreadable e) {
+            // not read is not changed: no integrity verdict; the caller may try again (the Dock does)
+            throw new SuciException(ErrorCode.UNAVAILABLE, card.editionDn() + " could not be read from the lake just now: " + e.getMessage());
         } catch (RuntimeException e) {
             checks.add(new Check("lake", false, e.getMessage()));
             return null;
