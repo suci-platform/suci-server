@@ -83,6 +83,11 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Bulk graph loader and outbox relay** (Sprint 8):
+  - **Loading:** `suci-admin graph load FILE.nq [--rebuild]` streams N-Quads with RIOT. It hashes terms in parallel with `TermIds`, writes binary COPY by hand into UNLOGGED staging, and remaps id collisions through `rdf_term_collision_seq`.
+  - **Rebuild mode** works on an empty store only. It drops the quad indexes, then rebuilds them per partition in parallel, exactly as declared. Duplicate quads are removed, and a failure restores the store.
+  - **Incremental mode** loads into a live store.
+  - **`GraphOutboxRelay`** feeds a graph store outside PostgreSQL. It holds the `graph-writer` lease and reads only below the snapshot's xmin, in contiguous positions. It waits out gaps left by transactions still in flight and passes those left by rollbacks. Each apply carries the fencing token, and positions advance only while the token is current. It does nothing when the graph lives in PostgreSQL.
 - **SHACL gate and Hold Shelf** (Sprint 8):
   - **The Dock** now runs commit, resolve, extract, validate, graph, publish.
   - **resolve** records the ontology bindings in force at the Edition's `committed_at`.
