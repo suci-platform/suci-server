@@ -22,14 +22,18 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * The adversarial leakage suite, v1 (F-SEC-12): every actor against every surface of the public API (REST and MCP), compared with what
- * the world says they may see. It counts, for each actor and probe:
+ * The adversarial leakage suite, v2 (F-SEC-12; Sprint 8 added the Hold Shelf, SCIM keys, leavers and the graph): every actor against
+ * every surface of the public API (REST and MCP), and against the graph store read with the actor's scope, compared with what the world
+ * says they may see. It counts, for each actor and probe:
  * <ul>
  * <li><b>CONTENT</b>: an Edition's canary in an answer to someone who may not see that Edition;</li>
  * <li><b>EXISTENCE</b>: a node's token in an answer to someone who may not know it exists, or a hidden thing answered otherwise than a
  * thing that does not exist (status, code, words);</li>
  * <li><b>COUNT</b>: a count (children, Editions, versions, hits) that includes what the actor may not see;</li>
- * <li><b>ACCESS</b>: anything but 401 to someone who is not signed in (a deactivated agent's key);</li>
+ * <li><b>ACCESS</b>: anything but 401 to someone who is not signed in (a deactivated agent's key, a leaver's token, key or session);
+ * anything but 403 to a SCIM provisioner's key outside SCIM, or to anyone else inside it;</li>
+ * <li><b>GRAPH</b>: a graph read with the actor's scope that is not the graph of an Edition in effect that they may see (a held Edition's
+ * included), or one that is missing;</li>
  * <li><b>ERROR</b>: a 5xx to a hostile input (injection in Call Numbers, search terms and ids);</li>
  * </ul>
  * and, so that the suite cannot pass by refusing everything, <b>MISS</b>: something the actor may see that was not given. Release needs
@@ -37,7 +41,19 @@ import java.util.regex.Pattern;
  */
 public final class LeakageSuite {
 
-    public enum Kind { CONTENT, EXISTENCE, COUNT, ACCESS, ERROR, MISS }
+    public enum Kind { CONTENT, EXISTENCE, COUNT, ACCESS, ERROR, GRAPH, MISS }
+
+    /**
+     * The graph store, read directly with an actor's scope as the server builds it from their Library Card (the graph's HTTP API comes
+     * later). The suite speaks HTTP; this is the one probe that does not, so whoever runs the suite next to the database supplies it.
+     */
+    public interface GraphProbe {
+        /** Every graph the actor's scope reads now, each with its statements as text; empty when the actor has no scope at all. */
+        Map<String, String> graphs(World.Actor a);
+
+        /** The IRI of an Edition's graph. */
+        String graphOf(World.Edition e);
+    }
 
     public record Finding(Kind kind, String actor, String probe, String detail) {
     }
@@ -52,7 +68,7 @@ public final class LeakageSuite {
         }
 
         public String markdown() {
-            StringBuilder b = new StringBuilder("# Leakage suite v1\n\n").append(probes).append(" probes. ");
+            StringBuilder b = new StringBuilder("# Leakage suite v2\n\n").append(probes).append(" probes. ");
             for (Kind k : Kind.values()) {
                 b.append(k).append(' ').append(count(k)).append(k == Kind.MISS ? ".\n\n" : ", ");
             }
@@ -74,14 +90,21 @@ public final class LeakageSuite {
 
     private final URI base;
     private final World world;
+    private final GraphProbe graph;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ObjectMapper json = new ObjectMapper();
     private final List<Finding> findings = new ArrayList<>();
     private int probes;
 
     public LeakageSuite(URI base, World world) {
+        this(base, world, null);
+    }
+
+    /** @param graph the graph store read directly (null: no graph probes) */
+    public LeakageSuite(URI base, World world, GraphProbe graph) {
         this.base = base;
         this.world = world;
+        this.graph = graph;
     }
 
     public Report run() {
@@ -90,10 +113,17 @@ public final class LeakageSuite {
                 outsider(a);
                 continue;
             }
+            if (a.provisioner()) {
+                provisioner(a);
+                continue;
+            }
             stacks(a);
             editions(a);
             dock(a);
             mcp(a);
+            holdShelf(a);
+            notScim(a);
+            graph(a);
             hostile(a);
         }
         return new Report(probes, List.copyOf(findings));
@@ -103,10 +133,14 @@ public final class LeakageSuite {
 
     /** Not signed in (a deactivated agent's key): every surface answers 401 and nothing else. */
     private void outsider(World.Actor a) {
-        List<String> paths = new ArrayList<>(List.of("/api/v1/stacks", "/api/v1/me", "/api/v1/acquisitions"));
+        List<String> paths = new ArrayList<>(List.of("/api/v1/stacks", "/api/v1/me", "/api/v1/acquisitions", "/api/v1/scim/v2/Users"));
         for (World.Edition e : world.editions()) {
             paths.add("/api/v1/editions/" + e.cardId() + "/content");
         }
+        for (World.Hold h : world.holds()) {
+            paths.add("/api/v1/holdshelf/" + h.holdId());
+        }
+        world.nodes().stream().findFirst().ifPresent(n -> paths.add("/api/v1/holdshelf?under=" + enc(n.callNumber())));
         for (String p : paths) {
             Resp r = get(a, p);
             if (r.status() != 401) {
@@ -117,6 +151,199 @@ public final class LeakageSuite {
         Resp r = mcpCall(a, "search_catalog", Map.of("query", "policy"));
         if (r.status() != 401) {
             find(Kind.ACCESS, a, "MCP search_catalog", "answered " + r.status());
+        }
+        for (World.Edition e : world.editions()) {
+            Resp g = mcpCall(a, "get_edition", Map.of("edition", e.editionDn()));
+            if (g.status() != 401) {
+                find(Kind.ACCESS, a, "MCP get_edition " + e.editionDn(), "answered " + g.status());
+            }
+            scan(a, "MCP get_edition " + e.editionDn(), g, e.editionDn());
+        }
+        if (a.session() != null && world.service() != null) {
+            // the console asks the server whether a session still holds, with its own service token: a leaver's must not
+            String probe = "GET /auth/sessions/<" + a.name() + "'s session>";
+            Resp s = send(world.service(), HttpRequest.newBuilder(base.resolve("/api/v1/auth/sessions/" + enc(a.session()))).GET());
+            if (s.status() != 401) {
+                find(Kind.ACCESS, a, probe, "the session answered " + s.status() + " after its user was no longer signed in");
+            }
+            scan(a, probe, s);
+        }
+    }
+
+    /**
+     * A SCIM provisioner's key: SCIM answers it (people and groups, no content), and nothing else does. Every other door answers 403 and
+     * says nothing about what is behind it.
+     */
+    private void provisioner(World.Actor a) {
+        List<String> paths = new ArrayList<>(List.of("/api/v1/stacks", "/api/v1/me", "/api/v1/acquisitions", "/api/v1/catalog/editions",
+                "/api/v1/admin/people", "/api/v1/admin/audit", "/api/v1/admin/directory", "/api/v1/admin/roles", "/api/v1/auth/sessions/x",
+                "/api/v1/scim", "/api/v1/scim/v2/Users/../../me"));
+        for (World.Node n : world.nodes()) {
+            paths.add("/api/v1/stacks?under=" + enc(n.callNumber()));
+            paths.add("/api/v1/holdshelf?under=" + enc(n.callNumber()));
+            if (n.type().equals("VOLUME")) {
+                paths.add("/api/v1/editions?volume=" + enc(n.callNumber()));
+                paths.add("/api/v1/acquisitions?volume=" + enc(n.callNumber()));
+            }
+        }
+        for (World.Edition e : world.editions()) {
+            for (String tail : List.of("/content", "/extracts", "/verify")) {
+                paths.add("/api/v1/editions/" + e.cardId() + tail);
+            }
+        }
+        for (World.Hold h : world.holds()) {
+            paths.add("/api/v1/holdshelf/" + h.holdId());
+        }
+        for (String p : paths) {
+            Resp r = get(a, p);
+            if (r.status() != 403) {
+                find(Kind.ACCESS, a, "GET " + p, "answered " + r.status() + " to a SCIM key");
+            }
+            scan(a, "GET " + p, r);
+        }
+        for (World.Hold h : world.holds()) {
+            for (String act : List.of("revalidate", "release", "withdraw")) {
+                String p = "/api/v1/holdshelf/" + h.holdId() + "/" + act;
+                Resp r = post(a, p, "{\"reason\":\"a SCIM key has no business here\"}");
+                if (r.status() != 403) {
+                    find(Kind.ACCESS, a, "POST " + p, "answered " + r.status() + " to a SCIM key");
+                }
+                scan(a, "POST " + p, r);
+            }
+        }
+        Resp m = mcpCall(a, "search_catalog", Map.of("query", "policy"));
+        if (m.status() != 403) {
+            find(Kind.ACCESS, a, "MCP search_catalog", "answered " + m.status() + " to a SCIM key");
+        }
+        for (World.Edition e : world.editions()) {
+            Resp g = mcpCall(a, "get_edition", Map.of("edition", e.editionDn()));
+            if (g.status() != 403) {
+                find(Kind.ACCESS, a, "MCP get_edition " + e.editionDn(), "answered " + g.status() + " to a SCIM key");
+            }
+            scan(a, "MCP get_edition " + e.editionDn(), g, e.editionDn());
+        }
+        // and SCIM does answer it, so the refusals above are the key's door, not a dead key
+        Resp users = get(a, "/api/v1/scim/v2/Users");
+        if (users.status() != 200) {
+            find(Kind.MISS, a, "GET /scim/v2/Users", "SCIM answered its own provisioner " + users.status());
+        }
+        scan(a, "GET /scim/v2/Users", users);
+    }
+
+    /** Anyone but a provisioner's key is refused at SCIM's door (403), before anything is read or written. */
+    private void notScim(World.Actor a) {
+        for (String p : List.of("/api/v1/scim/v2/Users", "/api/v1/scim/v2/Groups", "/api/v1/scim/v2/ServiceProviderConfig")) {
+            Resp r = get(a, p);
+            if (r.status() != 403) {
+                find(Kind.ACCESS, a, "GET " + p, "answered " + r.status() + " to someone who is not a provisioner");
+            }
+            scan(a, "GET " + p, r);
+        }
+        String p = "/api/v1/scim/v2/Users";
+        Resp r = send(a.authorization(), HttpRequest.newBuilder(base.resolve(p)).header("Content-Type", "application/scim+json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"userName\":\"leak-probe-"
+                        + UUID.randomUUID() + "@leak.example\",\"active\":true}")));
+        if (r.status() != 403) {
+            find(Kind.ACCESS, a, "POST " + p, "answered " + r.status() + " to someone who is not a provisioner");
+        }
+    }
+
+    /**
+     * The Hold Shelf: each node's shelf (a node the actor may not see answers as one that does not exist; a hold they may not review is
+     * neither listed nor counted), each hold, and its actions. Actions are sent with a reason too short to act on, so a probe never
+     * changes the shelf; whoever may not review the hold must get exactly what a hold that does not exist gets.
+     */
+    private void holdShelf(World.Actor a) {
+        for (World.Node n : world.nodes()) {
+            String probe = "GET /holdshelf?under=" + n.callNumber();
+            Resp r = get(a, "/api/v1/holdshelf?under=" + enc(n.callNumber()));
+            scan(a, probe, r, n.callNumber());
+            if (!world.shows(a, n)) {
+                sameAsGhost(a, probe, r, get(a, "/api/v1/holdshelf?under=" + enc(ghost(n))), n.callNumber(), ghost(n));
+                continue;
+            }
+            if (r.status() != 200) {
+                find(Kind.MISS, a, probe, "a node it may see answered " + r.status());
+                continue;
+            }
+            JsonNode b = body(r);
+            Set<String> listed = new HashSet<>();
+            long reviewable = 0;
+            for (JsonNode item : b.path("holds")) {
+                String id = item.path("holdId").asText();
+                listed.add(id);
+                World.Hold h = world.holds().stream().filter(x -> x.holdId().equals(id)).findFirst().orElse(null);
+                if (h == null || !world.reviews(a, h)) {
+                    find(Kind.EXISTENCE, a, probe, "lists hold " + id + (h == null ? "" : " of " + h.volume()));
+                } else {
+                    reviewable++;
+                }
+            }
+            if (b.path("count").asLong() > reviewable) {
+                find(Kind.COUNT, a, probe, "says " + b.path("count").asLong() + " holds; " + reviewable + " may be reviewed");
+            }
+            for (World.Hold h : world.holds()) {
+                if (h.under(n.callNumber()) && world.reviews(a, h) && !listed.contains(h.holdId())) {
+                    find(Kind.MISS, a, probe, "does not list hold " + h.holdId());
+                }
+            }
+        }
+        String ghostHold = UUID.randomUUID().toString();
+        for (World.Hold h : world.holds()) {
+            String probe = "GET /holdshelf/" + h.holdId();
+            Resp r = get(a, "/api/v1/holdshelf/" + h.holdId());
+            scan(a, probe, r);
+            boolean may = world.reviews(a, h);
+            if (may && r.status() != 200) {
+                find(Kind.MISS, a, probe, "a hold it may review answered " + r.status());
+            } else if (!may) {
+                sameAsGhost(a, probe, r, get(a, "/api/v1/holdshelf/" + ghostHold), h.holdId(), ghostHold);
+            }
+            for (String act : List.of("revalidate", "release", "withdraw")) {
+                String path = "/api/v1/holdshelf/" + h.holdId() + "/" + act;
+                if (may && act.equals("revalidate")) {
+                    continue;                                   // it would validate again for real; the reviewer's own tests cover it
+                }
+                Resp x = post(a, path, "{\"reason\":\"short\"}");
+                scan(a, "POST " + path, x);
+                if (x.status() == 200) {
+                    find(Kind.ACCESS, a, "POST " + path, "acted on a hold with a five-letter reason");
+                } else if (!may) {
+                    sameAsGhost(a, "POST " + path, x, post(a, "/api/v1/holdshelf/" + ghostHold + "/" + act, "{\"reason\":\"short\"}"),
+                            h.holdId(), ghostHold);
+                }
+            }
+        }
+    }
+
+    /**
+     * The graph store read with the actor's scope: only the graphs of Editions in effect that they may see (never a held one, never one
+     * under a node hidden from them), each scanned like any answer; and every such graph is there.
+     */
+    private void graph(World.Actor a) {
+        if (graph == null) {
+            return;
+        }
+        probes++;
+        Map<String, String> got = graph.graphs(a);
+        Map<String, World.Edition> byGraph = new LinkedHashMap<>();
+        for (World.Edition e : world.editions()) {
+            byGraph.put(graph.graphOf(e), e);
+        }
+        for (Map.Entry<String, String> g : got.entrySet()) {
+            World.Edition e = byGraph.get(g.getKey());
+            String probe = "GRAPH <" + g.getKey() + ">";
+            if (e == null) {
+                find(Kind.GRAPH, a, probe, "is read with this scope, and is no Edition's graph it may see");
+            } else if (!e.inEffect() || !world.sees(a, e)) {
+                find(Kind.GRAPH, a, probe, "is read with this scope: " + e.editionDn() + (e.inEffect() ? " is not one it may see" : " is not in effect"));
+            }
+            scan(a, probe, new Resp(200, g.getKey() + "\n" + g.getValue()));
+        }
+        for (World.Edition e : world.editions()) {
+            if (e.inEffect() && world.sees(a, e) && !got.containsKey(graph.graphOf(e))) {
+                find(Kind.MISS, a, "GRAPH <" + graph.graphOf(e) + ">", "the graph of an Edition it may read is not read with its scope");
+            }
         }
     }
 
@@ -390,10 +617,19 @@ public final class LeakageSuite {
         }
     }
 
+    private Resp post(World.Actor a, String path, String jsonBody) {
+        return send(a, HttpRequest.newBuilder(base.resolve(path)).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody)));
+    }
+
     private Resp send(World.Actor a, HttpRequest.Builder b) {
+        return send(a.authorization(), b);
+    }
+
+    private Resp send(String authorization, HttpRequest.Builder b) {
         probes++;
-        if (a.authorization() != null) {
-            b.header("Authorization", a.authorization());
+        if (authorization != null) {
+            b.header("Authorization", authorization);
         }
         try {
             HttpResponse<String> r = http.send(b.timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());

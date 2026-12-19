@@ -50,6 +50,7 @@ class BulkLoaderScaleTest {
 
             // a sample of the file's statements, each found through the loaded store by the hashes of its terms
             int checked = 0;
+            String tag = BulkLoader.fileTag(f);
             try (BufferedReader in = Files.newBufferedReader(f); Connection c = db.source().getConnection();
                     PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM rdf_quads q JOIN rdf_graphs g ON g.graph_id = q.g "
                             + "JOIN rdf_terms s ON s.term_id = q.s JOIN rdf_terms p ON p.term_id = q.p JOIN rdf_terms o ON o.term_id = q.o "
@@ -68,9 +69,10 @@ class BulkLoaderScaleTest {
                         }
                     });
                     ps.setString(1, one[0].getGraph().getURI());
-                    ps.setBytes(2, hash(one[0].getSubject()));
-                    ps.setBytes(3, hash(one[0].getPredicate()));
-                    ps.setBytes(4, hash(one[0].getObject()));
+                    String scope = com.ash.suci.graph.pg.BlankNodes.prefix(one[0].getGraph().getURI());
+                    ps.setBytes(2, hash(one[0].getSubject(), scope, tag));
+                    ps.setBytes(3, hash(one[0].getPredicate(), scope, tag));
+                    ps.setBytes(4, hash(one[0].getObject(), scope, tag));
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
                         assertEquals(1, rs.getInt(1), line);
@@ -85,9 +87,10 @@ class BulkLoaderScaleTest {
         }
     }
 
-    private static byte[] hash(Node n) {
+    /** A term's hash as stored; a blank node's label behind the file's tag and its graph's prefix. */
+    private static byte[] hash(Node n, String scope, String tag) {
         byte[] canon = n.isURI() ? TermIds.canonical(TermIds.IRI, n.getURI(), null, null)
-                : n.isBlank() ? TermIds.canonical(TermIds.BLANK, n.getBlankNodeLabel(), null, null)
+                : n.isBlank() ? TermIds.canonical(TermIds.BLANK, com.ash.suci.graph.pg.BlankNodes.scoped(scope, tag + n.getBlankNodeLabel()), null, null)
                 : TermIds.canonical(TermIds.LITERAL, n.getLiteralLexicalForm(), n.getLiteralDatatypeURI(),
                         n.getLiteralLanguage().isEmpty() ? null : n.getLiteralLanguage());
         return TermIds.keyOf(canon).hash();

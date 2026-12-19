@@ -7,7 +7,17 @@ import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.access.PrincipalKind;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.core.access.AsOf;
+import com.ash.suci.core.access.CardScope;
+import com.ash.suci.eval.leakage.LeakageSuite;
 import com.ash.suci.eval.leakage.World;
+import com.ash.suci.graph.model.Term;
+import com.ash.suci.graph.pg.query.PgGraphReader;
+import com.ash.suci.graph.spi.GraphScope;
+import com.ash.suci.graph.spi.QueryLimits;
+import com.ash.suci.graph.spi.Solutions;
+import com.ash.suci.query.SparqlParser;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgDirectory;
 import java.time.Instant;
@@ -18,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.DataSource;
 
@@ -61,7 +72,8 @@ final class LeakageWorld {
         Instant before = Instant.now().minus(2, ChronoUnit.HOURS);
         for (String[] p : new String[][] {{"lk-pub", "USER"}, {"lk-rhea", "USER"}, {"lk-cass", "USER"}, {"lk-will", "USER"}, {"lk-ada", "USER"},
                 {"lk-dina", "USER"}, {"lk-noah", "USER"}, {"lk-ex", "USER"}, {"lk-gone", "USER"}, {"lk-audra", "USER"}, {"lk-gina", "USER"},
-                {"lk-mortgage-team", "GROUP"}, {"lk-mortgage-desk", "GROUP"}, {"lk-bot", "AGENT"}, {"lk-bot-off", "AGENT"}}) {
+                {"lk-mortgage-team", "GROUP"}, {"lk-mortgage-desk", "GROUP"}, {"lk-bot", "AGENT"}, {"lk-bot-off", "AGENT"}, {"lk-scim", "SERVICE"},
+                {"lk-steward", "USER"}}) {
             ac.addPrincipal(p[0], PrincipalKind.valueOf(p[1]), p[0]);
         }
         ac.assignRole("lk-pub", "curator", CallNumber.parse(lib), before, "setup");
@@ -80,6 +92,48 @@ final class LeakageWorld {
         ac.assignRole("lk-mortgage-team", "reader", CallNumber.parse(mortgages), before, "setup");
         ac.assignRole("lk-bot", "reader", CallNumber.parse(terms), before, "setup");
         ac.assignRole("lk-bot-off", "reader", CallNumber.parse(terms), before, "setup");
+        ac.assignRole("lk-scim", "provisioner", null, before, "setup");
+        ac.assignRole("lk-steward", "admin", CallNumber.parse(fees), before, "setup");   // binds the ontology that holds an Edition; not probed           // the IdP's SCIM client: people and groups, no content
+    }
+
+    /**
+     * The graph store read the way the server will read it for an actor (S9 puts it behind HTTP): their Library Card's READ scope, its
+     * allowed and denied subtrees, now; every graph and statement it admits.
+     */
+    LeakageSuite.GraphProbe graphProbe(DataSource ds) {
+        PgAccessControl ac = new PgAccessControl(ds);
+        PgGraphReader reader = new PgGraphReader(ds);
+        return new LeakageSuite.GraphProbe() {
+            @Override
+            public Map<String, String> graphs(World.Actor a) {
+                Instant now = Instant.now();
+                CardScope card = ac.scope(a.name(), Permission.READ, AsOf.now());
+                if (card.allowed().isEmpty()) {
+                    return Map.of();                                  // no scope: the server refuses an unscoped read (UNSCOPED)
+                }
+                GraphScope scope = new GraphScope(new GraphScope.Rule.Subtrees(card.allowed(), card.denied(), now, now), now, a.name(), null);
+                Map<String, StringBuilder> out = new TreeMap<>();
+                try (Solutions s = reader.select(SparqlParser.parse("SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }").plan(), scope,
+                        QueryLimits.DEFAULT)) {
+                    if (s.truncated()) {
+                        throw new IllegalStateException("the leakage world's graphs outgrew one answer");
+                    }
+                    while (s.hasNext()) {
+                        Map<String, Term> row = s.next();
+                        out.computeIfAbsent(((Term.Iri) row.get("g")).value(), k -> new StringBuilder()).append(row.get("s")).append(' ')
+                                .append(row.get("p")).append(' ').append(row.get("o")).append('\n');
+                    }
+                }
+                Map<String, String> text = new TreeMap<>();
+                out.forEach((g, b) -> text.put(g, b.toString()));
+                return text;
+            }
+
+            @Override
+            public String graphOf(World.Edition e) {
+                return EditionService.graphUri(e.editionDn());
+            }
+        };
     }
 
     /** Text for an Edition: front matter with its canary, so the canary is both content and an extracted identifier. */

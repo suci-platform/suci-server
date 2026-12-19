@@ -32,6 +32,7 @@ import javax.sql.DataSource;
 public final class PgGraphReader implements GraphReader {
 
     private static final String TIMEOUT = "57014";
+    private static final System.Logger LOG = System.getLogger(PgGraphReader.class.getName());
 
     private final DataSource ds;
 
@@ -160,7 +161,11 @@ public final class PgGraphReader implements GraphReader {
             if (TIMEOUT.equals(e.getSQLState())) {
                 throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query took longer than its time limit.", e);
             }
-            throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query failed: " + e.getMessage(), e);
+            // PostgreSQL's message can quote the statement or values from rows the caller may not see: it goes to the server log only,
+            // and the caller gets a fixed sentence with an id to find it there (and no cause, which a handler might print)
+            String id = java.util.UUID.randomUUID().toString();
+            LOG.log(System.Logger.Level.ERROR, "Graph query " + id + " failed", e);
+            throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query failed; its id in the server log is " + id + ".");
         }
     }
 

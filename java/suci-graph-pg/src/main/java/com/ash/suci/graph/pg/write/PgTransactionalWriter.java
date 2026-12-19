@@ -3,6 +3,7 @@ package com.ash.suci.graph.pg.write;
 
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.graph.model.GraphTier;
+import com.ash.suci.graph.pg.BlankNodes;
 import com.ash.suci.graph.model.Quad;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.model.TermIds;
@@ -13,8 +14,6 @@ import com.ash.suci.graph.spi.TransactionalGraphWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -56,6 +55,8 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
 
     /** The provider's row in {@code graph_positions}. */
     public static final String PROVIDER = "postgres";
+
+    private static final System.Logger LOG = System.getLogger(PgTransactionalWriter.class.getName());
 
     private final DataSource ds;
 
@@ -221,9 +222,6 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         Timestamp txFrom;
         long gid;
         if (g.tier() == GraphTier.EDITION) {
-            if (row != null) {
-                throw new GraphException(GraphException.Kind.INVALID, "The Edition graph " + g.graph().value() + " exists: it is written once.");
-            }
             String card = null;
             String path = null;
             txFrom = null;
@@ -243,6 +241,14 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
                                 + (n == 0 ? "no" : "more than one") + " catalog card.");
                     }
                 }
+            }
+            if (row != null) {
+                // the same change id never gets here (its outbox claim fails first): any other write to a live card's graph is refused
+                String owner = editionOwner(c, row.id);
+                if (owner == null || owner.equals(card) || cardExists(c, owner)) {
+                    throw new GraphException(GraphException.Kind.INVALID, "The Edition graph " + g.graph().value() + " exists: it is written once.");
+                }
+                retireOrphan(c, row.id, owner, g.graph());
             }
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO rdf_graphs (iri, tier, card_id, ltree_path) VALUES (?, 'EDITION', ?::uuid, "
                     + "?::ltree) RETURNING graph_id")) {
@@ -279,6 +285,44 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         }
         term(c, g.graph());
         insertQuads(c, gid, g.graph(), g.quads(), txFrom);
+    }
+
+    private static String editionOwner(Connection c, long gid) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT card_id::text FROM rdf_graphs WHERE graph_id = ?")) {
+            ps.setLong(1, gid);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    private static boolean cardExists(Connection c, String cardId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM catalog_cards WHERE card_id = ?::uuid")) {
+            ps.setString(1, cardId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /**
+     * Moves aside an Edition graph whose catalog card is gone. Cards are never deleted through Sūci, so this happens only when the
+     * catalogue was changed underneath it (the lake audit reports that as a cut or a fork); the Edition number is then reused, and the
+     * new card's graph must not be blocked by the old one forever. The old row is kept, renamed and dropped, as evidence; its quads go, as
+     * a dropped graph's do, and its body stays in the outbox.
+     */
+    private static void retireOrphan(Connection c, long gid, String owner, Term.Iri graph) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM rdf_quads WHERE g = ?")) {
+            ps.setLong(1, gid);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("UPDATE rdf_graphs SET iri = iri || '#orphaned-' || graph_id, "
+                + "dropped_at = COALESCE(dropped_at, now()) WHERE graph_id = ?")) {
+            ps.setLong(1, gid);
+            ps.executeUpdate();
+        }
+        LOG.log(System.Logger.Level.WARNING, "The Edition graph {0} belonged to card {1}, which is no longer in the catalogue; it was moved aside "
+                + "so the card now holding that Edition number can be written.", graph.value(), owner);
     }
 
     private static void add(Connection c, List<Quad> quads) throws SQLException {
@@ -412,22 +456,13 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         return out;
     }
 
-    /** A blank node as stored: its label behind the first 64 bits of the graph's hash, so graphs never share one. */
+    /** A blank node as stored: its label behind its graph's hash ({@link BlankNodes}), so graphs never share one. */
     static Term scoped(Term.Iri graph, Term t) {
         if (!(t instanceof Term.BlankNode b)) {
             return t;
         }
-        String prefix = graphPrefix(graph);
-        return b.label().startsWith(prefix) ? b : new Term.BlankNode(prefix + b.label());
-    }
-
-    private static String graphPrefix(Term.Iri graph) {
-        try {
-            byte[] d = MessageDigest.getInstance("SHA-256").digest(graph.value().getBytes(StandardCharsets.UTF_8));
-            return "g" + HexFormat.of().formatHex(d, 0, 8) + "_";
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+        String label = BlankNodes.scoped(BlankNodes.prefix(graph.value()), b.label());
+        return label.equals(b.label()) ? b : new Term.BlankNode(label);
     }
 
     // --------------------------------------------------------------------------------------------------------------------------- terms

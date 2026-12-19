@@ -83,6 +83,14 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **PostgreSQL graph provider** (Sprint 8):
+  - **Queries:** SPARQL is parsed once into Sūci's algebra and compiled to one SQL statement. The reader's scope is applied to every pattern: allowed and denied subtrees, the Edition each reader sees, and statements as known at a given time.
+  - **Writes** happen in the catalogue's own transaction, with term ids computed in Java and collisions handled. Each change is recorded in the graph outbox.
+  - **Checks:** results match Jena on 134 cases, and a random-scope property test finds no leak.
+  - **Errors:** a failed graph query answers with a fixed sentence and an id. PostgreSQL's message, which can quote SQL or hidden values, goes only to the server log under that id.
+  - **Catalogue changed underneath Sūci:** an Edition graph whose card was removed no longer blocks the card that later takes its Edition number. The old graph is kept as evidence, renamed `#orphaned-<id>` and dropped.
+  - **Bulk loader:** graph IRIs are now terms. Blank nodes are scoped per graph, as the writer scopes them, and per file. Loading into an Edition graph is refused.
+- **Leakage suite v2:** adds probes for held Editions (REST and MCP), Hold Shelf lists, counts, reports and actions, the SCIM key outside SCIM and every other caller at SCIM's door, a SCIM-made leaver's token, key and session, and the graph store read with each actor's Library Card scope. 3,395 probes, 0 findings; the control detects a leak of every new kind.
 - **Bulk graph loader and outbox relay** (Sprint 8):
   - **Loading:** `suci-admin graph load FILE.nq [--rebuild]` streams N-Quads with RIOT. It hashes terms in parallel with `TermIds`, writes binary COPY by hand into UNLOGGED staging, and remaps id collisions through `rdf_term_collision_seq`.
   - **Rebuild mode** works on an empty store only. It drops the quad indexes, then rebuilds them per partition in parallel, exactly as declared. Duplicate quads are removed, and a failure restores the store.

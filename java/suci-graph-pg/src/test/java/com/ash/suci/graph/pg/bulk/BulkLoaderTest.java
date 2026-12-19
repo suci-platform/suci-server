@@ -250,6 +250,7 @@ class BulkLoaderTest {
                 PreparedStatement graph = c.prepareStatement("INSERT INTO rdf_graphs (iri, tier) VALUES (?, 'DOMAIN') ON CONFLICT (iri) DO UPDATE SET iri = EXCLUDED.iri RETURNING graph_id");
                 PreparedStatement quad = c.prepareStatement("INSERT INTO rdf_quads (g, s, p, o) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
             c.setAutoCommit(false);
+            String tag = BulkLoader.fileTag(file);
             for (Quad q : quads) {
                 graph.setString(1, q.getGraph().getURI());
                 long g;
@@ -257,14 +258,21 @@ class BulkLoaderTest {
                     rs.next();
                     g = rs.getLong(1);
                 }
+                put(term, q.getGraph());                                     // a graph's name is a term
+                String prefix = com.ash.suci.graph.pg.BlankNodes.prefix(q.getGraph().getURI());
                 quad.setLong(1, g);
-                quad.setLong(2, put(term, q.getSubject()));
+                quad.setLong(2, put(term, scoped(prefix, tag, q.getSubject())));
                 quad.setLong(3, put(term, q.getPredicate()));
-                quad.setLong(4, put(term, q.getObject()));
+                quad.setLong(4, put(term, scoped(prefix, tag, q.getObject())));
                 quad.executeUpdate();
             }
             c.commit();
         }
+    }
+
+    /** A blank node as the loader stores it: behind the file's tag and the graph's prefix. */
+    private static Node scoped(String prefix, String tag, Node n) {
+        return n.isBlank() ? org.apache.jena.graph.NodeFactory.createBlankNode(com.ash.suci.graph.pg.BlankNodes.scoped(prefix, tag + n.getBlankNodeLabel())) : n;
     }
 
     private static long put(PreparedStatement term, Node n) throws SQLException {

@@ -2,6 +2,7 @@
 package com.ash.suci.graph.pg.bulk;
 
 import com.ash.suci.graph.model.TermIds;
+import com.ash.suci.graph.pg.BlankNodes;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.ToLongFunction;
 import org.apache.jena.graph.Node;
+import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.graph.Triple;
 import org.apache.jena.riot.Lang;
 import org.apache.jena.riot.RDFParser;
@@ -47,14 +49,16 @@ final class QuadWorker implements Callable<QuadWorker.Result> {
     private final long txFromMicros;
     private final MessageDigest sha;
     private final TermSeen seen;
+    private final String fileTag;               // this file's blank nodes are its own: no other file's _:b0 is one of them
     private final Map<String, Long> graphCache = new HashMap<>();
+    private final Map<String, String> blankPrefix = new HashMap<>();
     private final Map<String, long[]> datatypes = new HashMap<>();   // IRI -> {id, check}; its term is sent once per worker
     private CopyBuffer quads;
     private CopyBuffer terms;
     private long count;
 
     QuadWorker(Connection quadConn, String quadSql, Connection termConn, String termSql, java.util.function.Supplier<InputStream> input,
-            ToLongFunction<String> graphIds, String defaultGraph, Map<Key, Long> remap, long txFromMicros, TermSeen seen) {
+            ToLongFunction<String> graphIds, String defaultGraph, Map<Key, Long> remap, long txFromMicros, TermSeen seen, String fileTag) {
         this.quadConn = quadConn;
         this.quadSql = quadSql;
         this.termConn = termConn;
@@ -65,6 +69,7 @@ final class QuadWorker implements Callable<QuadWorker.Result> {
         this.remap = remap;
         this.txFromMicros = txFromMicros;
         this.seen = seen;
+        this.fileTag = fileTag;
         try {
             this.sha = MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
@@ -142,10 +147,13 @@ final class QuadWorker implements Callable<QuadWorker.Result> {
             if (g == null) {
                 g = graphIds.applyAsLong(graph);
                 graphCache.put(graph, g);
+                blankPrefix.put(graph, BlankNodes.prefix(graph));
+                term(NodeFactory.createURI(graph));          // GRAPH ?g reads a graph's IRI from the dictionary, like any term
             }
-            long si = term(s);
+            String scope = blankPrefix.get(graph);
+            long si = term(s.isBlank() ? blank(scope, s) : s);
             long pi = term(p);
-            long oi = term(o);
+            long oi = term(o.isBlank() ? blank(scope, o) : o);
             quads.row(5);
             quads.int8(g);
             quads.int8(si);
@@ -160,6 +168,15 @@ final class QuadWorker implements Callable<QuadWorker.Result> {
         } catch (SQLException e) {
             throw new java.io.UncheckedIOException(new IOException(e.getMessage(), e));
         }
+    }
+
+    /**
+     * A blank node as stored: the file's tag, then the graph's prefix in front ({@link BlankNodes}, as the transactional writer stores
+     * them). A label that already carries the graph's prefix was read out of this store, and is kept as it is.
+     */
+    private Node blank(String graphPrefix, Node b) {
+        String label = b.getBlankNodeLabel();
+        return NodeFactory.createBlankNode(label.startsWith(graphPrefix) ? label : BlankNodes.scoped(graphPrefix, fileTag + label));
     }
 
     /** The id the statement will carry for this term, sending the term itself to the dictionary staging table in the first pass. */

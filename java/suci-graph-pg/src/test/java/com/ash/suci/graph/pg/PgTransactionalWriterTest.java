@@ -223,6 +223,46 @@ class PgTransactionalWriterTest {
     }
 
     @Test
+    void theSameChangeTwiceIsOneWriteAndAGraphWhoseCardWasRemovedUnderneathIsMovedAside() throws Exception {
+        CatalogFixture fx = new CatalogFixture(db.ds);
+        CallNumber lib = CallNumber.parse("o=Orphan");
+        fx.node(lib, NodeType.LIBRARY);
+        fx.node(lib.child("ou", "W"), NodeType.WING);
+        fx.node(lib.child("ou", "W").child("ou", "S"), NodeType.STACK);
+        String vol = fx.node(lib.child("ou", "W").child("ou", "S").child("cn", "Doc"), NodeType.VOLUME);
+        Instant committed = Instant.parse("2026-04-01T12:00:00Z");
+        CatalogFixture.Card first = fx.card(vol, 1, committed, null, null);
+        Term.Iri g = new Term.Iri(first.graphIri);
+        GraphChange once = new GraphChange.CreateGraph("edition-graph:" + first.cardId, g, GraphTier.EDITION,
+                List.of(new Quad(g, g, new Term.Iri(EX + "title"), Term.Literal.of("First"))));
+        GraphPosition p1 = write(once);
+        GraphPosition p2 = write(once);                              // a retry after the step committed but before it was told so
+        assertEquals(p1, p2);
+        assertEquals(1, count("SELECT count(*) FROM graph_outbox WHERE change_id = 'edition-graph:" + first.cardId + "'"));
+        assertEquals(1, count("SELECT count(*) FROM rdf_quads q JOIN rdf_graphs r ON r.graph_id = q.g WHERE r.iri = '" + g.value() + "'"));
+
+        // a live card's graph is never written a second way
+        assertThrows(GraphException.class, () -> write(new GraphChange.CreateGraph("edition-graph:" + first.cardId + ":other", g, GraphTier.EDITION,
+                List.of(new Quad(g, g, new Term.Iri(EX + "title"), Term.Literal.of("Other"))))), "written once");
+
+        // a DBA removes the card with every foreign key off; the Edition number is taken again by a new card
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("SET session_replication_role = replica");
+            st.execute("DELETE FROM catalog_cards WHERE card_id = '" + first.cardId + "'");
+            st.execute("SET session_replication_role = origin");     // the connection goes back to the pool
+        }
+        CatalogFixture.Card again = fx.card(vol, 1, committed.plusSeconds(120), null, null);
+        assertEquals(g.value(), again.graphIri);
+        write(new GraphChange.CreateGraph("edition-graph:" + again.cardId, g, GraphTier.EDITION,
+                List.of(new Quad(g, g, new Term.Iri(EX + "title"), Term.Literal.of("Again")))));
+        assertEquals(1, count("SELECT count(*) FROM rdf_graphs WHERE iri = '" + g.value() + "' AND card_id = '" + again.cardId + "'"));
+        assertEquals(1, count("SELECT count(*) FROM rdf_graphs WHERE iri LIKE '" + g.value() + "#orphaned-%' AND card_id = '" + first.cardId
+                + "' AND dropped_at IS NOT NULL"), "the old row is kept as evidence");
+        assertEquals(1, count("SELECT count(*) FROM rdf_quads q JOIN rdf_graphs r ON r.graph_id = q.g WHERE r.iri = '" + g.value() + "'"));
+        assertEquals(0, count("SELECT count(*) FROM rdf_quads q JOIN rdf_graphs r ON r.graph_id = q.g WHERE r.iri LIKE '" + g.value() + "#%'"));
+    }
+
+    @Test
     void blankNodesAreKeptApartPerGraph() throws Exception {
         Term.Iri g1 = new Term.Iri("urn:kg:blank:1");
         Term.Iri g2 = new Term.Iri("urn:kg:blank:2");

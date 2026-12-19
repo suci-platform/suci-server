@@ -113,7 +113,8 @@ public final class BulkLoader {
             }
 
             long tp = System.nanoTime();
-            long read = runPass(file, gz, ranges, quadSql, termSql, null, txMicros, graphs);
+            String tag = fileTag(file);
+            long read = runPass(file, gz, ranges, quadSql, termSql, null, txMicros, graphs, tag);
             Duration parse = Duration.ofNanos(System.nanoTime() - tp);
 
             long tt = System.nanoTime();
@@ -126,7 +127,7 @@ public final class BulkLoader {
                 try (Statement s = m.createStatement()) {
                     s.execute("TRUNCATE " + quadTarget);            // rebuild: it was empty; incremental: this load's staging
                 }
-                runPass(file, gz, ranges, quadSql, null, remap, txMicros, graphs);
+                runPass(file, gz, ranges, quadSql, null, remap, txMicros, graphs, tag);
                 quadTime = Duration.ofNanos(System.nanoTime() - t2);
             }
             tt = System.nanoTime();
@@ -186,6 +187,27 @@ public final class BulkLoader {
         }
     }
 
+    /**
+     * The tag in front of this file's blank-node labels: the first 64 bits of the file's SHA-256. A blank node's label means something
+     * only inside its document, so two files' {@code _:b0} must be two nodes; the same file loaded again names the same nodes, so the
+     * incremental load of a file already loaded adds nothing.
+     */
+    public static String fileTag(Path file) throws IOException {
+        java.security.MessageDigest sha;
+        try {
+            sha = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is missing from this Java runtime", e);
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] buf = new byte[1 << 20];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                sha.update(buf, 0, n);
+            }
+        }
+        return "f" + java.util.HexFormat.of().formatHex(sha.digest(), 0, 8) + "_";
+    }
+
     private CompletableFuture<Long> startIndexes(List<QuadIndexes.Def> indexes) {
         return CompletableFuture.supplyAsync(() -> {
             try {
@@ -242,7 +264,7 @@ public final class BulkLoader {
     }
 
     private long runPass(Path file, boolean gz, List<ChunkStream.Range> ranges, String quadSql, String termSql, Map<Key, Long> remap, long txMicros,
-            Graphs graphs) throws SQLException, IOException {
+            Graphs graphs, String fileTag) throws SQLException, IOException {
         TermSeen seen = TermSeen.forFile(Files.size(file));
         ExecutorService pool = Executors.newFixedThreadPool(ranges.size());
         try {
@@ -263,7 +285,7 @@ public final class BulkLoader {
                     } catch (IOException e) {
                         throw new java.io.UncheckedIOException(e);
                     }
-                }, graphs, opt.defaultGraph(), remap, txMicros, seen)));
+                }, graphs, opt.defaultGraph(), remap, txMicros, seen, fileTag)));
             }
             long total = 0;
             Throwable failure = null;
@@ -441,7 +463,7 @@ public final class BulkLoader {
                     conn.setAutoCommit(true);
                 }
                 try (PreparedStatement ps = conn.prepareStatement("INSERT INTO rdf_graphs (iri, tier, ltree_path) VALUES (?, ?, ?::ltree) "
-                        + "ON CONFLICT (iri) DO UPDATE SET iri = EXCLUDED.iri RETURNING graph_id, dropped_at IS NOT NULL")) {
+                        + "ON CONFLICT (iri) DO UPDATE SET iri = EXCLUDED.iri RETURNING graph_id, dropped_at IS NOT NULL, tier")) {
                     ps.setString(1, iri);
                     ps.setString(2, opt.tier());
                     ps.setString(3, opt.ltreePath());
@@ -449,6 +471,10 @@ public final class BulkLoader {
                         rs.next();
                         if (rs.getBoolean(2)) {
                             throw new IllegalArgumentException("the graph " + iri + " was dropped; it cannot be loaded into");
+                        }
+                        if (!opt.tier().equals(rs.getString(3))) {          // an Edition graph above all: it is written once, by the Dock
+                            throw new IllegalArgumentException("the graph " + iri + " is a " + rs.getString(3) + " graph; this load writes "
+                                    + opt.tier() + " graphs");
                         }
                         ids.put(iri, rs.getLong(1));
                         return rs.getLong(1);

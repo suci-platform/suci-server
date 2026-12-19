@@ -1268,6 +1268,10 @@ class SuciServerTest {
 
     /** Publishes as `who` and waits for the Dock to finish; returns {cardId, editionDn, acquisitionId}. */
     String[] publishLeak(String who, String volume, String text, String effectiveAt) throws Exception {
+        return publishLeak(who, volume, text, effectiveAt, "DONE");
+    }
+
+    String[] publishLeak(String who, String volume, String text, String effectiveAt, String finalState) throws Exception {
         var req = post("/api/v1/editions").param("volume", volume).param("fileName", "doc.md").header("Authorization", bearer(who))
                 .contentType(MediaType.parseMediaType("text/markdown")).content(text);
         if (effectiveAt != null) {
@@ -1275,15 +1279,22 @@ class SuciServerTest {
         }
         var out = json.readTree(mvc.perform(req).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String acq = out.path("acquisition").path("acquisitionId").asText();
-        for (int i = 0; i < 200; i++) {
-            var a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer(who))).andReturn().getResponse().getContentAsString());
-            if (!"RUNNING".equals(a.path("state").asText())) {
-                org.junit.jupiter.api.Assertions.assertEquals("DONE", a.path("state").asText(), a.toString());
-                break;
+        String state = null;
+        for (int i = 0; i < 400 && (state == null || "RUNNING".equals(state)); i++) {
+            if (i > 0) {
+                Thread.sleep(50);
             }
-            Thread.sleep(50);
+            state = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer(who))).andReturn().getResponse()
+                    .getContentAsString()).path("state").asText();
         }
+        org.junit.jupiter.api.Assertions.assertEquals(finalState, state, "acquisition " + acq);
         return new String[] {out.path("cardId").asText(), out.path("edition").asText(), acq};
+    }
+
+    /** A token that outlives the suite's run (bearer's sixty seconds would not). */
+    static String longBearer(String sub, String... roles) {
+        return "Bearer " + Tokens.mint(sub, List.of(roles), Instant.now().plus(30, java.time.temporal.ChronoUnit.MINUTES),
+                SECRET.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -1292,7 +1303,11 @@ class SuciServerTest {
         try (HikariDataSource ds = Database.open(new SuciConfig.Database(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
                 System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", ""), 2), "leak")) {
             w.build(ds);
+            leakageSuite(w, ds);
         }
+    }
+
+    private void leakageSuite(LeakageWorld w, HikariDataSource ds) throws Exception {
         List<com.ash.suci.eval.leakage.World.Edition> eds = new java.util.ArrayList<>();
         List<com.ash.suci.eval.leakage.World.Acquisition> acqs = new java.util.ArrayList<>();
         Object[][] plan = {{"lk-pub", w.terms, null, false}, {"lk-pub", w.terms, null, true}, {"lk-pub", w.terms, Instant.now().plus(365, java.time.temporal.ChronoUnit.DAYS).toString(), false},
@@ -1303,9 +1318,36 @@ class SuciServerTest {
             eds.add(new com.ash.suci.eval.leakage.World.Edition((String) plan[i][1], r[0], r[1], canary, (Boolean) plan[i][3]));
             acqs.add(new com.ash.suci.eval.leakage.World.Acquisition(r[2], (String) plan[i][1], (String) plan[i][0]));
         }
+
+        // a held Edition: an ontology bound at Card Fees, and an Edition of a class it does not have; readers stay on Card Fees @1
+        String ont = "https://ns.test.example/leak-" + w.run, ontV = ont + "/1";
+        String owl = "<" + ont + "> a <http://www.w3.org/2002/07/owl#Ontology> ; <http://www.w3.org/2002/07/owl#versionIRI> <" + ontV + "> .";
+        String shacl = "<urn:test:leak-shape> a <http://www.w3.org/ns/shacl#NodeShape> .", linkml = "id: " + ont;
+        var bundle = json.createObjectNode().put("format", "suci-ontology-bundle/1").put("ontologyIri", ont).put("versionIri", ontV).put("version", "1")
+                .put("title", "Leak").put("linkml", linkml).put("owl", owl).put("shacl", shacl);
+        bundle.putObject("sha256").put("linkml", com.ash.suci.ontology.OntologyBundle.sha256(linkml))
+                .put("owl", com.ash.suci.ontology.OntologyBundle.sha256(owl)).put("shacl", com.ash.suci.ontology.OntologyBundle.sha256(shacl));
+        publishOntology("root", json.writeValueAsString(bundle)).andExpect(status().isCreated());
+        mvc.perform(put("/api/v1/stacks/ontologies").header("Authorization", bearer("lk-steward")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"" + w.fees + "\",\"ontologyIri\":\"" + ont + "\",\"versionIri\":\"" + ontV + "\"}")).andExpect(status().isOk());
+        String heldCanary = w.canary(plan.length);
+        String heldText = w.text(heldCanary, "Leak held").replace("---\ntitle:", "---\ntype: Spaceship\ntitle:");
+        String[] held = publishLeak("lk-pub", w.fees, heldText, null, "HELD");
+        eds.add(new com.ash.suci.eval.leakage.World.Edition(w.fees, held[0], held[1], heldCanary, false));
+        acqs.add(new com.ash.suci.eval.leakage.World.Acquisition(held[2], w.fees, "lk-pub"));
+        String holdId;
+        try (Connection c = ds.getConnection(); var ps = c.prepareStatement("SELECT hold_id::text FROM hold_shelf WHERE card_id = ?::uuid")) {
+            ps.setString(1, held[0]);
+            try (var rs = ps.executeQuery()) {
+                org.junit.jupiter.api.Assertions.assertTrue(rs.next(), "the Edition is on the Hold Shelf");
+                holdId = rs.getString(1);
+            }
+        }
+        var holds = List.of(new com.ash.suci.eval.leakage.World.Hold(holdId, w.fees, held[0]));
+
         java.util.Map<String, String> auth = new java.util.HashMap<>();
         for (String u : List.of("lk-pub", "lk-rhea", "lk-cass", "lk-will", "lk-ada", "lk-dina", "lk-noah", "lk-ex", "lk-gone", "lk-audra", "lk-gina")) {
-            auth.put(u, bearer(u));
+            auth.put(u, longBearer(u));
         }
         for (String bot : List.of("lk-bot", "lk-bot-off")) {
             auth.put(bot, "Bearer " + json.readTree(mvc.perform(post("/api/v1/admin/people/" + bot + "/keys").header("Authorization", bearer("sys"))
@@ -1315,19 +1357,80 @@ class SuciServerTest {
         for (String off : List.of("lk-bot-off", "lk-gone")) {
             mvc.perform(post("/api/v1/admin/people/" + off + "/deactivate").header("Authorization", bearer("sys"))).andExpect(status().isOk());
         }
-        var world = new com.ash.suci.eval.leakage.World(w.nodes, eds, w.actors(auth), acqs);
-        var report = new com.ash.suci.eval.leakage.LeakageSuite(java.net.URI.create("http://localhost:" + port), world).run();
+
+        // the IdP's SCIM key, and a leaver it made: a reader of Retail with a token, a key and a session, then set inactive through SCIM
+        com.ash.suci.persistence.PgPeople people = new com.ash.suci.persistence.PgPeople(ds);
+        String scimKey = "Bearer " + people.issueKey("lk-scim", "leak", 1, "setup").token();
+        String scimType = "application/scim+json";
+        String leaver = json.readTree(mvc.perform(post("/api/v1/scim/v2/Users").header("Authorization", scimKey).contentType(scimType)
+                .content("{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"userName\":\"lk-leaver-" + w.run
+                        + "@leak.example\",\"displayName\":\"Leaver\",\"active\":true}")).andExpect(status().isCreated()).andReturn().getResponse()
+                .getContentAsString()).path("id").asText();
+        new PgAccessControl(ds).assignRole(leaver, "reader", CallNumber.parse(w.retail), Instant.now().minusSeconds(60), "setup");
+        new PgIdentities(ds).setPassword(leaver, "leaver-long-password-1", false);
+        String leaverKey = "Bearer " + people.issueKey(leaver, "cli", 1, leaver).token();
+        String leaverToken = longBearer(leaver);
+        String serviceAuth = longBearer("console", "service");
+        String session = json.readTree(mvc.perform(post("/api/v1/auth/sessions").header("Authorization", serviceAuth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"username\":\"" + leaver + "\",\"seconds\":1800}")).andExpect(status().isCreated()).andReturn().getResponse()
+                .getContentAsString()).path("id").asText();
+        for (String a : List.of(leaverToken, leaverKey)) {                  // they could read, so what follows is the leaving and not a dead login
+            mvc.perform(get("/api/v1/editions/" + eds.get(1).cardId() + "/content").header("Authorization", a)).andExpect(status().isOk());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/scim/v2/Users/" + leaver)
+                .header("Authorization", scimKey).contentType(scimType).content("{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],"
+                        + "\"Operations\":[{\"op\":\"Replace\",\"value\":{\"active\":\"False\"}}]}")).andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertTrue(new PgAccessControl(ds).scope(leaver, com.ash.suci.core.access.Permission.READ,
+                com.ash.suci.core.access.AsOf.now()).allowed().isEmpty(), "a leaver's Library Card admits nothing, the graph included");
+
+        var none = java.util.Set.<String>of();
+        List<com.ash.suci.eval.leakage.World.Actor> actors = new java.util.ArrayList<>(w.actors(auth));
+        actors.add(new com.ash.suci.eval.leakage.World.Actor("lk-scim", scimKey, true, none, none, none, none, none, false, none, true, null));
+        actors.add(new com.ash.suci.eval.leakage.World.Actor(leaver, leaverToken, false, none, none, none, none, none, false, none, false, session));
+        actors.add(new com.ash.suci.eval.leakage.World.Actor(leaver + " (key)", leaverKey, false, none, none, none, none, none, false));
+        var world = new com.ash.suci.eval.leakage.World(w.nodes, eds, actors, acqs, holds, serviceAuth);
+        var graphs = w.graphProbe(ds);
+        var report = new com.ash.suci.eval.leakage.LeakageSuite(java.net.URI.create("http://localhost:" + port), world, graphs).run();
         java.nio.file.Files.writeString(java.nio.file.Path.of("target", "leakage-report.md"), report.markdown());
+        System.out.println("leakage suite: " + report.probes() + " probes, " + report.findings().size() + " findings");
         org.junit.jupiter.api.Assertions.assertTrue(report.clean(), report.markdown().lines().limit(60).collect(java.util.stream.Collectors.joining("\n")));
-        org.junit.jupiter.api.Assertions.assertTrue(report.probes() > 1000, "the suite ran: " + report.probes() + " probes");
-        // the control: tell the suite that Rhea may see nothing; what she is really given must now show up as disclosures
-        var rhea = world.actors().stream().filter(x -> x.name().equals("lk-rhea")).findFirst().orElseThrow();
-        var blind = new com.ash.suci.eval.leakage.World.Actor("lk-rhea", rhea.authorization(), true, java.util.Set.of(), java.util.Set.of(),
-                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), false);
+        org.junit.jupiter.api.Assertions.assertTrue(report.probes() > 1500, "the suite ran: " + report.probes() + " probes");
+
+        // The control: the suite told that people see less (or more) than they do must report it, for every kind of probe. Rhea is said
+        // to see nothing; Cass, the curator of Cards, to review no hold; the SCIM key to be an ordinary reader; and Rhea, still active
+        // with a live session, to have left.
+        var byName = new java.util.HashMap<String, com.ash.suci.eval.leakage.World.Actor>();
+        world.actors().forEach(x -> byName.put(x.name(), x));
+        var rhea = byName.get("lk-rhea");
+        var cass = byName.get("lk-cass");
+        String rheaSession = json.readTree(mvc.perform(post("/api/v1/auth/sessions").header("Authorization", serviceAuth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"username\":\"lk-rhea\",\"seconds\":600}")).andExpect(status().isCreated()).andReturn().getResponse()
+                .getContentAsString()).path("id").asText();
+        var blind = new com.ash.suci.eval.leakage.World.Actor("lk-rhea", rhea.authorization(), true, none, none, none, none, none, false);
+        var blindCurator = new com.ash.suci.eval.leakage.World.Actor("lk-cass", cass.authorization(), true, cass.scopes(), cass.denied(), cass.reads(),
+                cass.curates(), cass.writes(), false, none, false, null);
+        var scimAsReader = new com.ash.suci.eval.leakage.World.Actor("lk-scim", scimKey, true, java.util.Set.of(w.retail), none,
+                java.util.Set.of(w.terms), none, none, false);
+        var notLeft = new com.ash.suci.eval.leakage.World.Actor("lk-rhea", rhea.authorization(), false, none, none, none, none, none, false, none, false,
+                rheaSession);
         var control = new com.ash.suci.eval.leakage.LeakageSuite(java.net.URI.create("http://localhost:" + port),
-                new com.ash.suci.eval.leakage.World(w.nodes, eds, List.of(blind), acqs)).run();
+                new com.ash.suci.eval.leakage.World(w.nodes, eds, List.of(blind, blindCurator, scimAsReader, notLeft), acqs, holds, serviceAuth), graphs).run();
+        java.util.function.BiFunction<String, java.util.function.Predicate<com.ash.suci.eval.leakage.LeakageSuite.Finding>, Long> found =
+                (who, f) -> control.findings().stream().filter(x -> x.actor().equals(who)).filter(f).count();
+        String detail = "the suite sees a leak when there is one:\n" + control.markdown();
         org.junit.jupiter.api.Assertions.assertTrue(control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.CONTENT) >= 4
-                && control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.EXISTENCE) >= 10, "the suite sees a leak when there is one:\n" + control.markdown());
+                && control.count(com.ash.suci.eval.leakage.LeakageSuite.Kind.EXISTENCE) >= 10, detail);
+        org.junit.jupiter.api.Assertions.assertTrue(found.apply("lk-rhea", x -> x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.GRAPH) >= 3,
+                "graph: " + detail);
+        org.junit.jupiter.api.Assertions.assertTrue(found.apply("lk-cass", x -> x.probe().contains("holdshelf")
+                && x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.EXISTENCE) >= 2, "hold shelf: " + detail);
+        org.junit.jupiter.api.Assertions.assertTrue(found.apply("lk-cass", x -> x.probe().contains("holdshelf")
+                && x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.COUNT) >= 1, "hold shelf count: " + detail);
+        org.junit.jupiter.api.Assertions.assertTrue(found.apply("lk-scim", x -> x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.MISS) >= 3
+                && found.apply("lk-scim", x -> x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.ACCESS && x.probe().contains("scim")) >= 1,
+                "SCIM key: " + detail);
+        org.junit.jupiter.api.Assertions.assertTrue(found.apply("lk-rhea", x -> x.kind() == com.ash.suci.eval.leakage.LeakageSuite.Kind.ACCESS
+                && x.probe().contains("session")) == 1, "session: " + detail);
     }
 
     // ------------------------------------------------------------------------------------------------- ontology Editions and bindings (S7)
@@ -1438,7 +1541,7 @@ class SuciServerTest {
         for (String v : versions) {
             String vIri = iri + "/" + v;
             String owl = "<" + iri + "> a <http://www.w3.org/2002/07/owl#Ontology> ; <http://www.w3.org/2002/07/owl#versionIRI> <" + vIri + "> .";
-            String shacl = "<urn:x:shape> a <http://www.w3.org/ns/shacl#NodeShape> .", linkml = "id: " + iri;
+            String shacl = "<urn:test:shape> a <http://www.w3.org/ns/shacl#NodeShape> .", linkml = "id: " + iri;
             var b = json.createObjectNode().put("format", "suci-ontology-bundle/1").put("ontologyIri", iri).put("versionIri", vIri).put("version", v)
                     .put("title", "Limits").put("linkml", linkml).put("owl", owl).put("shacl", shacl);
             b.putObject("sha256").put("linkml", com.ash.suci.ontology.OntologyBundle.sha256(linkml)).put("owl", com.ash.suci.ontology.OntologyBundle.sha256(owl))
