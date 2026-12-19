@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.17.1');
+INSERT INTO schema_info (version) VALUES ('0.18.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -203,6 +203,10 @@ INSERT INTO role_permissions VALUES
   ('key-custodian','keys.manage'),
   ('agent','content.read'),
   ('provisioner','scim.provision');
+-- Domain KGs (Sprint 9): defining a KG at a node and changing what it routes are maker-checker kinds (graph.domain.create,
+-- graph.domain.route) that need graph.manage there. Kept before the system-admin grant below, which takes every permission listed by then.
+INSERT INTO permissions VALUES ('graph.manage','ADMIN','Define Domain KGs and the ontologies routed into them');
+INSERT INTO role_permissions VALUES ('admin','graph.manage');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -271,6 +275,60 @@ CREATE TABLE admin_changes (
   decided_at    TIMESTAMPTZ,
   applied_at    TIMESTAMPTZ,
   CHECK (decided_by IS NULL OR decided_by <> proposed_by));    -- four eyes
+
+-- Maker-checker, generalised (Sprint 9): whatever grants or widens access needs a second person. A change says where it applies (scope_path:
+-- its approver holds change.approve covering it), whom it concerns (subject_principal: never its approver), what it does (summary, diff)
+-- and the before-state it was proposed against (basis_sha256: a changed before-state is refused at apply). It expires unapproved after 7
+-- days. WITHDRAWN: its proposer took it back; FAILED: approved, but applying it failed (failure says why, in one sentence).
+ALTER TABLE admin_changes
+  ADD COLUMN scope_path        ltree,
+  ADD COLUMN subject_principal TEXT REFERENCES principals(principal_id),
+  ADD COLUMN summary           TEXT,
+  ADD COLUMN diff              JSONB,
+  ADD COLUMN basis_sha256      TEXT CHECK (basis_sha256 ~ '^[0-9a-f]{64}$'),
+  ADD COLUMN expires_at        TIMESTAMPTZ NOT NULL DEFAULT now() + interval '7 days',
+  ADD COLUMN decision_note     TEXT,
+  ADD COLUMN failure           TEXT,
+  DROP CONSTRAINT admin_changes_state_check,
+  ADD CONSTRAINT admin_changes_state_check CHECK (state IN ('PROPOSED','APPROVED','REJECTED','APPLIED','EXPIRED','WITHDRAWN','FAILED')),
+  ADD CONSTRAINT admin_changes_not_subject CHECK (decided_by IS NULL OR subject_principal IS NULL OR decided_by <> subject_principal),
+  ADD CONSTRAINT admin_changes_failure CHECK (failure IS NULL OR state = 'FAILED'),
+  ADD CONSTRAINT admin_changes_expiry CHECK (expires_at > proposed_at);
+CREATE INDEX admin_changes_waiting ON admin_changes (state, proposed_at);
+
+-- A change is evidence: what was proposed never changes, and it is decided once. PROPOSED goes to APPROVED, REJECTED, APPLIED (approved and
+-- applied at once), EXPIRED, WITHDRAWN or FAILED; APPROVED goes to APPLIED or FAILED; every other state is final. The decision (decided_by,
+-- decided_at, decision_note) is written only when the change leaves PROPOSED; applied_at and failure only once. An expired change is never
+-- approved, whoever asks. Never deleted.
+CREATE FUNCTION admin_changes_decide_once() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE o JSONB; n JSONB;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: administrative changes are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  o := to_jsonb(OLD); n := to_jsonb(NEW);
+  IF (n - 'state' - 'decided_by' - 'decided_at' - 'decision_note' - 'applied_at' - 'failure')
+       <> (o - 'state' - 'decided_by' - 'decided_at' - 'decision_note' - 'applied_at' - 'failure') THEN
+    RAISE EXCEPTION 'suci: a proposed change is never altered' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.state <> OLD.state AND NOT ((OLD.state = 'PROPOSED' AND NEW.state IN ('APPROVED','REJECTED','APPLIED','EXPIRED','WITHDRAWN','FAILED'))
+                                     OR (OLD.state = 'APPROVED' AND NEW.state IN ('APPLIED','FAILED'))) THEN
+    RAISE EXCEPTION 'suci: a change that is % cannot become %', OLD.state, NEW.state USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (OLD.state <> 'PROPOSED' OR NEW.state = 'PROPOSED')
+     AND (n -> 'decided_by', n -> 'decided_at', n -> 'decision_note') IS DISTINCT FROM (o -> 'decided_by', o -> 'decided_at', o -> 'decision_note') THEN
+    RAISE EXCEPTION 'suci: a change is decided once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (OLD.applied_at IS NOT NULL AND NEW.applied_at IS DISTINCT FROM OLD.applied_at)
+     OR (OLD.failure IS NOT NULL AND NEW.failure IS DISTINCT FROM OLD.failure) THEN
+    RAISE EXCEPTION 'suci: a change is applied or fails once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.state = 'PROPOSED' AND NEW.state IN ('APPROVED','APPLIED') AND now() >= OLD.expires_at THEN
+    RAISE EXCEPTION 'suci: the change expired on %', OLD.expires_at USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER admin_changes_decide_once BEFORE UPDATE OR DELETE ON admin_changes FOR EACH ROW EXECUTE FUNCTION admin_changes_decide_once();
 
 -- The audit log: every admin action and access decision; append-only, sealed into the Merkle log like receipts
 -- Admin override rows (as Drishti's drishti_override, scope setting): a setting an administrator changed in Admin > Configuration, approved
@@ -481,6 +539,10 @@ CREATE TABLE saga_steps (
   node_id     TEXT NOT NULL,                          -- the node that did it
   detail      JSONB NOT NULL DEFAULT '{}',
   PRIMARY KEY (card_id, step));
+-- Sprint 9: extract2 (Tier 2 entity mentions, off unless a subtree turns it on) after extract; route (the Edition's Domain KG slices)
+-- after graph, in that step's transaction.
+ALTER TABLE saga_steps DROP CONSTRAINT saga_steps_step_check, ADD CONSTRAINT saga_steps_step_check
+  CHECK (step IN ('authorize','resolve','commit','extract','extract2','validate','graph','route','index','publish'));
 
 -- The Hold Shelf (Sprint 8): an Edition the Dock's validate step refused (SHACL violations, a class no bound ontology declares, front matter
 -- that cannot be read) waits here, unseen by readers (reader_edition needs PUBLISHED or RELEASED), until a curator validates it again,
@@ -534,6 +596,9 @@ CREATE TABLE extractions (
   span_ref    TEXT NOT NULL,                          -- char=start,end into the Edition's text (RFC 5147)
   PRIMARY KEY (card_id, tier, ordinal));
 CREATE INDEX extractions_find ON extractions (kind, label);
+-- Sprint 9: Tier 2 finds ENTITY mentions (label: the entity label asked for; value: {text, score}).
+ALTER TABLE extractions DROP CONSTRAINT extractions_kind_check, ADD CONSTRAINT extractions_kind_check
+  CHECK (kind IN ('FRONTMATTER','TABLE','IDENTIFIER','TERM','AMOUNT','ENTITY'));
 
 -- Visibility windows (owner's rule): a document (Volume) and each Edition may have an optional effective time, before which readers do not
 -- see it, and an optional expiry, after which they do not see it. Nothing is deleted: Curators, auditors, the Time Machine and Exam Rooms
@@ -711,6 +776,44 @@ CREATE TABLE rdf_terms (
   term_hash    BYTEA NOT NULL UNIQUE CHECK (octet_length(term_hash) = 16),  -- first 128 bits of SHA-256 of the canonical form
   CHECK ((kind = 3) = (datatype_id IS NOT NULL)));
 
+-- Domain KGs (Sprint 9, Tier B): a KG is defined at a Directory node, and its routes name the ontologies whose statements it takes. It is
+-- logical: its statements are slices, one DOMAIN graph per source Edition (urn:kg:<slug>/<cardId>), admitted to a reader exactly as that
+-- Edition's own graph is, so supersession, holds, windows and shredding need no retraction step. Reference data loaded into the KG itself
+-- (e.g. FIBO) is a slice with no card, governed by the KG's node. A slug is never given again (slices carry it in their IRIs); a KG and a
+-- route are retired by closing them in transaction time, never changed or deleted. Both are proposed and approved (admin_changes kinds
+-- graph.domain.create and graph.domain.route, graph.manage at the node).
+CREATE TABLE domain_kgs (
+  kg_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug          TEXT UNIQUE NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,62}$' AND slug <> 'mentions'),   -- mentions: Tier 2's own slices
+  iri           TEXT UNIQUE NOT NULL,
+  display_name  TEXT NOT NULL,
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  created_by    TEXT NOT NULL,                        -- who proposed it (its change holds the approver)
+  change_id     UUID REFERENCES admin_changes(change_id),
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  CHECK (iri = 'urn:kg:' || slug),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX domain_kgs_node ON domain_kgs (node_id) WHERE tx_to IS NULL;
+
+CREATE TABLE domain_routes (
+  kg_id         UUID NOT NULL REFERENCES domain_kgs(kg_id),
+  ontology_iri  TEXT NOT NULL,                        -- the owl:Ontology whose namespace triples (plus rdf:type) the route step slices
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  change_id     UUID REFERENCES admin_changes(change_id),
+  PRIMARY KEY (kg_id, ontology_iri, tx_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX domain_routes_current ON domain_routes (kg_id, ontology_iri) WHERE tx_to IS NULL;
+
+CREATE FUNCTION only_close_in_tx_time() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.tx_to IS NOT NULL OR NEW.tx_to IS NULL OR (to_jsonb(NEW) - 'tx_to') <> (to_jsonb(OLD) - 'tx_to') THEN
+    RAISE EXCEPTION 'suci: % rows are only ever closed', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER domain_kgs_close_only BEFORE UPDATE OR DELETE ON domain_kgs FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER domain_routes_close_only BEFORE UPDATE OR DELETE ON domain_routes FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+
 -- Named graphs: every quad is in one; access (Library Card) and the Time Machine are decided per graph, in the catalog
 CREATE TABLE rdf_graphs (
   graph_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -723,6 +826,57 @@ CREATE TABLE rdf_graphs (
   CHECK ((tier = 'EDITION') = (card_id IS NOT NULL)));
 CREATE INDEX rdf_graphs_path_gist ON rdf_graphs USING GIST (ltree_path);
 CREATE INDEX rdf_graphs_card ON rdf_graphs (card_id) WHERE card_id IS NOT NULL;   -- an Edition's graph, when it is shredded or rebuilt
+-- Sprint 9: a DOMAIN graph belongs to a Domain KG (kg_id). Each tier's shape:
+--   EDITION: a card, no KG.  SHELF: no card, no KG.
+--   DOMAIN:  a KG, and either a card (a slice of that Edition) or none (reference data, governed by the KG's node). Tier 2's mention
+--            slices (urn:kg:mentions/<cardId>) are DOMAIN graphs of no KG, always with their card.
+ALTER TABLE rdf_graphs
+  ADD COLUMN kg_id UUID REFERENCES domain_kgs(kg_id),
+  DROP CONSTRAINT rdf_graphs_check,
+  ADD CONSTRAINT rdf_graphs_edition CHECK (tier <> 'EDITION' OR (card_id IS NOT NULL AND kg_id IS NULL)),
+  ADD CONSTRAINT rdf_graphs_domain CHECK (tier <> 'DOMAIN' OR kg_id IS NOT NULL OR (card_id IS NOT NULL AND iri LIKE 'urn:kg:mentions/%')),
+  ADD CONSTRAINT rdf_graphs_shelf CHECK (tier <> 'SHELF' OR (card_id IS NULL AND kg_id IS NULL));
+CREATE INDEX rdf_graphs_kg ON rdf_graphs (kg_id) WHERE kg_id IS NOT NULL;
+
+-- A DOMAIN graph's KG, card and place are derived here from its IRI, never taken from the writer: urn:kg:<slug> or urn:kg:<slug>/<x> is the
+-- KG's (a current one); a final segment that is a card id makes it that Edition's slice, placed at the Edition's Volume; anything else is
+-- reference data, placed at the KG's node. So no writer can put a slice where a reader of another subtree would see it.
+CREATE FUNCTION rdf_graphs_domain_place() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE kg RECORD; tail TEXT; held TEXT;
+BEGIN
+  IF NEW.tier <> 'DOMAIN' THEN
+    RETURN NEW;
+  END IF;
+  SELECT tier INTO held FROM rdf_graphs WHERE iri = NEW.iri;
+  IF held IS NOT NULL AND held <> 'DOMAIN' THEN       -- checked here: the tier checks run before ON CONFLICT could see it
+    RAISE EXCEPTION 'suci: the graph % is a % graph, not a DOMAIN one', NEW.iri, held USING ERRCODE = 'check_violation';
+  END IF;
+  IF starts_with(NEW.iri, 'urn:kg:mentions/') THEN
+    NEW.kg_id := NULL;
+    tail := substr(NEW.iri, length('urn:kg:mentions/') + 1);
+  ELSE
+    SELECT k.kg_id, k.iri, n.ltree_path INTO kg FROM domain_kgs k JOIN library_nodes n ON n.node_id = k.node_id
+     WHERE k.tx_to IS NULL AND (NEW.iri = k.iri OR starts_with(NEW.iri, k.iri || '/'));
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'suci: there is no Domain KG for the graph %', NEW.iri USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.kg_id := kg.kg_id;
+    tail := CASE WHEN NEW.iri = kg.iri THEN '' ELSE substr(NEW.iri, length(kg.iri) + 2) END;
+  END IF;
+  NEW.card_id := CASE WHEN tail ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN tail::uuid END;
+  IF NEW.card_id IS NOT NULL THEN
+    SELECT n.ltree_path INTO NEW.ltree_path FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE cc.card_id = NEW.card_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'suci: there is no Edition % for the slice %', tail, NEW.iri USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.kg_id IS NOT NULL THEN
+    NEW.ltree_path := kg.ltree_path;
+  ELSE
+    RAISE EXCEPTION 'suci: a mention slice is named urn:kg:mentions/<card id>, not %', NEW.iri USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER rdf_graphs_domain_place BEFORE INSERT ON rdf_graphs FOR EACH ROW EXECUTE FUNCTION rdf_graphs_domain_place();
 
 -- The statements. Edition graphs are written once; domain and Shelf graphs keep history (tx_from/tx_to) for as-of reads.
 CREATE TABLE rdf_quads (

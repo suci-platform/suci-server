@@ -152,6 +152,7 @@ class PgGraphScopeTest {
                 G g = new G(new Term.Iri("urn:kg:d" + k), at.ltree(), null);
                 List<Quad> qs = randomQuads(r, g.iri, 6);
                 qs.add(marker(g.iri));
+                GraphTestDatabase.domainKg(c, "d" + k, at);
                 PgTransactionalWriter.place(c, g.iri, GraphTier.DOMAIN, at);
                 writer.apply(c, List.of(new GraphChange.CreateGraph("create-" + g.iri.value(), g.iri, GraphTier.DOMAIN, qs)));
                 domain.add(g);

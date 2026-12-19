@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Assumptions;
@@ -31,8 +32,17 @@ final class LoaderDb implements AutoCloseable {
         ds.setCurrentSchema("suci");
         try (Connection c = DriverManager.getConnection(url, user, password)) {
             SchemaFile.build(c);
+            try (Statement st = c.createStatement()) {
+                st.execute("SET search_path = suci");
+            }
+            for (String slug : KGS) {                       // a DOMAIN graph belongs to a Domain KG (Sprint 9)
+                com.ash.suci.graph.pg.GraphTestDatabase.domainKg(c, slug, com.ash.suci.core.CallNumber.parse("ou=W,o=Bank"));
+            }
         }
     }
+
+    /** The Domain KGs the loader tests' graphs belong to, all at ou=W,o=Bank: urn:kg:<slug> and urn:kg:<slug>/... are theirs. */
+    static final List<String> KGS = List.of("d", "c", "one", "two", "named", "default", "s0", "s1", "s2", "bench");
 
     static LoaderDb create() throws SQLException {
         Assumptions.assumeTrue(System.getenv("SUCI_TEST_DB_URL") != null, "SUCI_TEST_DB_URL is not set: database tests skipped");

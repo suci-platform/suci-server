@@ -48,6 +48,30 @@ public final class GraphTestDatabase implements AutoCloseable {
         return new GraphTestDatabase(pool);
     }
 
+    /**
+     * Defines the Domain KG {@code urn:kg:<slug>} at {@code at} (and that node, if the test has not made it): since Sprint 9 a DOMAIN graph
+     * belongs to a KG, and its place is the KG's node (reference data) or its Edition's Volume (a slice), never what the writer passes.
+     */
+    public static void domainKg(Connection c, String slug, com.ash.suci.core.CallNumber at) throws SQLException {
+        try (java.sql.PreparedStatement ps = c.prepareStatement("INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) "
+                + "VALUES (?, ?::ltree, ?, ?, ?) ON CONFLICT DO NOTHING")) {
+            ps.setString(1, at.toString());
+            ps.setString(2, at.ltree());
+            ps.setArray(3, c.createArrayOf("text", at.typesRootFirst().toArray()));
+            ps.setString(4, at.depth() == 1 ? "LIBRARY" : "WING");
+            ps.setString(5, at.rdns().getFirst().value());
+            ps.executeUpdate();
+        }
+        try (java.sql.PreparedStatement ps = c.prepareStatement("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) "
+                + "SELECT ?, 'urn:kg:' || ?, ?, node_id, 'test' FROM library_nodes WHERE ltree_path = ?::ltree ON CONFLICT DO NOTHING")) {
+            ps.setString(1, slug);
+            ps.setString(2, slug);
+            ps.setString(3, slug);
+            ps.setString(4, at.ltree());
+            ps.executeUpdate();
+        }
+    }
+
     @Override
     public void close() throws SQLException {
         ds.close();

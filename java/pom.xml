@@ -19,6 +19,7 @@
     <module>suci-ontology</module>
     <module>suci-dock</module>
     <module>suci-query</module>
+    <module>suci-ml-client</module>
     <module>suci-trust</module>
     <module>suci-records</module>
     <module>suci-shelves</module>
@@ -34,6 +35,9 @@
     <suci.tools.version>0.1.0</suci.tools.version>
     <suci.lake.version>0.1.0</suci.lake.version>
     <jena.version>6.4.0</jena.version>
+    <!-- gRPC to the ML workers (Sprint 9, suci-ml-client). protobuf-java is the one Jena already brings (4.x); protoc matches it -->
+    <grpc.version>1.79.0</grpc.version>
+    <protobuf.version>4.36.2</protobuf.version>
   </properties>
 
   <dependencyManagement>
@@ -48,6 +52,9 @@
       <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.11</version></dependency>
       <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><version>6.3.3</version></dependency>
       <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.12.2</version></dependency>
+      <!-- gRPC (Apache-2.0) and Protocol Buffers (BSD-3-Clause) for suci-ml-client; one protobuf-java for the whole server (Jena's and gRPC's) -->
+      <dependency><groupId>io.grpc</groupId><artifactId>grpc-bom</artifactId><version>${grpc.version}</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-java</artifactId><version>${protobuf.version}</version></dependency>
       <!-- Apache Jena (Apache-2.0): Turtle for ontology Editions now, SPARQL (ARQ) later. JSON-LD is left out (and with it an EPL/GPL-with-exception
            JSON library), as is a second commons-logging; Jena's start-up needs its Thrift and Protobuf classes, so they stay -->
       <dependency><groupId>org.apache.jena</groupId><artifactId>jena-arq</artifactId><version>${jena.version}</version>

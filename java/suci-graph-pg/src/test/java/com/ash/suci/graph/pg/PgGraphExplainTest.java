@@ -46,8 +46,9 @@ class PgGraphExplainTest {
             long t0 = System.nanoTime();
             try (Connection c = db.ds.getConnection()) {
                 c.setAutoCommit(false);
+                GraphTestDatabase.domainKg(c, "big", CallNumber.parse("ou=Big,o=Bank"));
                 for (int g = 0; g < graphs; g++) {
-                    Term.Iri gi = new Term.Iri("urn:kg:big:" + g);
+                    Term.Iri gi = new Term.Iri("urn:kg:big/" + g);
                     List<Quad> qs = new ArrayList<>();
                     for (int s = g * (subjects / graphs); s < (g + 1) * (subjects / graphs); s++) {
                         Term.Iri si = new Term.Iri(EX + "n" + s);

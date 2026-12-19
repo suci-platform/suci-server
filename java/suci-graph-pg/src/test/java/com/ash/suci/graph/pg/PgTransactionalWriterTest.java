@@ -126,7 +126,7 @@ class PgTransactionalWriterTest {
                     }
                     List<Quad> shuffled = new ArrayList<>(qs);
                     Collections.shuffle(shuffled, r);
-                    write(new GraphChange.CreateGraph("concurrent-" + thread + "-" + i, g, GraphTier.DOMAIN, shuffled));
+                    write(new GraphChange.CreateGraph("concurrent-" + thread + "-" + i, g, GraphTier.SHELF, shuffled));
                     quads += qs.size();
                 }
                 return quads;
@@ -158,13 +158,13 @@ class PgTransactionalWriterTest {
         }
         Term.Iri g1 = new Term.Iri("urn:kg:collision:1");
         Term.Iri g2 = new Term.Iri("urn:kg:collision:2");
-        write(new GraphChange.CreateGraph("collision-1", g1, GraphTier.DOMAIN, List.of(
+        write(new GraphChange.CreateGraph("collision-1", g1, GraphTier.SHELF, List.of(
                 new Quad(g1, victim, new Term.Iri(EX + "name"), Term.Literal.of("victim")),
                 new Quad(g1, new Term.Iri(EX + "other"), new Term.Iri(EX + "points"), victim))));
         Long id = idOf(victim);
         assertNotNull(id);
         assertTrue(id < 0, "the newcomer took a collision id: " + id);
-        write(new GraphChange.CreateGraph("collision-2", g2, GraphTier.DOMAIN, List.of(new Quad(g2, victim, new Term.Iri(EX + "again"), victim))));
+        write(new GraphChange.CreateGraph("collision-2", g2, GraphTier.SHELF, List.of(new Quad(g2, victim, new Term.Iri(EX + "again"), victim))));
         assertEquals(id, idOf(victim), "a second writer finds it by hash, and takes no other id");
         assertEquals(1, count("SELECT count(*) FROM rdf_terms WHERE term_id = " + computed + " AND lexical = 'urn:fake:squatter'"), "the squatter is untouched");
         String q = "PREFIX ex: <" + EX + "> SELECT ?n ?o WHERE { <" + victim.value() + "> ex:name ?n . ?o ex:points <" + victim.value() + "> }";
@@ -179,7 +179,7 @@ class PgTransactionalWriterTest {
     @Test
     void aChangeAppliedTwiceHasTheEffectOfOnce() throws Exception {
         Term.Iri g = new Term.Iri("urn:kg:idempotent");
-        GraphChange.CreateGraph ch = new GraphChange.CreateGraph("idem-1", g, GraphTier.DOMAIN, List.of(
+        GraphChange.CreateGraph ch = new GraphChange.CreateGraph("idem-1", g, GraphTier.SHELF, List.of(
                 new Quad(g, new Term.Iri(EX + "a"), new Term.Iri(EX + "b"), Term.Literal.of("c"))));
         GraphPosition first = write(ch);
         GraphPosition second = write(ch);
@@ -267,8 +267,8 @@ class PgTransactionalWriterTest {
         Term.Iri g1 = new Term.Iri("urn:kg:blank:1");
         Term.Iri g2 = new Term.Iri("urn:kg:blank:2");
         Term.BlankNode b = new Term.BlankNode("b0");
-        write(new GraphChange.CreateGraph("blank-1", g1, GraphTier.DOMAIN, List.of(new Quad(g1, new Term.Iri(EX + "x"), new Term.Iri(EX + "addr"), b))),
-                new GraphChange.CreateGraph("blank-2", g2, GraphTier.DOMAIN, List.of(new Quad(g2, b, new Term.Iri(EX + "city"), Term.Literal.of("Oslo")))));
+        write(new GraphChange.CreateGraph("blank-1", g1, GraphTier.SHELF, List.of(new Quad(g1, new Term.Iri(EX + "x"), new Term.Iri(EX + "addr"), b))),
+                new GraphChange.CreateGraph("blank-2", g2, GraphTier.SHELF, List.of(new Quad(g2, b, new Term.Iri(EX + "city"), Term.Literal.of("Oslo")))));
         String q = "PREFIX ex: <" + EX + "> SELECT ?c WHERE { ex:x ex:addr ?a . ?a ex:city ?c }";
         assertEquals(0, Oracle.rows(reader.select(SparqlParser.parse(q).plan(), ALL, QueryLimits.DEFAULT)).size(), "_:b0 in two graphs is two nodes");
     }
@@ -294,7 +294,7 @@ class PgTransactionalWriterTest {
                 new Quad(g, new Term.Iri(EX + "a"), new Term.Iri(EX + "label"), new Term.Literal("Bonjour", Term.Literal.LANG_STRING, "fr-ca")),
                 new Quad(g, new Term.Iri(EX + "a"), new Term.Iri(EX + "n"), new Term.Literal("42", INTEGER, null)),
                 new Quad(g, new Term.Iri(EX + "a"), new Term.Iri(EX + "to"), new Term.BlankNode("b-1")));
-        write(new GraphChange.CreateGraph("body-1", g, GraphTier.DOMAIN, quads));
+        write(new GraphChange.CreateGraph("body-1", g, GraphTier.SHELF, quads));
         List<Quad> back = new ArrayList<>();
         org.apache.jena.riot.RDFParser.create().source(new java.io.ByteArrayInputStream(body("body-1").getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                 .lang(org.apache.jena.riot.Lang.NQUADS).labelToNode(org.apache.jena.riot.lang.LabelToNode.createUseLabelEncoded()).build()
