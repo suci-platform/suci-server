@@ -83,6 +83,10 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **First approver (Sprint 9):**
+  - A fresh install started outside production now seeds `suci-dev-approver` beside `suci-dev-admin`, in the same transaction. The approver is a compliance-officer over the whole installation: it holds `change.approve` but not `role.assign`. Without it, the install's first grant could never be approved.
+  - Settings: `suci.identity.seed-approver` (`SUCI_SEED_APPROVER`), plus `-username`, `-password`, `-display-name` and `-roles`.
+  - Under production, the server refuses to start while the approver still signs in with its published password. It warns when fewer than two active people hold `change.approve` over the whole installation; the warning counts the compliance-officer and system-admin roles only.
 - **Tier 2, Java side (Sprint 9, lane D):**
   - The Dock's `extract2` step reads entity mentions through the ML worker (GLiNER) over gRPC. It is off unless `suci.extract.tier2.enabled-under` names a subtree; when off it records `{"skipped":"tier 2 is off"}`.
   - Windows of at most 384 words are cut in Java at paragraph boundaries, and code-point offsets from the worker become Java offsets.
