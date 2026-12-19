@@ -117,7 +117,6 @@ public final class PgOntologies {
                     n = ps.executeUpdate();
                 }
                 if (n == 1) {
-                    epoch(c);
                     c.commit();
                     return new Published(edition(c, e.versionIri(), true).orElseThrow(), true);
                 }
@@ -361,7 +360,6 @@ public final class PgOntologies {
                     ps.execute();
                 }
                 T out = work.run(c, clock(c));
-                epoch(c);
                 c.commit();
                 return out;
             } catch (SQLException | RuntimeException x) {
@@ -382,12 +380,6 @@ public final class PgOntologies {
                 }
                 return rs.getObject(1, UUID.class);
             }
-        }
-    }
-
-    private static void epoch(Connection c) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('ontology')")) {
-            ps.execute();
         }
     }
 

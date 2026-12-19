@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * Every cache epoch and what moves it (Sprint 10): the one map in code of the {@code cache_epochs} rows and the tables whose changes bump
+ * them. The schema's statement triggers ({@code epochs_bump}) do the bumping, in the changing transaction, whoever writes; {@code EpochMapTest}
+ * reads this map and proves, against a database built from the schema file, that each listed table cannot change without its epochs moving
+ * in the same transaction, and that no trigger bumps an epoch this map does not list.
+ *
+ * <p>A cache keyed by an epoch is safe only if everything it was computed from is a table listed under that epoch here (or, for
+ * {@link #GRAPH_BULK}, the bulk loader, which bumps it itself). Add the table here and to the schema together.
+ */
+public final class Epochs {
+
+    public static final String ACL = "acl";
+    public static final String LIBRARY_CARD_SCOPE = "library-card-scope";
+    public static final String ONTOLOGY = "ontology";
+    /** The graph store changed outside the outbox (the bulk loader) or graphs moved in the Directory: the Graph Lens rebuilds. */
+    public static final String GRAPH_BULK = "graph-bulk";
+    public static final String LLM_POLICY = "llm-policy";
+    public static final String KG_ROUTES = "kg-routes";
+
+    /** The statements a trigger follows. */
+    public enum Event {
+        INSERT, UPDATE, DELETE, TRUNCATE
+    }
+
+    /**
+     * What changes of a table count. {@code columns}: when not empty, an UPDATE counts only when it sets one of them (a new library node
+     * changes nobody's scope; {@code last_used_at} is written on every call with a key).
+     */
+    public record Watch(Set<Event> events, List<String> columns) {
+        public Watch {
+            events = Collections.unmodifiableSet(EnumSet.copyOf(events));
+            columns = List.copyOf(columns);
+        }
+    }
+
+    private static final Set<Event> ALL = EnumSet.allOf(Event.class);
+
+    /** Each watched table and the statements that count. */
+    public static final Map<String, Watch> WATCH;
+
+    /** Each epoch, in name order, and the tables it depends on. */
+    public static final Map<String, Set<String>> DEPENDS_ON;
+
+    static {
+        Map<String, Watch> w = new LinkedHashMap<>();
+        for (String t : List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "domain_kgs", "domain_routes",
+                "llm_policies", "ontology_bindings")) {
+            w.put(t, new Watch(ALL, List.of()));
+        }
+        w.put("access_keys", new Watch(ALL, List.of("principal_id", "expires_at", "revoked_at", "revoked_by")));
+        w.put("principals", new Watch(EnumSet.of(Event.UPDATE, Event.DELETE, Event.TRUNCATE), List.of("active", "sponsor")));
+        w.put("library_nodes", new Watch(EnumSet.of(Event.UPDATE), List.of("ltree_path")));
+        w.put("ontology_editions", new Watch(EnumSet.of(Event.INSERT), List.of()));
+        WATCH = Collections.unmodifiableMap(w);
+
+        List<String> access = List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "access_keys",
+                "principals", "library_nodes", "domain_kgs", "domain_routes", "llm_policies");
+        Map<String, Set<String>> d = new TreeMap<>();
+        d.put(ACL, set(access));
+        d.put(LIBRARY_CARD_SCOPE, set(access));
+        d.put(ONTOLOGY, set(List.of("ontology_bindings", "ontology_editions")));
+        d.put(GRAPH_BULK, set(List.of("library_nodes")));
+        d.put(LLM_POLICY, set(List.of("llm_policies")));
+        d.put(KG_ROUTES, set(List.of("domain_kgs", "domain_routes")));
+        DEPENDS_ON = Collections.unmodifiableMap(d);
+    }
+
+    private Epochs() {
+    }
+
+    /** Every epoch name, in order. */
+    public static Set<String> names() {
+        return DEPENDS_ON.keySet();
+    }
+
+    /** The epochs a change to {@code table} bumps, in name order (the order the trigger bumps them). */
+    public static Set<String> bumpedBy(String table) {
+        Set<String> out = new TreeSet<>();
+        DEPENDS_ON.forEach((epoch, tables) -> {
+            if (tables.contains(table)) {
+                out.add(epoch);
+            }
+        });
+        return out;
+    }
+
+    private static Set<String> set(List<String> l) {
+        return Collections.unmodifiableSet(new TreeSet<>(l));
+    }
+}

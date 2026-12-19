@@ -83,6 +83,27 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Sprint 10 foundation:**
+  - **Schema 0.19.0.**
+    - **Epoch triggers.** Cache epochs move in the changing transaction, from statement triggers, once per epoch per transaction: `acl`, `library-card-scope`, `ontology`, `kg-routes`, `llm-policy`. Nothing in Java bumps them any more except the bulk loader, which bumps `graph-bulk` once per load. `Epochs` is the map of which tables move which epochs, and `EpochMapTest` proves the triggers match it in structure (pg_trigger) and in behaviour (each table changed, rolled back).
+    - **`catalog_cards.card_no`.** A dense identity number per card, for S11's bitmaps.
+    - **`publication_log`.** Append-only (position, kind, volume, card, tx_id), written by triggers on `edition_events` and `volume_windows` in the same transaction. Holds and releases of legal holds are not logged, since a reader sees no change. Each visible change notifies `suci_visibility` with its document, and an outbox write notifies `suci_graph` with its highest position.
+    - **New permissions and change kinds.** Permissions `llm.use` (curator) and `llm.manage` (admin); maker-checker kinds `llm.policy.set` and `llm.budget.set`.
+    - **Tier 3 tables.** `facts` takes its Tier 1–3 shape. Adds the `llm_*` tables; `extractions` kinds FACT and RELATION; the Dock steps `facts`, `tables` and `extract3`; the reserved `facts/` and `tier3/` graph slices.
+    - **Scope-first indexes.** `rdf_quads (g, p, s, o)` and `(g, p, o, s)`.
+    - **`work_queue_open`.** A partial index on open work, so a Dock claim no longer walks every finished row. At 110,000 rows a claim took 85 ms, which held the Dock to 7 Editions/s; with the index the Dock publishes about 60/s on the loaded machine.
+  - **One publication rule in Java.** `ReaderSql` is the only main source that writes `reader_edition(`. The catalog, search, stacks, editions and graph scope all call it (`ReaderSqlTest`).
+  - **Scope-first graph reads (closes the S9 timing residual).** Every pattern and path step reads `rdf_quads` graph by graph from the reader's scope. Each read is fenced so that partitions are pruned at run time, and constants are hidden from the planner's statistics. Measured on the loaded machine: K-S p = 0.36, against 6.8e-147 in Sprint 9. SPARQL conformance unchanged (139/139).
+  - **Dock.**
+    - The `DockStep` and `DockJob` interfaces. Spring beans are registered at start, so a lane adds a step or an after-publish job without touching `DockService`.
+    - Stubs: a `facts` step (skipped until built) and the `lake-tables` and `extract3` work kinds.
+    - Publish queues each wanted job inside the publish transaction.
+  - **`OutboxCursor`.** The relay's gap-safe reading of a position-ordered log, extracted. The graph relay uses it, and S12's change feed will.
+  - **Interfaces.** `EpochClock` (core), `LensRouter` (graph SPI), `LlmGateway` (new module `suci-llm`), and the empty module `suci-graph-lens`. RoaringBitmap 0.9.25 (the lake's version) and networknt json-schema-validator 2.0.8 (the MCP SDK's own) are managed.
+  - **Carried from the S9 gate.**
+    - A shred during a bulk load waits at most 5 s for the term lock, then rolls back and retries; it fails in one sentence after 6 attempts (`ShredDuringBulkLoadTest`).
+    - Production checks every seeded username, not only the two built-in ones, against both published passwords. The bootstrap order is documented, including a database first started under production.
+    - Shredding also erases `llm_calls`.
 - **Scoped property paths (Sprint 9, lane B):**
   - **Compiler.** The PostgreSQL compiler answers SPARQL property paths (`/ | ^ * + ?`) as recursive SQL that applies the reader's scope and the statements' known time at every step, so a path never passes through a graph the reader cannot see.
     - A repeated path follows at most 8 steps and cycles end. When stopping at 8 leaves a further pair unreached, the answer is cut with `truncatedBy: DEPTH`, decided from rows in scope only.

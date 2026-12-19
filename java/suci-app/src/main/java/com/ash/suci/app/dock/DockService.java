@@ -34,6 +34,7 @@ import java.util.UUID;
  * <li>{@code resolve}: the ontology bindings in force where the Edition lives, as of its {@code committed_at} (never "now");</li>
  * <li>{@code extract}: Tier 1, deterministic;</li>
  * <li>{@code extract2}: Tier 2 entity mentions (GLiNER); off unless turned on for the subtree, then it records that it was skipped;</li>
+ * <li>{@code facts} (Sprint 10): quantities as data, a {@link DockStep} of its own; until one is registered it records that it was skipped;</li>
  * <li>{@code validate}: the front matter's data graph against the bound ontologies' SHACL shapes; an Edition that fails goes to the Hold
  * Shelf (the acquisition is HELD, the Edition QUARANTINED, nothing further is queued);</li>
  * <li>{@code graph}: the Edition graph with its provenance, through the graph store's transactional writer, in the step's own
@@ -41,16 +42,21 @@ import java.util.UUID;
  * <li>{@code route}: the Edition's slices of the Domain KGs that route an ontology it was validated against ({@code DomainRouter}), through
  * the graph store's transactional writer, in the step's own transaction as the graph step;</li>
  * <li>{@code index} (Sprint 11): planned;</li>
- * <li>{@code publish}: the Edition's PUBLISHED event (RELEASED, for one revalidated off the Hold Shelf); the acquisition is done.</li>
+ * <li>{@code publish}: the Edition's PUBLISHED event (RELEASED, for one revalidated off the Hold Shelf); the acquisition is done. In the
+ * same transaction it queues the after-publish jobs ({@link DockJob}) the Edition wants, which never hold publication back.</li>
  * </ol>
+ *
+ * <p>Steps and jobs in files of their own are registered at start ({@link #register}): a lane adds one without editing this class.
  */
 public final class DockService {
 
     /** The saga's steps, in order, with the sprint that builds each one not built yet. */
     public static final Map<String, String> STEPS = steps();
     /** The steps this release runs after the commit, in order. */
-    static final List<String> QUEUED = List.of("resolve", "extract", "extract2", "validate", "graph", "route", "publish");
-    /** The steps that do not need the gate. */
+    static final List<String> QUEUED = List.of("resolve", "extract", "extract2", "facts", "validate", "graph", "route", "publish");
+    /** The steps built into this class (the others are {@link DockStep}s). */
+    private static final java.util.Set<String> BUILT_IN = java.util.Set.of("resolve", "extract", "extract2", "validate", "graph", "route", "publish");
+    /** The built-in steps that do not need the gate. */
     private static final java.util.Set<String> NO_GATE = java.util.Set.of("extract", "extract2", "route", "publish");
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -61,6 +67,7 @@ public final class DockService {
         m.put("resolve", null);
         m.put("extract", null);
         m.put("extract2", null);
+        m.put("facts", null);
         m.put("validate", null);
         m.put("graph", null);
         m.put("route", null);
@@ -77,6 +84,9 @@ public final class DockService {
     };
     private volatile Gate gate;
     private volatile Tier2Step tier2;
+    private final Map<String, DockStep> steps = new java.util.concurrent.ConcurrentHashMap<>(Map.of("facts", stub("facts")));
+    private final Map<String, DockJob> jobs = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
+            DockJob.LAKE_TABLES, unwanted(DockJob.LAKE_TABLES), DockJob.EXTRACT3, unwanted(DockJob.EXTRACT3)));
 
     public DockService(EditionService editions, PgDock dock, Tier1 tier1, String nodeId) {
         this.editions = editions;
@@ -104,6 +114,73 @@ public final class DockService {
     /** Wired at start (Tier2Configuration) when a subtree turns Tier 2 on; until then, and elsewhere, the extract2 step is skipped. */
     public void tier2(Tier2Step step) {
         this.tier2 = step;
+    }
+
+    /**
+     * Registers steps and jobs built in files of their own (at start, before the workers run). A step must be one the saga names and not
+     * one built into this class; registering one replaces its stub. A job replaces the stub of its kind, or adds a kind.
+     */
+    public void register(java.util.Collection<? extends DockStep> more, java.util.Collection<? extends DockJob> moreJobs) {
+        for (DockStep st : more) {
+            if (!QUEUED.contains(st.name()) || BUILT_IN.contains(st.name())) {
+                throw new IllegalArgumentException("the saga has no step " + st.name() + " to be provided by a DockStep");
+            }
+            steps.put(st.name(), st);
+        }
+        for (DockJob j : moreJobs) {
+            if (PgDock.KIND.equals(j.kind())) {
+                throw new IllegalArgumentException("a job cannot be named " + PgDock.KIND);
+            }
+            jobs.put(j.kind(), j);
+        }
+    }
+
+    /** The work_queue kinds this node's workers claim: saga steps and every known job. */
+    public List<String> kinds() {
+        List<String> out = new ArrayList<>();
+        out.add(PgDock.KIND);
+        jobs.keySet().stream().sorted().forEach(out::add);
+        return out;
+    }
+
+    /** The step this node runs for {@code name} (a registered one, or the stub), if the saga names it as a DockStep. */
+    Optional<DockStep> step(String name) {
+        return Optional.ofNullable(steps.get(name));
+    }
+
+    /** A step the saga names but nobody built yet: recorded as skipped, so the saga's record shows every step. */
+    static DockStep stub(String name) {
+        return new DockStep() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public boolean run(Context ctx) {
+                return ctx.skipped(name + " is not built on this node");
+            }
+        };
+    }
+
+    /** A job kind nobody built yet: no Edition wants it, so nothing is queued. */
+    static DockJob unwanted(String kind) {
+        return new DockJob() {
+            @Override
+            public String kind() {
+                return kind;
+            }
+
+            @Override
+            public boolean wanted(PgEditions.Card card) {
+                return false;
+            }
+
+            @Override
+            public void run(Context ctx) {
+                throw ctx.permanent("The job " + kind + " is not built on this node.");
+            }
+        };
     }
 
     /** Work was queued outside a step (the Hold Shelf): this node's workers look at once. */
@@ -207,11 +284,15 @@ public final class DockService {
         String next = at + 1 < QUEUED.size() ? QUEUED.get(at + 1) : null;
         PgEditions.Card card = editions.card(cardId).orElseThrow(() -> new Permanent("no card " + cardId));
         Gate g = gate;
-        if (g == null && !NO_GATE.contains(step)) {
+        DockStep provided = BUILT_IN.contains(step) ? null : steps.get(step);
+        if (g == null && (provided != null ? provided.needsGate() : !NO_GATE.contains(step))) {
             throw new IllegalStateException("the Dock's gate is not wired yet");   // retried: wiring finishes as the node starts
         }
         dock.started(acquisition, step, nodeId);
         String acquiredBy = dock.acquisitionOf(cardId).map(PgDock.Acquisition::acquiredBy).orElse("dock");
+        if (provided != null) {
+            return provided.run(new StepContext(work, acquisition, card, acquiredBy, provided.needsGate() ? g : null, step, next));
+        }
         return switch (step) {
             case "resolve" -> dock.finish(work, nodeId, acquisition, cardId, "resolve",
                     Gate.resolveDetail(g.resolve(card.volume(), card.committedAt())), c -> {
@@ -271,6 +352,10 @@ public final class DockService {
                 });
                 String ev = json(evDetail);
                 String releaser = curator.map(r -> r[1]).orElse(acquiredBy);
+                List<String> after = jobs.values().stream().filter(j -> j.wanted(card)).map(DockJob::kind).sorted().toList();
+                if (!after.isEmpty()) {
+                    detail.put("jobs", after);
+                }
                 yield dock.finish(work, nodeId, acquisition, cardId, "publish", json(detail), c -> {
                     switch (how) {
                         case PUBLISH -> PgDock.published(c, cardId, acquiredBy, ev);
@@ -278,10 +363,149 @@ public final class DockService {
                         case NONE -> {
                         }
                     }
+                    for (String kind : after) {
+                        PgDock.enqueueJob(c, kind, cardId);
+                    }
                 }, next);
             }
             default -> throw new Permanent("unknown step " + step);
         };
+    }
+
+    /** Does one claimed after-publish job. */
+    void runJob(PgDock.Work work) {
+        JsonNode p = parse(work.payloadJson());
+        UUID cardId = UUID.fromString(p.path("card").asText());
+        DockJob job = jobs.get(work.kind());
+        if (job == null) {
+            throw new Permanent("there is no job " + work.kind() + " on this node");
+        }
+        PgEditions.Card card = editions.card(cardId).orElseThrow(() -> new Permanent("no card " + cardId));
+        job.run(new DockJob.Context() {
+            @Override
+            public PgDock.Work work() {
+                return work;
+            }
+
+            @Override
+            public PgEditions.Card card() {
+                return card;
+            }
+
+            @Override
+            public String nodeId() {
+                return nodeId;
+            }
+
+            @Override
+            public EditionService.Opened open() {
+                return opened(card);
+            }
+
+            @Override
+            public void done(PgDock.Results results) {
+                dock.jobDone(work, nodeId, c -> {
+                    keyActive(c, card);
+                    results.write(c);
+                });
+            }
+
+            @Override
+            public RuntimeException permanent(String message) {
+                return new Permanent(message);
+            }
+        });
+    }
+
+    /** The Edition's content, every check again; a failed check or a shredded Edition fails the work for good. */
+    private EditionService.Opened opened(PgEditions.Card card) {
+        try {
+            return editions.open(card);
+        } catch (SuciException e) {
+            if (e.errorCode() == ErrorCode.INTEGRITY || e.errorCode() == ErrorCode.GONE) {
+                throw new Permanent(e.getMessage());
+            }
+            throw e;
+        }
+    }
+
+    /** What a {@link DockStep} sees. */
+    private final class StepContext implements DockStep.Context {
+        private final PgDock.Work work;
+        private final UUID acquisition;
+        private final PgEditions.Card card;
+        private final String acquiredBy;
+        private final Gate gate;
+        private final String step;
+        private final String next;
+
+        StepContext(PgDock.Work work, UUID acquisition, PgEditions.Card card, String acquiredBy, Gate gate, String step, String next) {
+            this.work = work;
+            this.acquisition = acquisition;
+            this.card = card;
+            this.acquiredBy = acquiredBy;
+            this.gate = gate;
+            this.step = step;
+            this.next = next;
+        }
+
+        @Override
+        public PgDock.Work work() {
+            return work;
+        }
+
+        @Override
+        public UUID acquisition() {
+            return acquisition;
+        }
+
+        @Override
+        public PgEditions.Card card() {
+            return card;
+        }
+
+        @Override
+        public String acquiredBy() {
+            return acquiredBy;
+        }
+
+        @Override
+        public String nodeId() {
+            return nodeId;
+        }
+
+        @Override
+        public Gate gate() {
+            return gate;
+        }
+
+        @Override
+        public EditionService.Opened open() {
+            return opened(card);
+        }
+
+        @Override
+        public Optional<String> detail(String earlier) {
+            return dock.stepDetail(card.cardId(), earlier);
+        }
+
+        @Override
+        public boolean finish(String detailJson, PgDock.Results results) {
+            return dock.finish(work, nodeId, acquisition, card.cardId(), step, detailJson, c -> {
+                keyActive(c, card);
+                results.write(c);
+            }, next);
+        }
+
+        @Override
+        public boolean skipped(String why) {
+            return DockService.this.skipped(work, acquisition, card.cardId(), step, why, next);
+        }
+
+        @Override
+        public RuntimeException permanent(String message) {
+            return new Permanent(message);
+        }
     }
 
     /**

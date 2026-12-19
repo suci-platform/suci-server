@@ -8,12 +8,12 @@ import com.ash.suci.graph.spi.GraphChange;
 import com.ash.suci.graph.spi.GraphException;
 import com.ash.suci.graph.spi.GraphPosition;
 import com.ash.suci.graph.spi.GraphWriter;
+import com.ash.suci.persistence.OutboxCursor;
 import com.ash.suci.persistence.PgCluster;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,12 +27,9 @@ import org.slf4j.LoggerFactory;
  * {@code graph-writer} lease runs it; every batch is one transaction that holds a share lock on the lease row, so the lease cannot change
  * hands under it, and it advances {@code graph_positions} only while its fencing token is the newest recorded.
  *
- * <p><b>Order and the late commit.</b> Positions are taken before commit, so a lower position can commit after a higher one. The relay
- * reads only rows whose transaction is older than every transaction still running ({@code tx_id < pg_snapshot_xmin(pg_current_snapshot())}).
- * That alone is not enough: a transaction may get its transaction id before another and its outbox position after it, so a committed
- * row can be older than a running one while a lower position is still on its way. So the relay also demands that positions are
- * contiguous. A gap is waited out until every transaction that was running when the gap was first seen has ended; a gap that is still
- * there then is a rolled-back transaction's, and is passed over.
+ * <p><b>Order and the late commit.</b> Positions are taken before commit, so a lower position can commit after a higher one: the relay
+ * reads through an {@link OutboxCursor}, which passes only settled rows in contiguous positions and waits out a gap until it is proven to
+ * be a rolled-back transaction's.
  *
  * <p><b>Once.</b> The store records each change id it has applied and skips repeats, so the one window left (applied, then this node dies
  * before recording the position) re-sends changes the store ignores; the successor resumes from the recorded position.
@@ -53,10 +50,8 @@ public final class GraphOutboxRelay {
     private final String nodeId;
     private final int batch;
     private final Duration ttl;
-    // The gap being waited out: its position and the transaction id that settles it (every transaction below it has ended). They are
-    // kept together so that a barrier taken for one gap is never used to pass another.
-    private Long gapPosition;
-    private Long gapBarrier;
+    private final OutboxCursor<Row> cursor = new OutboxCursor<>("graph_outbox", "change_id, kind, graph_iri, body",
+            rs -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getBytes(5)));
     // A row that cannot be decoded is not passed over (the store would silently miss a change): the relay stops just before it, says so
     // once as an alert, and keeps the normal cadence instead of failing every tick.
     static final int UNREADABLE_ALERT_AFTER = 3;
@@ -128,30 +123,9 @@ public final class GraphOutboxRelay {
                         }
                     }
                 }
-                long[] before = snapshot(c);
-                List<Row> rows = read(c, last);
                 List<Row> send = new ArrayList<>();
-                long expected = last + 1;
-                boolean gapSeen = false;
-                for (Row r : rows) {
-                    if (r.position != expected) {
-                        gapSeen = true;
-                        if (gapPosition == null || gapPosition != expected) {
-                            gapPosition = expected;
-                            gapBarrier = snapshot(c)[1];
-                            break;
-                        }
-                        if (before[0] < gapBarrier) {
-                            break;
-                        }
-                        clearGap();
-                        gapSeen = false;
-                    }
-                    send.add(r);
-                    expected = r.position + 1;
-                }
-                if (!gapSeen) {
-                    clearGap();
+                for (OutboxCursor.Entry<Row> e : cursor.next(c, last, batch)) {
+                    send.add(e.row());
                 }
                 List<GraphChange> changes = new ArrayList<>();
                 List<Row> decoded = new ArrayList<>();
@@ -211,8 +185,7 @@ public final class GraphOutboxRelay {
     }
 
     private void clearGap() {
-        gapPosition = null;
-        gapBarrier = null;
+        cursor.reset();
     }
 
     private void unreadable(Row r, RuntimeException e) {
@@ -229,30 +202,6 @@ public final class GraphOutboxRelay {
         }
     }
 
-    /** {xmin, xmax} of a fresh snapshot: everything below xmin has ended; everything below xmax has begun. */
-    private static long[] snapshot(Connection c) throws SQLException {
-        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
-                "SELECT pg_snapshot_xmin(pg_current_snapshot())::text, pg_snapshot_xmax(pg_current_snapshot())::text")) {
-            rs.next();
-            return new long[] {Long.parseLong(rs.getString(1)), Long.parseLong(rs.getString(2))};
-        }
-    }
-
     private record Row(long position, String changeId, String kind, String graphIri, byte[] body) {
-    }
-
-    private List<Row> read(Connection c, long after) throws SQLException {
-        List<Row> out = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT position, change_id, kind, graph_iri, body FROM graph_outbox "
-                + "WHERE position > ? AND tx_id < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY position LIMIT ?")) {
-            ps.setLong(1, after);
-            ps.setInt(2, batch);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getBytes(5)));
-                }
-            }
-        }
-        return out;
     }
 }

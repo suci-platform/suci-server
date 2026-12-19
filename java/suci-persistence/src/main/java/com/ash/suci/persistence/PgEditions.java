@@ -352,7 +352,7 @@ public final class PgEditions {
     /** Whether a reader sees this Edition now: it is the one in effect for its document (not yet in effect, expired or replaced: no). */
     public boolean readerSees(UUID cardId) {
         return tx(c -> {
-            try (PreparedStatement ps = c.prepareStatement("SELECT reader_edition(volume_node_id, now(), now()) = card_id FROM catalog_cards WHERE card_id = ?")) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT " + ReaderSql.editionNow("volume_node_id") + " = card_id FROM catalog_cards WHERE card_id = ?")) {
                 bind(ps, cardId);
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next() && rs.getBoolean(1);

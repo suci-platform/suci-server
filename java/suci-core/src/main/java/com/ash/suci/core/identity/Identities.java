@@ -46,6 +46,14 @@ public interface Identities {
      */
     boolean seedAccountsIfEmpty(java.util.List<SeedAccount> accounts);
 
+    /**
+     * The usernames ever created by {@link #seedAccountsIfEmpty}, whatever names the configuration gave them (S9 gate 11): production
+     * checks each of them, not only the two built-in names, for the published passwords.
+     */
+    default java.util.List<String> seededUsernames() {
+        return java.util.List.of();
+    }
+
     /** Whether the account still signs in with this password (the production profile refuses published passwords). */
     default boolean signsInWith(String username, String password) {
         return verify(username, password).isPresent();

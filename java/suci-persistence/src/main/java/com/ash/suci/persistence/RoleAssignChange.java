@@ -109,9 +109,6 @@ public final class RoleAssignChange implements ChangeHandler {
         Applying change = ChangeHandler.applying(c);
         // a refusal here (separation of duties, a principal gone) fails the change with its own sentence
         PgAccessControl.assign(c, principal(p), role(p), scope(payloadJson), Instant.now(), approver, change.changeId());
-        try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-            ps.execute();
-        }
     }
 
     /** What the principal holds now, one {@code role @ scope} line each, for the approver's diff. */

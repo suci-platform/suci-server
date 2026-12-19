@@ -498,7 +498,8 @@ class HoldShelfServerTest {
         assertTrue(Integer.parseInt(sql("SELECT count(*) FROM suci.extractions WHERE card_id IN " + cards).getFirst()) > 0, "the Dock extracted both");
         // what later tiers and the index write, so the shred is shown to reach them too
         try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO suci.facts (card_id, predicate, value, currency, span_ref) VALUES ('" + okCard + "', 'limit', 5000000, 'EUR', 'char=0,9')");
+            st.execute("INSERT INTO suci.facts (card_id, tier, ordinal, kind, value, value_text, currency, span_ref, extractor) VALUES ('" + okCard
+                    + "', 1, 0, 'LIMIT', 5000000, 'EUR 5,000,000', 'EUR', 'char=0,9', 'test')");
             st.execute("INSERT INTO suci.catalog_chunks (chunk_id, card_id, ltree_path, edition_graph, heading, content) SELECT 'ch-" + okCard + "', '" + okCard
                     + "', ltree_path, '" + okGraph + "', 'Credit Policy', 'A secret that conforms.' FROM suci.library_nodes WHERE call_number = '" + v + "'");
             st.execute("INSERT INTO suci.chunk_vectors (chunk_id, model_id, embedding) VALUES ('ch-" + okCard + "', 'emb-test', '[0.1,0.2,0.3]')");
