@@ -23,13 +23,13 @@ public interface AccessControl {
     /** The principal joins a group from {@code validFrom}. Refused if the group is not a GROUP, or it would make a cycle. */
     void addMember(String groupId, String memberId, Instant validFrom);
 
-    /** The membership ends at {@code validTo} (a leaver). The past keeps it. */
+    /** The membership ends at {@code validTo} (a leaver); null: now, by the database's clock (what caches compare with). The past keeps it. */
     void endMembership(String groupId, String memberId, Instant validTo);
 
     /** Stores an ACL line; returns it with its id. The node must exist. */
     AclEntry grant(AclEntry entry);
 
-    /** Ends an ACL line at {@code validTo}, recording who and why. */
+    /** Ends an ACL line at {@code validTo} (null: now, by the database's clock), recording who and why. */
     void endGrant(UUID aclId, Instant validTo, String by, String reason);
 
     /**
@@ -57,7 +57,7 @@ public interface AccessControl {
     /** Who holds the role (directly) at that point. */
     Set<String> holders(String roleId, AsOf asOf);
 
-    /** Ends a role assignment at {@code validTo}. */
+    /** Ends a role assignment at {@code validTo} (null: now, by the database's clock). */
     void endRole(UUID assignmentId, Instant validTo, String by);
 
     /** The principal's Library Card for one permission at one point (see the class comment). */

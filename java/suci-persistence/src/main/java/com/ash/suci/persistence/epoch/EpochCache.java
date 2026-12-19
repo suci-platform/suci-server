@@ -94,8 +94,8 @@ public final class EpochCache<K, V> {
                 hits++;
                 return e.value();
             }
-            if (e != null) {
-                entries.remove(key);
+            if (e != null && stale(e, reading)) {
+                entries.remove(key);         // an older reading only misses: the entry may still serve newer ones
             }
             misses++;
         }
@@ -136,6 +136,16 @@ public final class EpochCache<K, V> {
      */
     void controlSkipCheck(boolean skip) {
         this.controlSkipCheck = skip;
+    }
+
+    /** Removes the entry for {@code key}, if any (a caller bounding its own share of the cache). */
+    public synchronized void remove(K key) {
+        entries.remove(key);
+    }
+
+    /** Dead for every reading from now on: an epoch moved, or the database clock has reached its boundary. */
+    private boolean stale(Slot<V> e, Reading r) {
+        return !r.sameAs(e.tag(), dependsOn) || (e.validUntil() != null && !r.dbNow().isBefore(e.validUntil()));
     }
 
     private boolean holds(Slot<V> e, Reading r) {

@@ -96,11 +96,34 @@ public class NodeLifecycle {
         }
     }
 
+    /** How long shutdown waits to remove this node's row. */
+    static final long LEAVE_WAIT_MS = 2_000;
+
+    /**
+     * Removes this node's row at shutdown, waiting at most {@value #LEAVE_WAIT_MS} ms. Leaving is a courtesy: a node that does not leave is
+     * reaped by the others once its heartbeat is stale. Without the bound, a database that is already gone held shutdown for the pool's
+     * whole connection timeout.
+     */
     @EventListener(ContextClosedEvent.class)
     public void leave() {
         if (joined) {
             joined = false;
-            cluster.leave(config.node().id());
+            String id = config.node().id();
+            Thread t = Thread.ofPlatform().daemon().name("suci-node-leave").start(() -> {
+                try {
+                    cluster.leave(id);
+                } catch (RuntimeException e) {
+                    LOG.warn("node {} could not leave the cluster; the others reap it: {}", id, e.getMessage());
+                }
+            });
+            try {
+                t.join(LEAVE_WAIT_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (t.isAlive()) {
+                LOG.warn("node {} did not leave the cluster within {} ms; the others reap it", id, LEAVE_WAIT_MS);
+            }
         }
     }
 }

@@ -39,6 +39,11 @@ import org.roaringbitmap.buffer.ImmutableRoaringBitmap;
  * applied, and no time boundary has passed. {@link #usable} checks that, and also that the epoch listener is up (fail closed). Consumers read
  * the head and {@code now()} in the same statement as their own confirm step ({@link #HEAD_AND_NOW} shows the expressions) and use SQL
  * otherwise; nothing here is ever the leak boundary on its own.
+ *
+ * <p><b>Rules for consumers.</b> {@link #current} answering {@code Optional.empty()}, or {@link #usable} answering false, means "ask SQL": the
+ * condition is {@code ReaderSql.publishedNow}, never this bitmap. A bitmap is exact only for the statement whose head and {@code now()}
+ * were checked; it must not be combined with rows read in a later snapshot (another statement, another transaction) unless those rows go
+ * through the SQL confirm step, which applies the publication rule again at that statement's {@code now()}.
  */
 public final class VisibleNow implements AutoCloseable {
 
@@ -86,6 +91,8 @@ public final class VisibleNow implements AutoCloseable {
     private Instant computedAt = Instant.EPOCH;
     private boolean modified = true;
     private boolean failing;
+    /** Rounds that failed and forced a full recompute (tests). */
+    volatile long failedRounds;
     private Thread thread;
 
     private record Due(Instant at, UUID volume) implements Comparable<Due> {
@@ -190,8 +197,23 @@ public final class VisibleNow implements AutoCloseable {
         }
     }
 
-    /** One round: catch up with the log, then with the clock, then publish. Returns how long the worker may sleep. */
+    /**
+     * One round: catch up with the log, then with the clock, then publish. Returns how long the worker may sleep. A round that fails has
+     * already taken due boundaries off the queue and may have changed some documents' bits, so the next round starts from a full recompute,
+     * which rebuilds the bits, the documents and the queue together; until then the view published last stays, and it is unusable past its
+     * own boundary.
+     */
     long step() throws SQLException {
+        try {
+            return round();
+        } catch (SQLException | RuntimeException e) {
+            lastFull = null;
+            failedRounds++;
+            throw e;
+        }
+    }
+
+    private long round() throws SQLException {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(true);
             if (lastFull == null) {

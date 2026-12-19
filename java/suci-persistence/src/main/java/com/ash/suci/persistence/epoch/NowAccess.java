@@ -17,6 +17,8 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
 
@@ -39,6 +41,12 @@ public final class NowAccess {
     public static final Set<String> DEPENDS_ON = Set.of(Epochs.ACL, Epochs.LIBRARY_CARD_SCOPE);
 
     static final int MAX_GROUP_DEPTH = 16;
+
+    /**
+     * Node-keyed entries (permissions and roles at a node) kept per principal: the nodes are the caller's to name, so without a bound of
+     * its own one principal asking about many nodes would push everyone else's entries out.
+     */
+    public static final int NODES_PER_PRINCIPAL = 256;
 
     private static final String CURRENT = " AND (%1$s.tx_to IS NULL OR %1$s.tx_to > ?) ";
     private static final String TIMES = "(VALUES (%1$s.valid_from), (%1$s.valid_to), (%1$s.tx_from), (%1$s.tx_to)) v(t)";
@@ -65,6 +73,8 @@ public final class NowAccess {
     final EpochCache<NodeKey, Set<String>> permissions;
     final EpochCache<NodeKey, Set<String>> roles;
     final EpochCache<String, Set<String>> installation;
+    /** Per principal, the nodes it asked about, least recently asked first. */
+    private final Map<String, LinkedHashMap<CallNumber, Boolean>> asked;
 
     public NowAccess(AccessControl access, DataSource ds, EpochClock clock, int maxEntries) {
         this.access = access;
@@ -75,6 +85,12 @@ public final class NowAccess {
         this.permissions = new EpochCache<>("permissions-at", clock, DEPENDS_ON, maxEntries);
         this.roles = new EpochCache<>("roles-at", clock, DEPENDS_ON, maxEntries);
         this.installation = new EpochCache<>("installation-permissions", clock, DEPENDS_ON, maxEntries);
+        this.asked = new LinkedHashMap<>(256, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, LinkedHashMap<CallNumber, Boolean>> eldest) {
+                return size() > maxEntries;          // a principal no longer tracked keeps its entries under the caches' own bound
+            }
+        };
     }
 
     public EpochClock clock() {
@@ -98,6 +114,7 @@ public final class NowAccess {
 
     /** {@link AccessControl#permissionsAt} at the reading. */
     public Set<String> permissionsAt(Reading r, String principal, CallNumber node) {
+        asked(principal, node);
         return permissions.get(r, new NodeKey(principal, node), x -> new EpochCache.Computed<>(Set.copyOf(access.permissionsAt(principal, node, at(x))),
                 boundary(x, principal)));
     }
@@ -108,6 +125,7 @@ public final class NowAccess {
 
     /** {@link AccessControl#rolesAt} at the reading. */
     public Set<String> rolesAt(Reading r, String principal, CallNumber node) {
+        asked(principal, node);
         return roles.get(r, new NodeKey(principal, node), x -> new EpochCache.Computed<>(Set.copyOf(access.rolesAt(principal, node, at(x))),
                 boundary(x, principal)));
     }
@@ -136,6 +154,23 @@ public final class NowAccess {
             }
         }
         return min;
+    }
+
+    /** Records that {@code principal} asked about {@code node}; past {@link #NODES_PER_PRINCIPAL} its least recent node's entries go. */
+    private void asked(String principal, CallNumber node) {
+        CallNumber dropped = null;
+        synchronized (asked) {
+            LinkedHashMap<CallNumber, Boolean> nodes = asked.computeIfAbsent(principal, k -> new LinkedHashMap<>(16, 0.75f, true));
+            nodes.put(node, Boolean.TRUE);
+            if (nodes.size() > NODES_PER_PRINCIPAL) {
+                dropped = nodes.keySet().iterator().next();
+                nodes.remove(dropped);
+            }
+        }
+        if (dropped != null) {
+            permissions.remove(new NodeKey(principal, dropped));
+            roles.remove(new NodeKey(principal, dropped));
+        }
     }
 
     /** The access point a reading stands for: valid and known at the database's {@code now()}. */

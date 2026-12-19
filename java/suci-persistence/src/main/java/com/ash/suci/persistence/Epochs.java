@@ -35,8 +35,8 @@ public final class Epochs {
     }
 
     /**
-     * What changes of a table count. {@code columns}: when not empty, an UPDATE counts only when it sets one of them (a new library node
-     * changes nobody's scope; {@code last_used_at} is written on every call with a key).
+     * What changes of a table count. {@code columns}: when not empty, an UPDATE counts only when it sets one of them (a new Wing, Stack or
+     * Volume changes nobody's scope, and a new Library is {@link #ROW_WATCH}'s; {@code last_used_at} is written on every call with a key).
      */
     public record Watch(Set<Event> events, List<String> columns) {
         public Watch {
@@ -49,6 +49,20 @@ public final class Epochs {
 
     /** Each watched table and the statements that count. */
     public static final Map<String, Watch> WATCH;
+
+    /**
+     * A row trigger that bumps only when a row meets a condition (an INSERT the statement trigger cannot judge): {@code when} is the
+     * trigger's WHEN condition as PostgreSQL prints it, {@code epochs} what it bumps (a subset of what the table's epochs depend on).
+     */
+    public record RowWatch(Event event, String when, Set<String> epochs) {
+        public RowWatch {
+            epochs = Collections.unmodifiableSet(new TreeSet<>(epochs));
+        }
+    }
+
+    /** Conditional row triggers, by table: a new LIBRARY node, which an installation-wide role covers at once. */
+    public static final Map<String, RowWatch> ROW_WATCH = Map.of("library_nodes",
+            new RowWatch(Event.INSERT, "(new.node_type = 'LIBRARY'::text)", Set.of("acl", "library-card-scope")));
 
     /** Each epoch, in name order, and the tables it depends on. */
     public static final Map<String, Set<String>> DEPENDS_ON;

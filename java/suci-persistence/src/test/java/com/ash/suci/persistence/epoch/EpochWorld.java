@@ -136,6 +136,7 @@ final class EpochWorld implements AutoCloseable {
         Properties p = new Properties();
         p.setProperty("user", user);
         p.setProperty("password", password);
+        p.setProperty("socketTimeout", "30");
         p.setProperty("currentSchema", "suci");
         p.setProperty("ApplicationName", "suci-epochs-" + id);
         return DriverManager.getConnection(url, p);

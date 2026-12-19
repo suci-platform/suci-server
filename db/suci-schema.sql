@@ -1372,6 +1372,11 @@ BEGIN
                    t.tbl || '_epochs', t.events, t.tbl, t.epochs);
   END LOOP;
 END $$;
+-- A new Library is the one new node that changes someone's scope: a role held over the whole installation (the empty path) covers every
+-- Library, so its holders reach the new one. A row trigger with a condition, because a statement trigger cannot see node_type and a
+-- bump per new Wing, Stack or Volume would make every ingest wait on one row; bump_epoch still moves each epoch once per transaction.
+CREATE TRIGGER library_nodes_library_epochs AFTER INSERT ON library_nodes FOR EACH ROW WHEN (NEW.node_type = 'LIBRARY')
+  EXECUTE FUNCTION epochs_bump('acl', 'library-card-scope');
 
 -- Progress streams (SSE): stored events, so a client resumes on any node from Last-Event-ID
 CREATE TABLE progress_events (

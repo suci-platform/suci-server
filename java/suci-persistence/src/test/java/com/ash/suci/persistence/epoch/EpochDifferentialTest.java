@@ -248,6 +248,83 @@ class EpochDifferentialTest {
         assertEquals(List.of(), leaks.size() > 5 ? leaks.subList(0, 5) : leaks);
     }
 
+    /**
+     * VisibleNow's connections are terminated from the server side again and again while document windows open and shut every few hundred
+     * milliseconds: a round that fails after taking due boundaries off its queue must never leave a view that is usable and wrong.
+     */
+    @Test
+    void aFailedRoundAtAWindowBoundaryNeverLeavesAUsableWrongView() throws Exception {
+        EpochWorld.Node v = world.node("vkill", true);
+        try {
+            assertTrue(v.clock.awaitListening(10_000));
+            Random rnd = new Random(SEED + 3);
+            try (Connection c = world.ds.getConnection()) {
+                for (UUID vol : world.volumes) {
+                    int ver = versions.merge(vol, 1, Integer::sum);
+                    event(c, card(c, vol, ver, null, null), "PUBLISHED");
+                }
+            }
+            AtomicBoolean stop = new AtomicBoolean();
+            AtomicLong kills = new AtomicLong();
+            Thread killer = Thread.ofPlatform().start(() -> {
+                Random r = new Random();
+                while (!stop.get()) {
+                    try (Connection c = world.ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = 'suci-server/vkill' "
+                                    + "AND datname = current_database()")) {
+                        rs.next();
+                        kills.addAndGet(rs.getInt(1));
+                        Thread.sleep(20 + r.nextInt(150));
+                    } catch (Exception e) {
+                        return;
+                    }
+                }
+            });
+            long checked = 0, usable = 0;
+            List<String> wrong = new ArrayList<>();
+            long until = System.currentTimeMillis() + 8_000;
+            while (System.currentTimeMillis() < until) {
+                if (rnd.nextInt(4) == 0) {
+                    UUID vol = world.volumes.get(rnd.nextInt(world.volumes.size()));
+                    try (Connection c = world.ds.getConnection()) {
+                        c.setAutoCommit(false);
+                        try (PreparedStatement ps = c.prepareStatement("UPDATE volume_windows SET tx_to = now() WHERE volume_node_id = ? AND tx_to IS NULL")) {
+                            ps.setObject(1, vol);
+                            ps.executeUpdate();
+                        }
+                        try (PreparedStatement ps = c.prepareStatement("INSERT INTO volume_windows (volume_node_id, effective_at, expires_at, set_by) "
+                                + "VALUES (?, ?, ?, 'test')")) {
+                            Instant soon = Instant.now().plusMillis(100 + rnd.nextInt(600));
+                            ps.setObject(1, vol);
+                            ps.setObject(2, rnd.nextBoolean() ? ts(soon) : null);
+                            ps.setObject(3, rnd.nextBoolean() ? ts(soon.plusMillis(200 + rnd.nextInt(400))) : null);
+                            ps.executeUpdate();
+                        }
+                        c.commit();
+                    }
+                }
+                Visible p = visibleProbe(v, world.ds);
+                checked++;
+                if (p.usable) {
+                    usable++;
+                    if (!p.same) {
+                        wrong.add("VisibleNow " + p.cached + " but the database " + p.sql);
+                    }
+                }
+            }
+            stop.set(true);
+            killer.join();
+            long recovered = lag(v, world.ds);
+            System.out.println("epoch VisibleNow under kills: " + kills.get() + " backends terminated, " + v.visible.failedRounds + " failed rounds, " + checked
+                    + " probes, " + usable + " usable, " + wrong.size() + " wrong; usable again " + recovered + " ms after");
+            assertTrue(wrong.isEmpty(), "usable and wrong: " + (wrong.size() > 3 ? wrong.subList(0, 3) : wrong));
+            assertTrue(v.visible.failedRounds > 0, "rounds did fail, so the path was exercised");
+            assertTrue(recovered < 10_000, "it recovers once the kills stop");
+        } finally {
+            v.close();
+        }
+    }
+
     /** What failing closed costs: the same card-scope lookups with the listener up (cached) and down (every lookup computed). */
     @Test
     void failingClosedCostIsMeasured() throws Exception {
@@ -315,8 +392,13 @@ class EpochDifferentialTest {
 
     /** The view first, then one statement with the log head, the clock and the rule's answer: the order a consumer's confirm step uses. */
     static Visible visibleProbe(EpochWorld.Node n) throws SQLException {
+        return visibleProbe(n, n.ds);
+    }
+
+    /** {@link #visibleProbe(EpochWorld.Node)} with the statement on {@code ds} (another pool, when the node's own is being cut). */
+    static Visible visibleProbe(EpochWorld.Node n, javax.sql.DataSource ds) throws SQLException {
         VisibleNow.View v = n.visible.view();
-        try (Connection c = n.ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
                 "SELECT COALESCE((SELECT max(position) FROM publication_log), 0), now(), ARRAY(SELECT f.card_no FROM (" + VisibleNow.FULL + ") f ORDER BY 1)")) {
             rs.next();
             boolean usable = n.visible.usable(v, rs.getLong(1), rs.getObject(2, OffsetDateTime.class).toInstant());
@@ -334,9 +416,13 @@ class EpochDifferentialTest {
 
     /** Milliseconds until the node's VisibleNow is usable again. */
     static long lag(EpochWorld.Node n) throws Exception {
+        return lag(n, n.ds);
+    }
+
+    static long lag(EpochWorld.Node n, javax.sql.DataSource ds) throws Exception {
         long start = System.currentTimeMillis();
         while (System.currentTimeMillis() - start < 10_000) {
-            if (visibleProbe(n).usable) {
+            if (visibleProbe(n, ds).usable) {
                 break;
             }
             Thread.sleep(10);
@@ -378,14 +464,14 @@ class EpochDifferentialTest {
                 if (!openLines.isEmpty()) {
                     UUID id = openLines.remove(rnd.nextInt(openLines.size()));
                     openAllows.remove(id);
-                    tryRun(() -> world.direct.endGrant(id, rnd.nextBoolean() ? Instant.now() : soon, "root", "test"));
+                    tryRun(() -> world.direct.endGrant(id, rnd.nextBoolean() ? null : soon, "root", "test"));
                 }
             }
             case 4 -> tryRun(() -> addMember(GROUPS.get(rnd.nextInt(GROUPS.size())), PRINCIPALS.get(rnd.nextInt(PRINCIPALS.size())), from));
             case 5 -> {
                 if (!memberships.isEmpty()) {
                     String[] m = memberships.remove(rnd.nextInt(memberships.size()));
-                    tryRun(() -> world.direct.endMembership(m[0], m[1], rnd.nextBoolean() ? Instant.now() : soon));
+                    tryRun(() -> world.direct.endMembership(m[0], m[1], rnd.nextBoolean() ? null : soon));
                 }
             }
             case 6 -> tryRun(() -> {
@@ -395,7 +481,7 @@ class EpochDifferentialTest {
             case 7 -> {
                 if (!openRoles.isEmpty()) {
                     UUID id = openRoles.remove(rnd.nextInt(openRoles.size()));
-                    tryRun(() -> world.direct.endRole(id, rnd.nextBoolean() ? Instant.now() : soon, "root"));
+                    tryRun(() -> world.direct.endRole(id, rnd.nextBoolean() ? null : soon, "root"));
                 }
             }
             default -> move(rnd);
@@ -414,14 +500,14 @@ class EpochDifferentialTest {
                 if (!openAllows.isEmpty()) {
                     UUID id = openAllows.remove(rnd.nextInt(openAllows.size()));
                     openLines.remove(id);
-                    tryRun(() -> world.direct.endGrant(id, rnd.nextBoolean() ? Instant.now() : soon, "root", "test"));
+                    tryRun(() -> world.direct.endGrant(id, rnd.nextBoolean() ? null : soon, "root", "test"));
                 }
             }
             case 2 -> grant(GROUPS.get(rnd.nextInt(GROUPS.size())), nodes.get(rnd.nextInt(nodes.size())), Effect.DENY, Instant.now(), null);
             case 3 -> {
                 if (!openRoles.isEmpty()) {
                     UUID id = openRoles.remove(rnd.nextInt(openRoles.size()));
-                    tryRun(() -> world.direct.endRole(id, rnd.nextBoolean() ? Instant.now() : soon, "root"));
+                    tryRun(() -> world.direct.endRole(id, rnd.nextBoolean() ? null : soon, "root"));
                 }
             }
             default -> tryRun(() -> {

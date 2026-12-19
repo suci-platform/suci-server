@@ -84,10 +84,10 @@ public final class PgAccessControl implements AccessControl {
     public void endMembership(String groupId, String memberId, Instant validTo) {
         tx(c -> {
             int n = run(c, "WITH old AS (UPDATE group_members SET tx_to = now() WHERE group_id = ? AND member_id = ? AND tx_to IS NULL AND valid_to IS NULL "
-                    + "AND valid_from < ? RETURNING *) INSERT INTO group_members (group_id, member_id, valid_from, valid_to, source) "
-                    + "SELECT group_id, member_id, valid_from, ?, source FROM old", groupId, memberId, ts(validTo), ts(validTo));
+                    + "AND valid_from < COALESCE(?::timestamptz, now()) RETURNING *) INSERT INTO group_members (group_id, member_id, valid_from, valid_to, source) "
+                    + "SELECT group_id, member_id, valid_from, COALESCE(?::timestamptz, now()), source FROM old", groupId, memberId, ts(validTo), ts(validTo));
             if (n != 1) {
-                throw new AccessException("no open membership of " + memberId + " in " + groupId + " starting before " + validTo);
+                throw new AccessException("no open membership of " + memberId + " in " + groupId + " starting before " + (validTo == null ? "now" : validTo));
             }
             return null;
         });
@@ -117,12 +117,12 @@ public final class PgAccessControl implements AccessControl {
     public void endGrant(UUID aclId, Instant validTo, String by, String reason) {
         tx(c -> {
             int n = run(c, "WITH old AS (UPDATE library_acl_history SET tx_to = now() WHERE acl_event_id = ? AND tx_to IS NULL "
-                    + "AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?) RETURNING *) "
+                    + "AND valid_from < COALESCE(?::timestamptz, now()) AND (valid_to IS NULL OR valid_to > COALESCE(?::timestamptz, now())) RETURNING *) "
                     + "INSERT INTO library_acl_history (node_id, principal_id, permission, effect, purpose, valid_from, valid_to, granted_by, reason) "
-                    + "SELECT node_id, principal_id, permission, effect, purpose, valid_from, ?, ?, ? FROM old",
+                    + "SELECT node_id, principal_id, permission, effect, purpose, valid_from, COALESCE(?::timestamptz, now()), ?, ? FROM old",
                     aclId, ts(validTo), ts(validTo), ts(validTo), by, reason);
             if (n != 1) {
-                throw new AccessException("no current ACL line " + aclId + " that is open at " + validTo);
+                throw new AccessException("no current ACL line " + aclId + " that is open at " + (validTo == null ? "now" : validTo));
             }
             return null;
         });
@@ -285,11 +285,11 @@ public final class PgAccessControl implements AccessControl {
     public void endRole(UUID assignmentId, Instant validTo, String by) {
         tx(c -> {
             int n = run(c, "WITH old AS (UPDATE role_assignments SET tx_to = now() WHERE assignment_id = ? AND tx_to IS NULL "
-                    + "AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?) RETURNING *) "
+                    + "AND valid_from < COALESCE(?::timestamptz, now()) AND (valid_to IS NULL OR valid_to > COALESCE(?::timestamptz, now())) RETURNING *) "
                     + "INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, valid_to, granted_by, change_id) "
-                    + "SELECT principal_id, role_id, scope_path, valid_from, ?, ?, change_id FROM old", assignmentId, ts(validTo), ts(validTo), ts(validTo), by);
+                    + "SELECT principal_id, role_id, scope_path, valid_from, COALESCE(?::timestamptz, now()), ?, change_id FROM old", assignmentId, ts(validTo), ts(validTo), ts(validTo), by);
             if (n != 1) {
-                throw new AccessException("no current role assignment " + assignmentId + " that is open at " + validTo);
+                throw new AccessException("no current role assignment " + assignmentId + " that is open at " + (validTo == null ? "now" : validTo));
             }
             return null;
         });

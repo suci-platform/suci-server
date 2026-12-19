@@ -271,7 +271,7 @@ public class PeopleController {
         if (!people.members(group).contains(member)) {
             throw new SuciException(ErrorCode.NOT_FOUND, member + " is not in " + group);
         }
-        access.endMembership(group, member, Instant.now());
+        access.endMembership(group, member, null);       // now by the database's clock, the one caches read
         audit.record(who, "group.remove", member + " from " + group, "ALLOWED", false);
         return one(group, p);
     }

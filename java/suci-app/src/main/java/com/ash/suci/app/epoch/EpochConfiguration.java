@@ -33,6 +33,7 @@ public class EpochConfiguration {
             if (db.password() != null) {
                 p.setProperty("password", db.password());
             }
+            p.setProperty("socketTimeout", "30");              // a ping that hangs on a silent socket fails within 30 s
             p.setProperty("currentSchema", SuciConfig.SCHEMA);
             p.setProperty("ApplicationName", "suci-epochs/" + config.node().id());
             p.setProperty("tcpKeepAlive", "true");
