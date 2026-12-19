@@ -66,6 +66,11 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **As-of replay of access, proved** (R1 gate): `AsOfReplayTest` writes a random history of about 120 changes (roles, ALLOW and DENY
+  lines, nested group memberships, back-dated and future-dated ends and corrections) and checks some 80,000 answers, at every
+  boundary and between, against a model that replays only what was recorded by the "known at" moment. 0 wrong over five seeds;
+  16 to 20% of the answers depend on when they were known, so an engine that ignored it would fail. A failure prints its seed
+  (`-Dsuci.replay.seed=…` replays it).
 - **Limits documented** (`docs/LIMITS.md`): every limit with its value, whether it can be changed, and why; where there is none, that is
   said. On the way: browsing follows nested groups as access control does (it stopped at one level); `/api/v1/stacks` gives
   `maxUploadBytes` on Volumes you may write, so the console states the server's limit rather than its own; the upload form no longer
