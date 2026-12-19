@@ -44,10 +44,15 @@ public final class PgAudit {
 
     /** Privileged reads since a point, newest first. */
     public List<Line> privileged(Instant since, int limit) {
+        return lines(since, true, limit);
+    }
+
+    /** The log since a point, newest first; only privileged lines when asked. */
+    public List<Line> lines(Instant since, boolean privilegedOnly, int limit) {
         List<Line> out = new ArrayList<>();
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT audit_id, at, principal_id, action, target, outcome, privileged, "
-                + "node_id FROM audit_log WHERE privileged AND at >= ? ORDER BY at DESC, audit_id DESC LIMIT ?")) {
-            bind(ps, ts(since), limit);
+                + "node_id FROM audit_log WHERE (privileged OR NOT ?) AND at >= ? ORDER BY at DESC, audit_id DESC LIMIT ?")) {
+            bind(ps, privilegedOnly, ts(since), limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new Line(rs.getLong(1), instant(rs, 2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),

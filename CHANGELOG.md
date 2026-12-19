@@ -55,6 +55,13 @@
   - **Privileged reads**: every content read is in the audit log; a read by a system-admin is flagged (`audit_log.privileged`) and listed at
     `GET /api/v1/admin/audit/privileged` for compliance officers and auditors.
   - Production warns when fewer than two people hold system-admin.
+- **Platform roles need role.manage over the whole installation**: a system-admin of one Library may not grant them
+  (`AccessControl.installationPermissions`).
+- For the console's Admin pages: `GET /api/v1/admin/roles?at=` (who holds which role at a node: HERE, INHERITED from where, or BELOW;
+  the catalogue; requests waiting; what you may do), `POST /api/v1/admin/roles/assignments/{id}/end` (by whoever could grant it), and
+  `GET /api/v1/admin/audit?days=&privileged=` (`PgRoleViews`, `PgAudit.lines`).
+- Fixed: with sign-in on, an account named `suchi-dev-admin` was treated as the sign-in-off stand-in (every power, no role checks, its
+  reads not flagged). The stand-in now applies only while `suci.auth.enabled=false` (`Authority.standIn`); a test pins it.
 - Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 

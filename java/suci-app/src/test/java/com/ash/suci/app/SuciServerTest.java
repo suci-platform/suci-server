@@ -79,6 +79,10 @@ class SuciServerTest {
             ac.addPrincipal("sys", PrincipalKind.USER, "System Admin");
             ac.addPrincipal("nina", PrincipalKind.USER, "Nina Wing-Admin");
             ac.addPrincipal("ted", PrincipalKind.USER, "Ted Newcomer");
+            ac.addPrincipal("lib-sys", PrincipalKind.USER, "System Admin of one Library");
+            ac.addPrincipal("suchi-dev-admin", PrincipalKind.USER, "An account that happens to have the stand-in's name");
+            ac.assignRole("suchi-dev-admin", "reader", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("lib-sys", "system-admin", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("sys", "system-admin", null, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("nina", "admin", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("omar", "compliance-officer", bank, Instant.now().minusSeconds(60), "setup");
@@ -88,7 +92,7 @@ class SuciServerTest {
             ids.setPassword("priya", "priya-long-password", false);
             ids.setPassword("root", "root-long-password!", false);
             ids.setPassword("omar", "omar-long-password", false);
-            for (String u : List.of("sys", "nina", "ted")) {
+            for (String u : List.of("sys", "nina", "ted", "lib-sys")) {
                 ids.setPassword(u, u + "-long-password", false);
             }
         }
@@ -250,6 +254,8 @@ class SuciServerTest {
                 .content(grant("ted", "system-admin", null))).andExpect(status().isForbidden());                  // a platform role
         mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("sys")).contentType(MediaType.APPLICATION_JSON)
                 .content(grant("ted", "auditor", null))).andExpect(status().isCreated());                         // system-admin may
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("lib-sys")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("ted", "examiner", null))).andExpect(status().isForbidden());   // system-admin of one Library may not
     }
 
     @Test
@@ -285,5 +291,42 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.reads[*].principal", hasItem("sys")))
                 .andExpect(jsonPath("$.reads[*].principal", not(hasItem("priya"))))
                 .andExpect(jsonPath("$.reads[0].target").value(VOLUME));
+    }
+
+    @Test
+    void theRolesPageShowsWhoHoldsWhatAndWhy() throws Exception {
+        String body = mvc.perform(get("/api/v1/admin/roles").param("at", "ou=Credit,ou=Risk,o=Bank").header("Authorization", bearer("nina")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.you.grantPlatform").value(false))
+                .andExpect(jsonPath("$.roles[*].id", hasItem("writer"))).andReturn().getResponse().getContentAsString();
+        var holders = json.readTree(body).get("holders");
+        boolean ninaInherited = false;
+        for (var h : holders) {
+            ninaInherited |= h.get("principal").asText().equals("nina") && h.get("relation").asText().equals("INHERITED")
+                    && h.get("scope").asText().equals("ou=Risk,o=Bank");
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(ninaInherited, "nina's admin role reaches Credit from Risk: " + holders);
+        mvc.perform(get("/api/v1/admin/roles").header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/roles").header("Authorization", bearer("sys"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.you.grantPlatform").value(true));
+    }
+
+    @Test
+    void anAssignmentEndsByWhoeverCouldGrantIt() throws Exception {
+        String body = mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("nina")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("priya", "writer", "ou=Risk,o=Bank"))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).get("assignmentId").asText();
+        mvc.perform(post("/api/v1/admin/roles/assignments/" + id + "/end").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/admin/roles/assignments/" + id + "/end").header("Authorization", bearer("nina"))).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/admin/roles/assignments/" + id + "/end").header("Authorization", bearer("nina"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/admin/audit").header("Authorization", bearer("omar"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines[*].action", hasItem("role.ended")));
+    }
+
+    @Test
+    void withSignInOnTheStandInsNameIsAnOrdinaryAccount() throws Exception {
+        mvc.perform(get("/api/v1/me").header("Authorization", bearer("suchi-dev-admin"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.roles[0]").value("reader")).andExpect(jsonPath("$.powers", not(hasItem("*"))));
+        mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("suchi-dev-admin")))
+                .andExpect(status().isForbidden());
     }
 }

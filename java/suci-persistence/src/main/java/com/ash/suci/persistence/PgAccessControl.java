@@ -190,6 +190,25 @@ public final class PgAccessControl implements AccessControl {
     }
 
     @Override
+    public Set<String> installationPermissions(String principalId, AsOf asOf) {
+        return tx(c -> {
+            Set<String> ids = identities(c, principalId, asOf);
+            Set<String> out = new TreeSet<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT rp.permission FROM role_assignments ra JOIN role_permissions rp ON rp.role_id = ra.role_id "
+                    + "WHERE ra.principal_id = ANY(?) AND nlevel(ra.scope_path) = 0 AND" + AT.formatted("ra"))) {
+                bind(ps, c.createArrayOf("text", ids.toArray()));
+                at(ps, 2, asOf);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getString(1));
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    @Override
     public Set<String> rolesAt(String principalId, CallNumber node, AsOf asOf) {
         return tx(c -> {
             Set<String> ids = identities(c, principalId, asOf);

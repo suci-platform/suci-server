@@ -6,6 +6,7 @@ import com.ash.suci.app.api.SuciException;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.AsOf;
+import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.identity.Identities;
 import com.ash.suci.core.identity.UserProfile;
 import java.time.Instant;
@@ -22,26 +23,36 @@ public class Authority {
 
     private final AccessControl access;
     private final Identities identities;
+    private final boolean signInOff;
 
-    public Authority(AccessControl access, Identities identities) {
+    public Authority(AccessControl access, Identities identities, SuciConfig config) {
         this.access = access;
         this.identities = identities;
+        this.signInOff = !config.auth().enabled();
+    }
+
+    /** The stand-in for every call while sign-in is off (development only). With sign-in on, that name is an ordinary account. */
+    public boolean standIn(String user) {
+        return signInOff && TokenFilter.DEV_USER.equals(user);
     }
 
     public UserProfile profile(String user) {
-        if (TokenFilter.DEV_USER.equals(user)) {
+        if (standIn(user)) {
             return new UserProfile(user, "Development admin", "USER", List.of("*"), List.of("*"), true, false);
         }
         return identities.profile(user).orElseThrow(() -> new SuciException(ErrorCode.UNAUTHENTICATED, "session ended: sign in again"));
     }
 
-    /** Holds {@code permission} over {@code node}; for null (an installation-wide power such as role.manage), holds it through any role. */
+    /**
+     * Holds {@code permission} over {@code node}; for null, over the whole installation (a role assigned there, not at one Library): a
+     * system-admin of one Library may not grant platform roles.
+     */
     public boolean holds(String user, String permission, CallNumber node) {
         var powers = profile(user).powers();
         if (powers.contains("*")) {
             return true;
         }
-        return node == null ? powers.contains(permission) : access.permissionsAt(user, node, now()).contains(permission);
+        return node == null ? access.installationPermissions(user, now()).contains(permission) : access.permissionsAt(user, node, now()).contains(permission);
     }
 
     public void require(String user, String permission, CallNumber node) {
@@ -51,7 +62,7 @@ public class Authority {
     }
 
     public Set<String> rolesAt(String user, CallNumber node) {
-        return TokenFilter.DEV_USER.equals(user) ? Set.of() : access.rolesAt(user, node, now());
+        return standIn(user) ? Set.of() : access.rolesAt(user, node, now());
     }
 
     public static AsOf now() {

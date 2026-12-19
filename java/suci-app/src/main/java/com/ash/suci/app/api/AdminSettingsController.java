@@ -5,7 +5,7 @@ import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.app.settings.OverrideRows;
 import com.ash.suci.app.settings.SettingsOrigin;
-import com.ash.suci.core.identity.Identities;
+import com.ash.suci.app.security.Authority;
 import com.ash.suci.core.identity.UserProfile;
 import com.ash.suci.persistence.PgConfigOverrides;
 import com.ash.suci.tools.settings.SettingsFile;
@@ -44,13 +44,13 @@ public class AdminSettingsController {
 
     private final ConfigurableEnvironment env;
     private final PgConfigOverrides overrides;
-    private final Identities identities;
+    private final Authority authority;
     private final Entitlements entitlements;
 
-    public AdminSettingsController(ConfigurableEnvironment env, PgConfigOverrides overrides, Identities identities, Entitlements entitlements) {
+    public AdminSettingsController(ConfigurableEnvironment env, PgConfigOverrides overrides, Authority authority, Entitlements entitlements) {
         this.env = env;
         this.overrides = overrides;
-        this.identities = identities;
+        this.authority = authority;
         this.entitlements = entitlements;
     }
 
@@ -113,7 +113,7 @@ public class AdminSettingsController {
     }
 
     private UserProfile admin(Principal p) {
-        UserProfile u = MeController.profileOf(identities, entitlements.requireUser(p));
+        UserProfile u = authority.profile(entitlements.requireUser(p));
         if (!u.admin()) {
             throw new SuciException(ErrorCode.FORBIDDEN, "only an administrator may see or change the configuration");
         }

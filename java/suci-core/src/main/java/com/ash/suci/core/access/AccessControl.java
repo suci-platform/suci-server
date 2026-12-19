@@ -48,6 +48,9 @@ public interface AccessControl {
     /** A role's level: NODE (held at any node, granted by role.assign there) or PLATFORM (granted only with role.manage). */
     RoleLevel roleLevel(String roleId);
 
+    /** The RBAC permissions the principal holds over the whole installation (roles assigned at the empty path), e.g. role.manage. */
+    Set<String> installationPermissions(String principalId, AsOf asOf);
+
     /** The roles the principal holds over the node at that point (directly or through a group). */
     Set<String> rolesAt(String principalId, CallNumber node, AsOf asOf);
 

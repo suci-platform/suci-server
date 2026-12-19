@@ -10,6 +10,10 @@ import com.ash.suci.core.access.AccessException;
 import com.ash.suci.core.access.RoleAssignment;
 import com.ash.suci.core.access.RoleLevel;
 import com.ash.suci.persistence.PgAudit;
+import com.ash.suci.persistence.PgRoleViews;
+import java.util.LinkedHashMap;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -37,13 +41,56 @@ public class RolesController {
     private final Authority authority;
     private final Entitlements entitlements;
     private final PgAudit audit;
+    private final PgRoleViews views;
 
-    public RolesController(AccessControl access, Authority authority, Entitlements entitlements, PgAudit audit) {
+    public RolesController(AccessControl access, Authority authority, Entitlements entitlements, PgAudit audit, PgRoleViews views) {
         this.access = access;
         this.authority = authority;
         this.entitlements = entitlements;
         this.audit = audit;
+        this.views = views;
     }
+
+    /**
+     * The Roles page in one answer: who holds a role at the node and why (HERE, INHERITED from an ancestor, or BELOW), the catalogue, the
+     * requests waiting for a second person, and what this person may do here. Without {@code at}: the whole installation (role.manage).
+     */
+    @GetMapping("/api/v1/admin/roles")
+    public Map<String, Object> roles(@RequestParam(name = "at", required = false) String at, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        CallNumber node = scope(at);
+        boolean platform = authority.holds(who, "role.manage", null);
+        if (node == null ? !platform : !authority.holds(who, "role.assign", node)) {
+            throw new SuciException(ErrorCode.FORBIDDEN, "this needs role.assign over " + (node == null ? "the installation (role.manage)" : node));
+        }
+        var powers = authority.profile(who).powers();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("at", node == null ? null : node.toString());
+        out.put("holders", views.holders(node == null ? "" : node.ltree()));
+        out.put("roles", views.roles());
+        out.put("requests", views.requests());
+        out.put("you", Map.of("user", who, "grantPlatform", platform, "approve", powers.contains("change.approve") || powers.contains("*")));
+        return out;
+    }
+
+    /** Ends an assignment now, by whoever could have granted it (not by its holder: no one removes their own oversight quietly either). */
+    @PostMapping("/api/v1/admin/roles/assignments/{id}/end")
+    public Map<String, Object> end(@PathVariable("id") UUID id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        String[] a = views.assignment(id).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, "no current role assignment " + id));
+        if (call(() -> access.roleLevel(a[0])) == RoleLevel.PLATFORM || a[1].isEmpty()) {
+            authority.require(who, "role.manage", null);
+        } else {
+            authority.require(who, "role.assign", CallNumber.parse(a[1]));
+        }
+        call(() -> {
+            access.endRole(id, Instant.now(), who);
+            return null;
+        });
+        audit.record(who, "role.ended", id.toString(), "ALLOWED", false);
+        return Map.of("assignmentId", id, "state", "ENDED");
+    }
+
 
     @PostMapping("/api/v1/admin/roles/assignments")
     public ResponseEntity<Map<String, Object>> grant(@RequestBody Grant g, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {

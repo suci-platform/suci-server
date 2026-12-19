@@ -5,7 +5,7 @@ import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.app.shell.ShellModel;
 import com.ash.suci.app.shell.Sitemap;
-import com.ash.suci.core.identity.Identities;
+import com.ash.suci.app.security.Authority;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,17 +20,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class ShellController {
 
     private final Sitemap sitemap;
-    private final Identities identities;
+    private final Authority authority;
     private final Entitlements entitlements;
 
-    public ShellController(Sitemap sitemap, Identities identities, Entitlements entitlements) {
+    public ShellController(Sitemap sitemap, Authority authority, Entitlements entitlements) {
         this.sitemap = sitemap;
-        this.identities = identities;
+        this.authority = authority;
         this.entitlements = entitlements;
     }
 
     @GetMapping
     public ShellModel shell(@RequestAttribute(Principal.ATTRIBUTE) Principal p) {
-        return sitemap.modelFor(MeController.profileOf(identities, entitlements.requireUser(p)));
+        return sitemap.modelFor(authority.profile(entitlements.requireUser(p)));
     }
 }

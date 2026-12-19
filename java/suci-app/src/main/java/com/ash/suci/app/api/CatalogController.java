@@ -77,6 +77,20 @@ public class CatalogController {
         return catalog.editions(node, dev || access.can(who, Permission.CURATE, node, Authority.now()));
     }
 
+    /** The audit log, newest first: everything, or only the privileged reads. */
+    @GetMapping("/api/v1/admin/audit")
+    public Map<String, Object> audit(@RequestParam(name = "days", defaultValue = "7") int days,
+            @RequestParam(name = "privileged", defaultValue = "false") boolean privileged, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        var powers = authority.profile(who).powers();
+        if (!powers.contains("audit.read") && !powers.contains("*")) {
+            throw new SuciException(ErrorCode.FORBIDDEN, "this needs audit.read");
+        }
+        Instant since = Instant.now().minusSeconds(86_400L * Math.max(1, Math.min(days, 3650)));
+        return Map.of("since", since, "privilegedOnly", privileged, "lines", audit.lines(since, privileged, 500),
+                "privilegedCount", audit.privileged(since, 500).size());
+    }
+
     /** Every content read through system-admin, for compliance officers and auditors. */
     @GetMapping("/api/v1/admin/audit/privileged")
     public Map<String, Object> privileged(@RequestParam(name = "days", defaultValue = "30") int days, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {

@@ -10,6 +10,7 @@ import com.ash.suci.persistence.Database;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgCatalog;
 import com.ash.suci.persistence.PgConfigOverrides;
+import com.ash.suci.persistence.PgRoleViews;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgCluster;
 import com.ash.suci.persistence.PgIdentities;
@@ -55,6 +56,11 @@ public class ServerConfiguration {
     @Bean
     PgAudit audit(DataSource ds, SuciConfig config) {
         return new PgAudit(ds, config.node().id());
+    }
+
+    @Bean
+    PgRoleViews roleViews(DataSource ds) {
+        return new PgRoleViews(ds);
     }
 
     @Bean
