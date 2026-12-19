@@ -29,10 +29,16 @@ public class TokenFilter extends OncePerRequestFilter {
     private final SuciConfig.Auth auth;
     private final byte[] secret;
 
+    /** Set on a request the filter has vouched for as a SCIM provisioner's: the SCIM endpoints refuse every call without it. */
+    public static final String SCIM_ATTRIBUTE = "suci.scim";
+    private static final java.util.regex.Pattern SCIM_PATH = java.util.regex.Pattern.compile(
+            "^/api/v1/scim/v2(/(ServiceProviderConfig|ResourceTypes|Schemas|Users|Groups)(/[A-Za-z0-9_.:-]{1,200})?)?/?$");
     private final com.ash.suci.persistence.PgPeople people;
+    private final com.ash.suci.persistence.PgScim scim;
 
-    public TokenFilter(SuciConfig config, com.ash.suci.persistence.PgPeople people) {
+    public TokenFilter(SuciConfig config, com.ash.suci.persistence.PgPeople people, com.ash.suci.persistence.PgScim scim) {
         this.people = people;
+        this.scim = scim;
         this.auth = config.auth();
         this.secret = auth.tokenSecret().getBytes(StandardCharsets.UTF_8);
     }
@@ -52,7 +58,12 @@ public class TokenFilter extends OncePerRequestFilter {
             chain.doFilter(req, res);
             return;
         }
+        boolean scimArea = req.getRequestURI().toLowerCase(java.util.Locale.ROOT).startsWith("/api/v1/scim");
         if (!auth.enabled()) {
+            if (scimArea) {
+                refuse(req, res, null, "SCIM needs sign-in to be on");
+                return;
+            }
             req.setAttribute(Principal.ATTRIBUTE, new Principal(DEV_USER, List.of("*", "service")));
             chain.doFilter(req, res);
             return;
@@ -66,6 +77,16 @@ public class TokenFilter extends OncePerRequestFilter {
                 res.setContentType("application/problem+json");
                 res.getWriter().write("{\"status\":401,\"code\":\"" + ErrorCode.UNAUTHENTICATED.code() + "\",\"detail\":\"this key is unknown, expired or revoked\"}");
                 return;
+            }
+            // The one place that keeps the SCIM key to SCIM and SCIM to the SCIM key: a provisioner's key is good only on a SCIM path (read
+            // strictly: no dot segments, no encoding), and nothing else may enter the SCIM area.
+            boolean provisioner = scim.provisioner(who.get());
+            if (provisioner != scimArea || (provisioner && (!SCIM_PATH.matcher(req.getRequestURI()).matches() || req.getRequestURI().contains("..")))) {
+                refuse(req, res, who.get(), provisioner ? "a SCIM key is good only for SCIM" : "SCIM needs a provisioner's access key");
+                return;
+            }
+            if (provisioner) {
+                req.setAttribute(SCIM_ATTRIBUTE, Boolean.TRUE);
             }
             req.setAttribute(Principal.ATTRIBUTE, new Principal(who.get(), List.of()));
             chain.doFilter(req, res);
@@ -85,7 +106,26 @@ public class TokenFilter extends OncePerRequestFilter {
             res.getWriter().write("{\"status\":401,\"code\":\"" + ErrorCode.UNAUTHENTICATED.code() + "\",\"detail\":\"a valid token is required\"}");
             return;
         }
+        if (scimArea || scim.provisioner(claims.get().subject())) {
+            // a console token never calls SCIM, and a provisioner's name never works as a token
+            refuse(req, res, claims.get().subject(), "SCIM takes only a provisioner's access key");
+            return;
+        }
         req.setAttribute(Principal.ATTRIBUTE, new Principal(claims.get().subject(), claims.get().roles()));
         chain.doFilter(req, res);
+    }
+
+    private void refuse(HttpServletRequest req, HttpServletResponse res, String who, String why) throws IOException {
+        if (who != null) {
+            scim.audit(who, "scim.refused", req.getMethod() + " " + req.getRequestURI().replaceAll("[\\p{Cntrl}]", "?"), "DENIED", why);
+        }
+        res.setStatus(403);
+        if (req.getRequestURI().toLowerCase(java.util.Locale.ROOT).startsWith("/api/v1/scim")) {
+            res.setContentType("application/scim+json");
+            res.getWriter().write("{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"status\":\"403\",\"detail\":\"" + why + "\"}");
+        } else {
+            res.setContentType("application/problem+json");
+            res.getWriter().write("{\"status\":403,\"code\":\"" + ErrorCode.FORBIDDEN.code() + "\",\"detail\":\"" + why + "\"}");
+        }
     }
 }
