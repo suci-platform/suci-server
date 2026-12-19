@@ -1,6 +1,15 @@
 <!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
 # Changelog
 
+## Sprint 10
+
+- **Graph explorer (Sprint 10):**
+  - `GET /api/v1/graph/neighbourhood` (iri, hops up to 3, limit up to 2,000, under) and `GET /api/v1/graph/expand` (iri, group, cursor, limit). Both run through `GraphQueries`: same scope, agent intersection, limits, audit and errors.
+  - Nodes, edges, labels, types, `degreeInScope` and group counts cover only graphs in the caller's scope. A hidden node answers the same 404 as a missing one, and `truncated` and `next` never reflect hidden data.
+  - Above 300 nodes, leaves are grouped by `rdf:type`.
+  - Added to the graph leakage suite, with tests for planted hidden neighbours and K-S timing (600 per side).
+  - Console: a WebGL explorer at `/graph/explore` (sigma.js 3.0.3, graphology 0.26.0, graphology-layout-forceatlas2 0.10.1, all MIT, vendored; NOTICE added).
+
 ## Sprint 9 gate re-check fixes
 
 - **The approver sees who is inside a member group.** A `group.member.add` whose member is a group shows its current members, nested

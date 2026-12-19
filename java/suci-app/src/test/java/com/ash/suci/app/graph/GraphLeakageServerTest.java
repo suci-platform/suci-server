@@ -420,6 +420,175 @@ class GraphLeakageServerTest {
         return out;
     }
 
+    // ---------------------------------------------------------------------------------------------------------------- the explorer
+
+    static final String HAS = "urn:test:gl:has", HUB = "urn:test:gl:hub", T1 = "urn:test:gl:T1", T2 = "urn:test:gl:T2";
+    static final String RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+
+    /** One explorer answer as {@code who} gets it: status, then the body with its queryId taken out and the asked IRI made anonymous. */
+    String explore(String who, String path, String iri) throws Exception {
+        var r = mvc.perform(get(java.net.URI.create(path + (path.contains("?") ? "&" : "?") + "iri=" + java.net.URLEncoder.encode(iri, java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Authorization", F.bearer(who))).andReturn().getResponse();
+        JsonNode n = F.json.readTree(r.getContentAsString());
+        if (n instanceof ObjectNode o) {
+            o.remove("queryId");
+        }
+        return r.getStatus() + " " + n.toString().replace(iri, "<iri>");
+    }
+
+    JsonNode exploreOk(String who, String path, String iri) throws Exception {
+        return F.json.readTree(mvc.perform(get(java.net.URI.create(path + "&iri=" + java.net.URLEncoder.encode(iri, java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Authorization", F.bearer(who))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    static Set<String> iris(JsonNode nodes) {
+        Set<String> out = new java.util.TreeSet<>();
+        nodes.forEach(n -> out.add(n.path("iri").asText()));
+        return out;
+    }
+
+    @Test
+    void theNeighbourhoodIsOnlyWhatTheCallerMayReadAndHiddenOnesChangeNothing() throws Exception {
+        world();
+        String a = published.get("visible").path("graph").asText() + "#a";
+        String b = published.get("secret").path("graph").asText() + "#b";
+        String c = published.get("churn2").path("graph").asText() + "#c";
+        JsonNode rita = exploreOk("rita", "/api/v1/graph/neighbourhood?hops=2", a);
+        assertEquals(new java.util.TreeSet<>(Set.of(a, SHARED, c)), iris(rita.path("nodes")), rita.toString());
+        assertFalse(rita.toString().contains(b), "a hidden neighbour is not met");
+        for (JsonNode n : rita.path("nodes")) {
+            if (n.path("iri").asText().equals(SHARED)) {
+                assertEquals(2, n.path("degreeInScope").asInt(), "the hidden edge into the shared resource is not counted: " + n);
+            }
+        }
+        JsonNode tess = exploreOk("tess", "/api/v1/graph/neighbourhood?hops=2", b);
+        assertEquals(new java.util.TreeSet<>(Set.of(b, SHARED)), iris(tess.path("nodes")), tess.toString());
+        assertFalse(tess.toString().contains(a), "the other side sees only its own");
+        // a hidden node is the very 404 of one that does not exist, in both doors
+        String hidden = published.get("secret").path("graph").asText(), ghost = hidden.substring(0, hidden.length() - 2) + "@9";
+        for (String who : List.of("rita", "gl-bot")) {
+            for (String path : List.of("/api/v1/graph/neighbourhood?hops=3", "/api/v1/graph/expand?group=untyped", "/api/v1/graph/expand?group=t:" +
+                    java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(T1.getBytes()))) {
+                String h = explore(who, path, hidden), g = explore(who, path, ghost);
+                assertTrue(h.startsWith("404 "), who + " " + path + ": " + h);
+                assertEquals(g, h, who + " " + path);
+            }
+        }
+        // the same under hidden data added: more neighbours, a hub, and a group of hidden leaves
+        List<String[]> hiddenStatements = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            hiddenStatements.add(new String[] {"urn:test:gl:hid" + i, NEXT, SHARED});
+            hiddenStatements.add(new String[] {"urn:test:gl:hid" + i, RDF_TYPE, T1});
+            hiddenStatements.add(new String[] {HUB, HAS, "urn:test:gl:hid" + i});
+        }
+        Map<String, String> before = new LinkedHashMap<>();
+        for (String iri : List.of(a, SHARED, c, HUB)) {
+            for (String hops : List.of("1", "2", "3")) {
+                before.put(iri + hops, explore("rita", "/api/v1/graph/neighbourhood?hops=" + hops + "&limit=2000", iri));
+            }
+            before.put(iri + "x", explore("rita", "/api/v1/graph/expand?group=untyped", iri));
+        }
+        F.sliceChange(ds, stores, "gl", published.get("secret").path("cardId").asText(), published.get("secret").path("graph").asText(), hiddenStatements, true);
+        try {
+            Map<String, String> after = new LinkedHashMap<>();
+            for (String iri : List.of(a, SHARED, c, HUB)) {
+                for (String hops : List.of("1", "2", "3")) {
+                    after.put(iri + hops, explore("rita", "/api/v1/graph/neighbourhood?hops=" + hops + "&limit=2000", iri));
+                }
+                after.put(iri + "x", explore("rita", "/api/v1/graph/expand?group=untyped", iri));
+            }
+            assertEquals(before, after, "hidden neighbours changed an answer");
+            JsonNode tessShared = exploreOk("tess", "/api/v1/graph/neighbourhood?hops=1", SHARED);
+            assertEquals(32, tessShared.path("nodes").size(), "Tess does see them: " + tessShared);
+        } finally {
+            F.sliceChange(ds, stores, "gl", published.get("secret").path("cardId").asText(), published.get("secret").path("graph").asText(), hiddenStatements, false);
+        }
+    }
+
+    @Test
+    void crowdedNeighbourhoodsGroupLeavesByTypeWithCountsInScope() throws Exception {
+        world();
+        String card = published.get("visible").path("cardId").asText(), iri = published.get("visible").path("graph").asText();
+        String hubCard = published.get("churn2").path("cardId").asText(), hubGraph = published.get("churn2").path("graph").asText();
+        List<String[]> visibleLeaves = new ArrayList<>(), hiddenLeaves = new ArrayList<>();
+        for (int i = 0; i < 320; i++) {
+            String leaf = "urn:test:gl:leaf" + i;
+            visibleLeaves.add(new String[] {"urn:test:gl:crowd", HAS, leaf});
+            if (i < 200) {
+                visibleLeaves.add(new String[] {leaf, RDF_TYPE, T1});
+            } else if (i < 300) {
+                visibleLeaves.add(new String[] {leaf, RDF_TYPE, T2});
+            }
+        }
+        for (int i = 0; i < 15; i++) {
+            hiddenLeaves.add(new String[] {"urn:test:gl:crowd", HAS, "urn:test:gl:shy" + i});
+            hiddenLeaves.add(new String[] {"urn:test:gl:shy" + i, RDF_TYPE, T1});
+        }
+        String crowd = "urn:test:gl:crowd";
+        F.sliceChange(ds, stores, "gl", card, iri, visibleLeaves, true);
+        F.sliceChange(ds, stores, "gl", published.get("secret").path("cardId").asText(), published.get("secret").path("graph").asText(), hiddenLeaves, true);
+        try {
+            JsonNode n = exploreOk("rita", "/api/v1/graph/neighbourhood?limit=2000", crowd);
+            assertEquals(List.of(crowd), new ArrayList<>(iris(n.path("nodes"))), "leaves are grouped above 300 nodes: " + n.path("nodes").size());
+            assertEquals(320, n.path("nodes").get(0).path("degreeInScope").asInt());
+            Map<String, Integer> counts = new HashMap<>();
+            n.path("groups").forEach(g -> counts.put(g.path("type").asText("untyped"), g.path("count").asInt()));
+            assertEquals(Map.of(T1, 200, T2, 100, "untyped", 20), counts, "no hidden leaf is counted: " + n.path("groups"));
+            assertFalse(n.path("truncated").asBoolean());
+            assertTrue(n.path("next").isNull());
+            String t1 = n.path("groups").findValuesAsText("groupId").stream().filter(x -> x.startsWith("t:")).filter(x ->
+                    new String(java.util.Base64.getUrlDecoder().decode(x.substring(2))).equals(T1)).findFirst().orElseThrow();
+            Set<String> seen = new java.util.TreeSet<>();
+            String cursor = "";
+            int pages = 0;
+            while (cursor != null) {
+                JsonNode page = exploreOk("rita", "/api/v1/graph/expand?limit=80&group=" + t1 + (cursor.isEmpty() ? "" : "&cursor=" + cursor), crowd);
+                assertEquals(200, page.path("count").asInt());
+                seen.addAll(iris(page.path("nodes")));
+                page.path("nodes").forEach(x -> assertEquals(1, x.path("degreeInScope").asInt()));
+                cursor = page.path("next").isNull() ? null : page.path("next").asText();
+                pages++;
+            }
+            assertEquals(3, pages);
+            assertEquals(200, seen.size());
+            assertTrue(seen.stream().noneMatch(x -> x.contains("shy")));
+            // Tess reads the hidden leaves only: her picture is not grouped and has just them
+            JsonNode t = exploreOk("tess", "/api/v1/graph/neighbourhood?limit=2000", crowd);
+            assertEquals(16, t.path("nodes").size());
+            assertEquals(0, t.path("groups").size());
+            // a group the node does not have is a 404
+            F.read(mvc.perform(get(java.net.URI.create("/api/v1/graph/expand?group=" + t1 + "&iri=" + java.net.URLEncoder.encode(SHARED, java.nio.charset.StandardCharsets.UTF_8)))
+                    .header("Authorization", F.bearer("rita"))).andExpect(status().isNotFound()));
+            mvc.perform(get("/api/v1/graph/expand?group=bad&iri=" + crowd).header("Authorization", F.bearer("rita"))).andExpect(status().isBadRequest());
+            mvc.perform(get("/api/v1/graph/neighbourhood?hops=4&iri=" + crowd).header("Authorization", F.bearer("rita"))).andExpect(status().isBadRequest());
+            mvc.perform(get("/api/v1/graph/neighbourhood?limit=2001&iri=" + crowd).header("Authorization", F.bearer("rita"))).andExpect(status().isBadRequest());
+            mvc.perform(get("/api/v1/graph/neighbourhood?iri=" + crowd)).andExpect(status().isUnauthorized());
+            mvc.perform(get("/api/v1/graph/neighbourhood?iri=" + crowd).header("Authorization", F.bearer("gl-scim"))).andExpect(status().isForbidden());
+        } finally {
+            F.sliceChange(ds, stores, "gl", card, iri, visibleLeaves, false);
+            F.sliceChange(ds, stores, "gl", published.get("secret").path("cardId").asText(), published.get("secret").path("graph").asText(), hiddenLeaves, false);
+        }
+    }
+
+    @Test
+    @Tag("timing")
+    void aHiddenExplorerIriAndAMissingOneTakeTheSameTime() throws Exception {
+        world();
+        String hidden = published.get("secret").path("graph").asText();
+        String ghost = hidden.substring(0, hidden.length() - 2) + "@9";
+        HttpClient http = HttpClient.newHttpClient();
+        String auth = F.bearer("rita");
+        for (String path : List.of("/api/v1/graph/neighbourhood?hops=2&iri=", "/api/v1/graph/expand?group=untyped&iri=")) {
+            sameTime("hidden vs missing explorer iri (" + path.substring(13, path.indexOf('?')) + ")", http, explorerGet(path, hidden, auth),
+                    explorerGet(path, ghost, auth), 404);
+        }
+    }
+
+    HttpRequest explorerGet(String path, String iri, String auth) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path + java.net.URLEncoder.encode(iri, java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Authorization", auth).GET().build();
+    }
+
     @Test
     void selectorsNeverWiden() throws Exception {
         world();

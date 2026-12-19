@@ -104,6 +104,22 @@ public class GraphController {
         return queries.node(who, iri, dir, GraphQueries.instant("validAt", validAt), GraphQueries.callNumber("under", under), n, cursor);
     }
 
+    /** The explorer's picture of a node: what lies within {@code hops} of it, leaves grouped by type when it is crowded. */
+    @GetMapping("/api/v1/graph/neighbourhood")
+    public Map<String, Object> neighbourhood(@RequestParam(name = "iri", required = false) String iri, @RequestParam(name = "hops", required = false) String hops,
+            @RequestParam(name = "limit", required = false) String limit, @RequestParam(name = "under", required = false) String under,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        return queries.neighbourhood(entitlements.requireUser(p), iri, hops, limit, GraphQueries.callNumber("under", under));
+    }
+
+    /** One group of a node's leaves, a page at a time. */
+    @GetMapping("/api/v1/graph/expand")
+    public Map<String, Object> expand(@RequestParam(name = "iri", required = false) String iri, @RequestParam(name = "group", required = false) String group,
+            @RequestParam(name = "cursor", required = false) String cursor, @RequestParam(name = "limit", required = false) String limit,
+            @RequestParam(name = "under", required = false) String under, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        return queries.expand(entitlements.requireUser(p), iri, group, cursor, limit, GraphQueries.callNumber("under", under));
+    }
+
     @GetMapping("/api/v1/graph/kgs")
     public Map<String, Object> kgs(@RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         return queries.kgs(entitlements.requireUser(p));
