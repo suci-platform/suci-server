@@ -48,7 +48,9 @@ class GraphOutboxRelayTest {
 
     @BeforeAll
     static void build() throws SQLException {
-        admin = System.getenv("SUCI_TEST_DB_URL");
+        // The relay waits for the server-wide snapshot horizon, so another build's long transaction on a shared test server stalls it.
+        // SUCI_TEST_RELAY_DB_URL names a PostgreSQL server of its own for these tests; without it they use the shared one.
+        admin = System.getenv().getOrDefault("SUCI_TEST_RELAY_DB_URL", System.getenv("SUCI_TEST_DB_URL"));
         Assumptions.assumeTrue(admin != null, "SUCI_TEST_DB_URL is not set: database tests skipped");
         user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres");
         password = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
