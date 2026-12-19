@@ -84,7 +84,7 @@ public class GraphController {
         }
         return queries.query(who, new GraphQueries.Request(q.asText(), GraphQueries.instant("validAt", text(b, "validAt")),
                 GraphQueries.instant("knownAt", text(b, "knownAt")), GraphQueries.callNumber("under", text(b, "under")), graphs,
-                GraphQueries.slugs(kg), limit, timeoutMs, "rest"));
+                GraphQueries.slugs(kg), limit, timeoutMs, "rest", 0));
     }
 
     @GetMapping("/api/v1/graph/node")

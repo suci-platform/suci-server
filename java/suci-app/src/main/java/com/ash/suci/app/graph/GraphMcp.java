@@ -7,6 +7,7 @@ import com.ash.suci.mcp.McpGraph;
 import com.ash.suci.mcp.SuciMcp;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 /**
@@ -16,6 +17,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class GraphMcp implements McpGraph {
 
+    private static final System.Logger LOG = System.getLogger(GraphMcp.class.getName());
+
     private final GraphQueries queries;
 
     public GraphMcp(GraphQueries queries, SuciMcp mcp) {
@@ -24,17 +27,22 @@ public class GraphMcp implements McpGraph {
     }
 
     @Override
-    public Map<String, Object> query(String principal, String sparql, String validAt, String under, int limit) {
+    public Map<String, Object> query(String principal, String sparql, String validAt, String under, int limit, int maxChars) {
         try {
             if (sparql.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > GraphQueries.MAX_QUERY_BYTES) {
                 throw GraphQueries.bad("A query may be up to " + GraphQueries.MAX_QUERY_BYTES + " bytes long.");
             }
             return queries.query(principal, new GraphQueries.Request(sparql, GraphQueries.instant("validAt", validAt), null,
-                    GraphQueries.callNumber("under", under), GraphQueries.Graphs.ALL, List.of(), limit, GraphQueries.DEFAULT_TIMEOUT_MS, "mcp"));
+                    GraphQueries.callNumber("under", under), null, List.of(), limit, GraphQueries.DEFAULT_TIMEOUT_MS, "mcp", maxChars));
         } catch (GraphQueryException e) {
             throw new McpCatalog.Refused(e.queryId() == null ? e.getMessage() : e.getMessage() + " (queryId " + e.queryId() + ")");
         } catch (SuciException e) {
             throw new McpCatalog.Refused(e.getMessage());
+        } catch (RuntimeException e) {
+            // never the message: it may carry PostgreSQL's words about rows the agent may not see
+            String id = UUID.randomUUID().toString();
+            LOG.log(System.Logger.Level.ERROR, "Graph query " + id + " failed", e);
+            throw new McpCatalog.Refused(GraphQueries.FAILED + " (queryId " + id + ")");
         }
     }
 }

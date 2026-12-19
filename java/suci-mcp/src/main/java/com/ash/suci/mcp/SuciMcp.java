@@ -32,7 +32,8 @@ public final class SuciMcp {
     static final int GRAPH_MAX_LIMIT = 500;
     static final int GRAPH_DEFAULT_LIMIT = 100;
     /** About what an agent's context can take in one answer; rows past it are dropped and the answer is marked truncated. */
-    static final int GRAPH_MAX_CHARS = 64_000;
+    /** The most characters a {@code query_graph} answer takes, as the JSON text sent: the door cuts rows to fit, and audits what is sent. */
+    public static final int GRAPH_MAX_CHARS = 64_000;
 
     private final HttpServletStatelessServerTransport transport;
     private final McpStatelessSyncServer server;
@@ -207,42 +208,15 @@ public final class SuciMcp {
                 if (limit < 1 || limit > GRAPH_MAX_LIMIT) {
                     throw new McpCatalog.Refused("limit is between 1 and " + GRAPH_MAX_LIMIT + ".");
                 }
-                Map<String, Object> answer = fit(graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), limit), json);
-                return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).structuredContent(answer).isError(false)
-                        .build();
+                Map<String, Object> answer = graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), limit, GRAPH_MAX_CHARS);
+                // the JSON once, as text: the same payload again as structured content would double what is sent past the cap
+                return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).isError(false).build();
             } catch (McpCatalog.Refused e) {
                 return refused(e);
             } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
                 return refused(new McpCatalog.Refused("the answer could not be written."));
             }
         }).build();
-    }
-
-    /** The answer cut to {@link #GRAPH_MAX_CHARS}: rows are dropped from the end, and the answer then says it was truncated by rows. */
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> fit(Map<String, Object> answer, ObjectMapper json) throws com.fasterxml.jackson.core.JsonProcessingException {
-        if (json.writeValueAsString(answer).length() <= GRAPH_MAX_CHARS || !(answer.get("results") instanceof Map<?, ?> results)
-                || !(results.get("bindings") instanceof List<?> rows)) {
-            return answer;
-        }
-        List<Object> kept = new ArrayList<>(rows);
-        Map<String, Object> out = new LinkedHashMap<>(answer);
-        Map<String, Object> res = new LinkedHashMap<>((Map<String, Object>) results);
-        out.put("results", res);
-        out.put("truncated", true);
-        out.put("truncatedBy", "ROWS");
-        int lo = 0, hi = kept.size();
-        while (lo < hi) {                                        // the most rows that fit
-            int mid = (lo + hi + 1) >>> 1;
-            res.put("bindings", kept.subList(0, mid));
-            if (json.writeValueAsString(out).length() <= GRAPH_MAX_CHARS) {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        res.put("bindings", List.copyOf(kept.subList(0, lo)));
-        return out;
     }
 
     private static McpSchema.CallToolResult refused(McpCatalog.Refused e) {

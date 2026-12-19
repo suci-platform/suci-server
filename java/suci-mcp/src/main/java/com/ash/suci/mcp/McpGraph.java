@@ -10,6 +10,9 @@ import java.util.Map;
  */
 public interface McpGraph {
 
-    /** The answer as W3C SPARQL JSON results, with {@code truncated}, {@code truncatedBy}, {@code validAt}, {@code knownAt} and {@code queryId}. */
-    Map<String, Object> query(String principal, String sparql, String validAt, String under, int limit);
+    /**
+     * The answer as W3C SPARQL JSON results, with {@code truncated}, {@code truncatedBy}, {@code validAt}, {@code knownAt} and {@code queryId},
+     * cut to at most {@code maxChars} characters of JSON (rows dropped from the end, and then marked truncated by rows).
+     */
+    Map<String, Object> query(String principal, String sparql, String validAt, String under, int limit, int maxChars);
 }

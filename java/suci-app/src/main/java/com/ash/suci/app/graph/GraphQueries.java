@@ -4,6 +4,7 @@ package com.ash.suci.app.graph;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.security.Authority;
+import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.graph.model.GraphTier;
@@ -14,6 +15,8 @@ import com.ash.suci.graph.spi.GraphException;
 import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.graph.spi.QueryLimits;
 import com.ash.suci.graph.spi.Solutions;
+import com.ash.suci.graph.pg.query.ScopeSql;
+import com.ash.suci.graph.pg.query.SqlCompiler;
 import com.ash.suci.persistence.PgStacks;
 import com.ash.suci.query.SparqlParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +27,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -93,9 +97,10 @@ public class GraphQueries {
     public enum Graphs {
         EDITIONS, DOMAIN, ALL;
 
+        /** Null when not given: then a query naming KGs reads the Domain tier, and any other reads all. */
         public static Graphs parse(String s) {
             if (s == null) {
-                return ALL;
+                return null;
             }
             return switch (s) {
                 case "editions" -> EDITIONS;
@@ -106,9 +111,12 @@ public class GraphQueries {
         }
     }
 
-    /** One SPARQL query, its bounds already checked by whoever read it. {@code via}: rest or mcp. */
+    /**
+     * One SPARQL query, its bounds already checked by whoever read it. {@code via}: rest or mcp. {@code maxChars}: the most characters the
+     * answer may take as JSON (rows are dropped from the end to fit, before the audit counts them); 0 for no cap.
+     */
     public record Request(String query, Instant validAt, Instant knownAt, CallNumber under, Graphs graphs, List<String> kgs, int limit,
-            int timeoutMs, String via) {
+            int timeoutMs, String via, int maxChars) {
     }
 
     private final GraphStores stores;
@@ -137,12 +145,14 @@ public class GraphQueries {
     public Map<String, Object> query(String who, Request req) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        Instant validAt = notLater("validAt", req.validAt(), now);
-        Instant knownAt = notLater("knownAt", req.knownAt(), now);
+        Instant validAt = req.validAt() == null ? now : req.validAt();
+        Instant knownAt = req.knownAt() == null ? now : req.knownAt();
         Audit audit = new Audit(who, req.via(), queryId, "sha256:" + sha256(req.query()), validAt, knownAt);
         GraphScopes.Reader reader = null;
         try {
             reader = scopes.forReader(who, validAt, knownAt);      // first, so even a refusal is audited with the agent's human
+            notLater(audit, "validAt", validAt, now);
+            notLater(audit, "knownAt", knownAt, now);
             SparqlParser.Parsed parsed = parse(req.query());
             caps(parsed.plan());
             Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, req.under(), req.graphs(), req.kgs(), validAt, knownAt);
@@ -150,12 +160,23 @@ public class GraphQueries {
             try (Permit p = permit(who, req.timeoutMs())) {
                 QueryLimits limits = new QueryLimits(req.limit(), Duration.ofMillis(req.timeoutMs()));
                 if (parsed.form() == SparqlParser.Form.ASK) {
-                    boolean yes = rule.isPresent() && stores.reader().ask(parsed.plan(), scope(rule.get(), who), limits);
+                    boolean yes = false, cut = false;
+                    try {
+                        yes = rule.isPresent() && stores.reader().ask(parsed.plan(), scope(rule.get(), who), limits);
+                    } catch (GraphException e) {
+                        if (!outOfTime(e)) {
+                            throw e;
+                        }
+                        // no is all a cut ASK can say; it says so, as a cut SELECT does
+                        LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
+                        cut = true;
+                    }
                     out.put("head", Map.of());
                     out.put("boolean", yes);
-                    out.put("truncated", false);
-                    out.put("truncatedBy", null);
+                    out.put("truncated", cut);
+                    out.put("truncatedBy", cut ? "TIME" : null);
                     audit.rows = yes ? 1 : 0;
+                    audit.truncated = cut;
                 } else {
                     List<String> vars = projected(parsed.plan());
                     List<Map<String, Object>> bindings = new ArrayList<>();
@@ -168,11 +189,20 @@ public class GraphQueries {
                             truncated = s.truncated();
                         }
                     }
+                    // the reader stops at the row limit or at the time limit; fewer rows than the limit means it was the time
+                    String by = truncated ? (bindings.size() >= req.limit() ? "ROWS" : "TIME") : null;
+                    if (req.maxChars() > 0) {
+                        int fits = fitting(vars, bindings, by, validAt, knownAt, queryId, req.maxChars());
+                        if (fits < bindings.size()) {
+                            bindings = new ArrayList<>(bindings.subList(0, fits));
+                            truncated = true;
+                            by = "ROWS";
+                        }
+                    }
                     out.put("head", Map.of("vars", vars));
                     out.put("results", Map.of("bindings", bindings));
                     out.put("truncated", truncated);
-                    // the reader stops at the row limit or at the time limit; fewer rows than the limit means it was the time
-                    out.put("truncatedBy", truncated ? (bindings.size() >= req.limit() ? "ROWS" : "TIME") : null);
+                    out.put("truncatedBy", by);
                     audit.rows = bindings.size();
                     audit.truncated = truncated;
                 }
@@ -196,7 +226,7 @@ public class GraphQueries {
     public Map<String, Object> node(String who, String iriText, String dir, Instant validAtGiven, CallNumber under, int limit, String cursor) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        Instant validAt = notLater("validAt", validAtGiven, now);
+        Instant validAt = validAtGiven == null ? now : validAtGiven;
         Term.Iri iri;
         try {
             iri = new Term.Iri(iriText == null ? "" : iriText);
@@ -223,14 +253,28 @@ public class GraphQueries {
         GraphScopes.Reader reader = null;
         try {
             reader = scopes.forReader(who, validAt, now);
+            notLater(audit, "validAt", validAt, now);
             Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), validAt, now);
             try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
                 QueryLimits limits = new QueryLimits(NODE_MAX_LIMIT + 1, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
                 GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
                 Expr.Const self = new Expr.Const(iri);
                 Expr.Var g = new Expr.Var("g"), p1 = new Expr.Var("p"), x = new Expr.Var("x");
-                if (scope == null || !stores.reader().ask(new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x),
-                        new QueryPlan.Pattern(g, x, p1, self)), scope, limits)) {
+                boolean there;
+                try {
+                    there = scope != null && stores.reader().ask(new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x),
+                            new QueryPlan.Pattern(g, x, p1, self)), scope, limits);
+                } catch (GraphException e) {
+                    if (!outOfTime(e)) {
+                        throw e;
+                    }
+                    // whether it is there is not known in time: the same cut answer for a hidden node and a missing one
+                    LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
+                    audit.truncated = true;
+                    audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
+                    return cutNode(iri, validAt, queryId);
+                }
+                if (!there) {
                     throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + iri.value());
                 }
                 boolean truncated = false;
@@ -280,6 +324,7 @@ public class GraphQueries {
                 out.put("edges", edges);
                 out.put("next", next);
                 out.put("truncated", truncated);
+                out.put("truncatedBy", truncated ? "TIME" : null);
                 out.put("validAt", validAt.toString());
                 out.put("queryId", queryId);
                 audit.rows = edges.size();
@@ -292,7 +337,13 @@ public class GraphQueries {
         }
     }
 
-    /** The Domain KGs with at least one slice the reader may read now; a KG with none is not listed (nor counted). */
+    /** The most Domain KGs listed; past it the list is cut and says so. */
+    static final int MAX_KGS_LISTED = 1000;
+
+    /**
+     * The Domain KGs with at least one slice the reader may read now; a KG with none is not listed (nor counted). The scope's own graphs
+     * are read, by their KG, not the statements in them.
+     */
     public Map<String, Object> kgs(String who) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
@@ -302,31 +353,20 @@ public class GraphQueries {
             reader = scopes.forReader(who, now, now);
             Optional<GraphScope.Rule.Subtrees> rule = reader.rule().map(r -> r.narrowTiers(Set.of(GraphTier.DOMAIN)));
             List<Map<String, Object>> out = new ArrayList<>();
+            boolean truncated = false;
             if (rule.isPresent()) {
-                Set<String> graphs = new LinkedHashSet<>();
                 try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
-                    Expr.Var g = new Expr.Var("g");
-                    QueryPlan plan = new QueryPlan.Distinct(new QueryPlan.Project(new QueryPlan.Pattern(g, new Expr.Var("s"), new Expr.Var("p"),
-                            new Expr.Var("o")), List.of("g")));
-                    try (Solutions s = stores.reader().select(plan, scope(rule.get(), who), new QueryLimits(100_000,
-                            Duration.ofMillis(DEFAULT_TIMEOUT_MS)))) {
-                        while (s.hasNext()) {
-                            if (s.next().get("g") instanceof Term.Iri i) {
-                                graphs.add(i.value());
-                            }
-                        }
-                    }
-                }
-                for (Map<String, Object> kg : catalogKgs()) {
-                    String iri = (String) kg.get("iri");
-                    if (graphs.stream().anyMatch(x -> x.equals(iri) || x.startsWith(iri + "/"))) {
-                        out.add(kg);
-                    }
+                    truncated = catalogKgs(scope(rule.get(), who), out, queryId);
                 }
             }
             audit.rows = out.size();
+            audit.truncated = truncated;
             audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
-            return Map.of("kgs", out);
+            Map<String, Object> answer = new LinkedHashMap<>();
+            answer.put("kgs", out);
+            answer.put("truncated", truncated);
+            answer.put("truncatedBy", truncated ? (out.size() >= MAX_KGS_LISTED ? "ROWS" : "TIME") : null);
+            return answer;
         } catch (RuntimeException e) {
             throw refused(e, audit, reader);
         }
@@ -383,25 +423,108 @@ public class GraphQueries {
         return out;
     }
 
-    private List<Map<String, Object>> catalogKgs() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT k.slug, k.iri, k.display_name, n.call_number, "
-                + "ARRAY(SELECT r.ontology_iri FROM domain_routes r WHERE r.kg_id = k.kg_id AND r.tx_to IS NULL ORDER BY r.ontology_iri) "
-                + "FROM domain_kgs k JOIN library_nodes n ON n.node_id = k.node_id WHERE k.tx_to IS NULL ORDER BY k.slug");
-                ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                Map<String, Object> kg = new LinkedHashMap<>();
-                kg.put("slug", rs.getString(1));
-                kg.put("iri", rs.getString(2));
-                kg.put("displayName", rs.getString(3));
-                kg.put("node", rs.getString(4));
-                kg.put("routes", List.of((String[]) rs.getArray(5).getArray()));
-                out.add(kg);
+    /** Fills {@code out} with the current KGs that own a graph of the scope; true when it was cut (by count or by time). */
+    private boolean catalogKgs(GraphScope scope, List<Map<String, Object>> out, String queryId) {
+        String sql = "WITH scope AS MATERIALIZED (" + ScopeSql.cte(scope, false) + "), mine AS (SELECT DISTINCT g.kg_id FROM rdf_graphs g "
+                + "WHERE g.graph_id IN (SELECT graph_id FROM scope) AND g.kg_id IS NOT NULL) "
+                + "SELECT k.slug, k.iri, k.display_name, n.call_number, ARRAY(SELECT r.ontology_iri FROM domain_routes r WHERE r.kg_id = k.kg_id "
+                + "AND r.tx_to IS NULL ORDER BY r.ontology_iri) FROM domain_kgs k JOIN mine m ON m.kg_id = k.kg_id "
+                + "JOIN library_nodes n ON n.node_id = k.node_id WHERE k.tx_to IS NULL ORDER BY k.slug LIMIT " + (MAX_KGS_LISTED + 1);
+        try (Connection c = ds.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement()) {
+                st.execute("SET TRANSACTION READ ONLY");
+                st.execute("SET LOCAL statement_timeout = " + DEFAULT_TIMEOUT_MS);
+                try (ResultSet rs = st.executeQuery(sql)) {
+                    while (rs.next()) {
+                        if (out.size() == MAX_KGS_LISTED) {
+                            return true;
+                        }
+                        Map<String, Object> kg = new LinkedHashMap<>();
+                        kg.put("slug", rs.getString(1));
+                        kg.put("iri", rs.getString(2));
+                        kg.put("displayName", rs.getString(3));
+                        kg.put("node", rs.getString(4));
+                        kg.put("routes", List.of((String[]) rs.getArray(5).getArray()));
+                        out.add(kg);
+                    }
+                }
+                return false;
+            } catch (SQLException e) {
+                if (!outOfTime(e)) {
+                    throw e;
+                }
+                LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
+                out.clear();                                      // a list cut by time is not a prefix of anything: none, and cut
+                return true;
+            } finally {
+                c.rollback();
+                c.setAutoCommit(auto);
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("the Domain KGs could not be read: " + e.getMessage(), e);
+            throw new IllegalStateException("the Domain KGs could not be read", e);
         }
+    }
+
+    /** The answer for a node whose existence was not settled in time: nothing about it, cut by time. */
+    private static Map<String, Object> cutNode(Term.Iri iri, Instant validAt, String queryId) {
+        Map<String, Object> node = new LinkedHashMap<>();
+        node.put("iri", iri.value());
+        node.put("labels", List.of());
+        node.put("types", List.of());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("node", node);
+        out.put("edges", List.of());
+        out.put("next", null);
+        out.put("truncated", true);
+        out.put("truncatedBy", "TIME");
+        out.put("validAt", validAt.toString());
+        out.put("queryId", queryId);
         return out;
+    }
+
+    /** PostgreSQL stopped the statement at the reader's time limit (57014) or a resource limit (53400): a cut answer, not a failure. */
+    static boolean outOfTime(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException q && ("57014".equals(q.getSQLState()) || "53400".equals(q.getSQLState()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many of the rows fit an answer of at most {@code maxChars} characters as JSON. */
+    private static int fitting(List<String> vars, List<Map<String, Object>> bindings, String by, Instant validAt, Instant knownAt, String queryId,
+            int maxChars) {
+        java.util.function.IntPredicate fits = n -> {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("head", Map.of("vars", vars));
+            out.put("results", Map.of("bindings", bindings.subList(0, n)));
+            out.put("truncated", true);
+            out.put("truncatedBy", n < bindings.size() ? "ROWS" : by);
+            out.put("validAt", validAt.toString());
+            out.put("knownAt", knownAt.toString());
+            out.put("queryId", queryId);
+            try {
+                return JSON.writeValueAsString(out).length() <= maxChars;
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        if (fits.test(bindings.size())) {
+            return bindings.size();
+        }
+        int lo = 0, hi = bindings.size();
+        while (lo < hi) {                                         // the most rows that fit
+            int mid = (lo + hi + 1) >>> 1;
+            if (fits.test(mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return lo;
     }
 
     // ------------------------------------------------------------------------------------------------------------------------- scope
@@ -412,9 +535,17 @@ public class GraphQueries {
      */
     private Optional<GraphScope.Rule.Subtrees> narrow(String who, GraphScopes.Reader reader, CallNumber under, Graphs graphs, List<String> kgs,
             Instant validAt, Instant knownAt) {
-        // an agent sees a node only where the people behind it do too, as it reads only what they may
-        if (under != null && (!visible(who, under) || reader.behind().stream().anyMatch(b -> !visible(b, under)))) {
-            throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + under);
+        if (under != null) {
+            // an agent sees a node only where the people behind it do too, as it reads only what they may. Every check runs, whatever the
+            // first one says, so a hidden node and a missing one cost the same
+            boolean seen = visible(who, under);
+            for (String b : reader.behind()) {
+                seen &= visible(b, under);
+            }
+            seen &= !reader.blocked();
+            if (!seen) {
+                throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + under);
+            }
         }
         Optional<GraphScope.Rule.Subtrees> rule = reader.rule();
         if (rule.isEmpty()) {
@@ -422,13 +553,14 @@ public class GraphQueries {
         }
         GraphScope.Rule.Subtrees s = rule.get();
         if (under != null) {
-            GraphScopes.Scope narrowed = GraphScopes.under(new GraphScopes.Scope(s.allowed(), s.denied()), under);
+            SubtreeScope narrowed = new SubtreeScope(s.allowed(), s.denied()).under(under);
             if (narrowed.allowed().isEmpty()) {
                 return Optional.empty();
             }
             s = new GraphScope.Rule.Subtrees(narrowed.allowed(), narrowed.denied(), validAt, knownAt, s.tiers(), s.kgs());
         }
-        s = switch (graphs) {
+        boolean naming = kgs != null && !kgs.isEmpty();
+        s = switch (graphs == null ? (naming ? Graphs.DOMAIN : Graphs.ALL) : graphs) {
             case EDITIONS -> s.narrowTiers(EnumSet.of(GraphTier.EDITION));
             case DOMAIN -> s.narrowTiers(EnumSet.of(GraphTier.DOMAIN));
             case ALL -> s;
@@ -444,10 +576,9 @@ public class GraphQueries {
     }
 
     private boolean visible(String who, CallNumber node) {
-        if (stacks.node(node).isEmpty()) {
-            return false;
-        }
-        return authority.standIn(who) || stacks.reachable(who, List.of(node)).contains(node);
+        boolean exists = stacks.node(node).isPresent();
+        boolean reached = stacks.reachable(who, List.of(node)).contains(node);
+        return exists && (reached || authority.standIn(who));
     }
 
     private static GraphScope scope(GraphScope.Rule.Subtrees rule, String who) {
@@ -458,8 +589,9 @@ public class GraphQueries {
 
     /** Parses SPARQL; a parse error says where, never echoing the text. */
     static SparqlParser.Parsed parse(String query) {
+        SparqlParser.Parsed parsed;
         try {
-            return SparqlParser.parse(query);
+            parsed = SparqlParser.parse(query);
         } catch (GraphException e) {
             if (e.kind() == GraphException.Kind.INVALID) {
                 if (e.getCause() instanceof QueryParseException q && q.getLine() > 0) {
@@ -471,6 +603,13 @@ public class GraphQueries {
         } catch (RuntimeException e) {
             throw bad("The query does not parse.");
         }
+        try {
+            // what the store refuses for the plan's shape alone, before anything runs: the same for every reader and state of the data
+            SqlCompiler.check(parsed.plan());
+        } catch (GraphException e) {
+            throw bad(e.getMessage());
+        }
+        return parsed;
     }
 
     /** Refuses a plan of more than {@link #MAX_PATTERNS} patterns or {@link #MAX_VALUES_ROWS} VALUES rows before anything runs. */
@@ -590,7 +729,7 @@ public class GraphQueries {
         });
         if (mine[0] == null) {
             running.computeIfPresent(who, (k, n) -> n.get() <= 0 ? null : n);
-            throw new GraphQueryException(429, "SUC-1029", "You already have " + PER_PRINCIPAL + " graph queries running; wait for one to finish.", null);
+            throw new GraphQueryException(ErrorCode.TOO_MANY, "You already have " + PER_PRINCIPAL + " graph queries running; wait for one to finish.", null);
         }
         boolean got;
         try {
@@ -611,22 +750,29 @@ public class GraphQueries {
     /** The refusal to send, after auditing it: refusals of the caller's own making pass as they are; anything else becomes the fixed sentence. */
     private RuntimeException refused(RuntimeException e, Audit audit, GraphScopes.Reader reader) {
         String onBehalfOf = reader == null ? null : reader.onBehalfOf();
-        if (e instanceof GraphQueryException g) {
-            audit.write(g.status() == 429 ? "DENIED" : "FAILED", false, onBehalfOf);
-            return g;
+        boolean privileged = reader != null && reader.privileged();
+        try {
+            if (e instanceof GraphQueryException g) {
+                audit.write(g.errorCode() == ErrorCode.TOO_MANY ? "DENIED" : "FAILED", privileged, onBehalfOf);
+                return g;
+            }
+            if (e instanceof SuciException s) {
+                boolean denied = audit.denied || s.errorCode() == ErrorCode.NOT_FOUND || s.errorCode() == ErrorCode.FORBIDDEN;
+                audit.write(denied ? "DENIED" : "FAILED", privileged, onBehalfOf);
+                return s;
+            }
+            if (e instanceof GraphException g && g.kind() == GraphException.Kind.UNSUPPORTED) {
+                // what the compiler cannot do with the plan's shape: the same for every reader and every state of the data. Anything else
+                // raised while running (a term the dictionary no longer has, say) is the fixed sentence below
+                audit.write("FAILED", privileged, onBehalfOf);
+                return bad(g.getMessage());
+            }
+            LOG.log(System.Logger.Level.ERROR, "Graph query " + audit.queryId + " failed", e);
+            audit.write("FAILED", privileged, onBehalfOf);
+        } catch (RuntimeException auditFailed) {
+            LOG.log(System.Logger.Level.ERROR, "Graph query " + audit.queryId + " could not be audited", auditFailed);
         }
-        if (e instanceof SuciException s) {
-            audit.write(s.errorCode() == ErrorCode.NOT_FOUND || s.errorCode() == ErrorCode.FORBIDDEN ? "DENIED" : "FAILED", false, onBehalfOf);
-            return s;
-        }
-        if (e instanceof GraphException g && (g.kind() == GraphException.Kind.UNSUPPORTED || g.kind() == GraphException.Kind.INVALID)) {
-            // what the plan asks for and the store cannot do: the same for every reader and every state of the data
-            audit.write("FAILED", false, onBehalfOf);
-            return bad(g.getMessage());
-        }
-        LOG.log(System.Logger.Level.ERROR, "Graph query " + audit.queryId + " failed", e);
-        audit.write("FAILED", false, onBehalfOf);
-        return new GraphQueryException(500, "SUC-5000", FAILED, audit.queryId);
+        return new GraphQueryException(ErrorCode.FAILED, FAILED, audit.queryId);
     }
 
     static SuciException bad(String sentence) {
@@ -684,15 +830,12 @@ public class GraphQueries {
         return List.copyOf(new LinkedHashSet<>(given));
     }
 
-    private static Instant notLater(String name, Instant given, Instant now) {
-        if (given == null) {
-            return now;
-        }
+    private static void notLater(Audit audit, String name, Instant given, Instant now) {
         if (given.isAfter(now)) {
             // a reader sees the Editions already in effect; asking as of a later time would show those that are not yet
+            audit.denied = true;
             throw bad(name + " may not be later than now.");
         }
-        return given;
     }
 
     static String sha256(String text) {
@@ -711,6 +854,8 @@ public class GraphQueries {
         final Instant validAt, knownAt;
         long rows;
         boolean truncated;
+        /** A refusal of what the reader may not ask (a time to come), audited DENIED although it answers 400. */
+        boolean denied;
 
         Audit(String who, String via, String queryId, String target, Instant validAt, Instant knownAt) {
             this.who = who;

@@ -202,12 +202,15 @@ Azure Blob immutability and Google Cloud Storage retention locks come with those
 `/api/v1/mcp` speaks the Model Context Protocol (Streamable HTTP, built on the official MCP Java SDK) without sessions, so any node
 answers any call. Every call carries a Library Card (`Authorization: Bearer <token>`); the agent sees exactly what that card may see,
 as the REST API does, and every call is in the audit log under the card's principal. An Edition outside the card is "not found".
+An agent does no more than the people answerable for it, at every door (REST, MCP, the graph): it holds a permission at a node only if it
+does and so does its sponsor (for an agent made before sponsors were recorded, everyone who issued it a key). An agent with nobody behind
+it, or with anyone behind it inactive, reads nothing.
 
 | Tool | What it does |
 |---|---|
 | `search_catalog` (`query`, `under`, `limit`) | Editions in effect whose Volume name or extracted facts (front matter, identifiers, terms, amounts, tables) hold every word of the query |
 | `get_edition` (`edition`, `maxChars`) | An Edition by name (`<Volume>@<n>`), by Volume (the one in effect), or by card id: checked (signature, card, lake, hashes) before it is served, with its text and extracts |
-| `query_graph` (`sparql`, `validAt`, `under`, `limit` ≤ 500, default 100) | A SPARQL SELECT or ASK over the graphs the card may read (Sprint 9), as `POST /api/v1/graph/query` answers it; cut at about 64,000 characters and then marked truncated. An agent reads no more than its sponsor |
+| `query_graph` (`sparql`, `validAt`, `under`, `limit` ≤ 500, default 100) | A SPARQL SELECT or ASK over the graphs the card may read (Sprint 9), as `POST /api/v1/graph/query` answers it, as JSON text; cut to at most 64,000 characters (rows dropped from the end, marked truncated by rows) |
 
 All three only read. Full-text and semantic search arrive with the index (Sprint 11); `ask_reading_room`, `compare_editions` and the governed
 write tools follow (R2–R4). Example, from an MCP client that takes HTTP servers:
@@ -217,19 +220,21 @@ write tools follow (R2–R4). Example, from an MCP client that takes HTTP server
 ## The graph API (Sprint 9)
 
 Every call goes through one door (`GraphQueries`), so REST, MCP and the explorer read the same scope: the caller's Library Card for content
-READ, now (the Time Machine moves the Editions and statements read, never the caller's rights). An agent's card is intersected with its
-sponsor's (with the card of each person who issued it a key, for an agent made before sponsors were recorded). A node the caller cannot see
-answers 404, as one that does not exist; a caller who may read nothing gets 200 and no rows.
+READ, now (the Time Machine moves the Editions and statements read, never the caller's rights), met for an agent with the card of every
+person behind it, as above. A node the caller (or a person behind an agent) cannot see answers 404, as one that does not exist, and takes
+as long to; a caller who may read nothing gets 200 and no rows. `graphs` left out reads every tier, or only the Domain tier when `kg`
+names Domain KGs.
 
 | Call | What it does |
 |---|---|
-| `POST /api/v1/graph/query` `{query, validAt?, knownAt?, under?, graphs?: editions\|domain\|all, kg?: [slug], limit? (1–10000, default 1000), timeoutMs? (1–30000, default 10000)}` | W3C SPARQL JSON results (`head.vars`, `results.bindings`; ASK gives `boolean`), with `truncated`, `truncatedBy` (`ROWS` or `TIME`), `validAt`, `knownAt` and `queryId`. Never the time it took |
-| `GET /api/v1/graph/node?iri=&dir=out\|in\|both&validAt=&under=&limit=(1–100, default 50)&cursor=` | `{node:{iri, labels, types}, edges:[{dir, predicate, other, graph}], next, truncated}`: out-edges first, then in-edges |
-| `GET /api/v1/graph/kgs` | `{kgs:[{slug, iri, displayName, node, routes}]}`: only the Domain KGs with a slice the caller may read |
+| `POST /api/v1/graph/query` `{query, validAt?, knownAt?, under?, graphs?: editions\|domain\|all, kg?: [slug], limit? (1–10000, default 1000), timeoutMs? (1–30000, default 10000)}` | W3C SPARQL JSON results (`head.vars`, `results.bindings`; ASK gives `boolean`), with `truncated`, `truncatedBy` (`ROWS` or `TIME`), `validAt`, `knownAt` and `queryId`. Never the time it took. A query stopped by its time limit (or a PostgreSQL resource limit) is an answer cut by `TIME`, an ASK so cut answering `false` |
+| `GET /api/v1/graph/node?iri=&dir=out\|in\|both&validAt=&under=&limit=(1–100, default 50)&cursor=` | `{node:{iri, labels, types}, edges:[{dir, predicate, other, graph}], next, truncated, truncatedBy}`: out-edges first, then in-edges |
+| `GET /api/v1/graph/kgs` | `{kgs:[{slug, iri, displayName, node, routes}], truncated, truncatedBy}`: only the Domain KGs with a slice the caller may read (at most 1,000) |
 
 Errors use the API's envelope (`code`, `detail`): a parse error gives its position only, an unsupported operator is named, a bound broken
 is a 400 with one sentence, more than two queries at once from one caller is 429 (`SUC-1029`), and any other failure is one fixed
-sentence with a `queryId` (500, `SUC-5000`), the detail going to the server log only. `validAt` and `knownAt` may not be later than now.
+sentence with a `queryId` (500, `SUC-5000`), the detail going to the server log only. `validAt` and `knownAt` may not be later than now
+(a 400, audited DENIED).
 Every call is audited as `graph.query` with the SHA-256 of the query (never its text), the times asked as of, the rows and whether the
 answer was cut; an agent's human is in `on_behalf_of`. `suci.graph.query.node-concurrency` (default 16) caps the queries one node runs at once.
 

@@ -4,6 +4,7 @@ package com.ash.suci.app.graph;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -135,6 +136,12 @@ class GraphLeakageServerTest {
             ac.addPrincipal("gl-scim", PrincipalKind.SERVICE, "The IdP's SCIM client");
             ac.assignRole("gl-scim", "provisioner", null, before, "setup");
             people.setActive("gone", false);
+            // an agent whose sponsor has left: its own card is the whole Library and its own login still works, but it may read nothing
+            ac.addPrincipal("sid", PrincipalKind.USER, "sid");
+            ac.assignRole("sid", "reader", CallNumber.parse(open), before, "setup");
+            people.add("gl-orphan", "AGENT", "Sid's assistant", null, "sid");
+            ac.assignRole("gl-orphan", "reader", CallNumber.parse(lib), before, "setup");
+            people.setActive("sid", false);
         });
     }
 
@@ -185,7 +192,7 @@ class GraphLeakageServerTest {
         slice("secret", new String[] {"#b", NEXT, SHARED});
         slice("churn2", new String[] {"#c", NEXT, SHARED});
         Map<String, String> auth = new HashMap<>();
-        for (String u : List.of("rita", "cleo", "tess", "nora", "noah", "gone", "gl-bot")) {
+        for (String u : List.of("rita", "cleo", "tess", "nora", "noah", "gone", "gl-bot", "gl-orphan")) {
             auth.put(u, F.bearer(u));
         }
         auth.put("gl-scim", "Bearer " + new PgPeople(ds).issueKey("gl-scim", "leak", 1, "setup").token());
@@ -197,6 +204,7 @@ class GraphLeakageServerTest {
                 new World.Actor("nora", auth.get("nora"), true, Set.of(empty), none, none, none, none, false),
                 new World.Actor("noah", auth.get("noah"), true, none, none, none, none, none, false),
                 new World.Actor("gl-bot", auth.get("gl-bot"), true, Set.of(open), none, openReads, none, none, false),
+                new World.Actor("gl-orphan", auth.get("gl-orphan"), true, none, none, none, none, none, false),
                 new World.Actor("gone", auth.get("gone"), false, none, none, none, none, none, false),
                 new World.Actor("gl-scim", auth.get("gl-scim"), true, none, none, none, none, none, false, none, true, null));
         world = new World(List.copyOf(NODES), List.of(), actors, List.of());
@@ -331,6 +339,15 @@ class GraphLeakageServerTest {
             b.put("validAt", at).put("knownAt", at);
         }
         Map<String, String> before = answers("rita", asks, errors);
+        before.putAll(otherDoors("rita"));
+        JsonNode kgs = F.read(mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer("rita"))).andExpect(status().isOk()));
+        assertEquals(1, kgs.path("kgs").size(), kgs.toString());
+        JsonNode gl = kgs.path("kgs").path(0);
+        assertEquals("gl|urn:kg:gl|Glass KG|" + lib + "|[\"https://ns.test.example/gl\"]", gl.path("slug").asText() + "|" + gl.path("iri").asText() + "|"
+                + gl.path("displayName").asText() + "|" + gl.path("node").asText() + "|" + gl.path("routes"));
+        assertFalse(kgs.path("truncated").asBoolean());
+        assertEquals(0, F.read(mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer("nora"))).andExpect(status().isOk()))
+                .path("kgs").size(), "nobody who reads no slice is told the KG exists");
         // more hidden data: another Edition of Closed, with its slice, and statements that would match every query above
         Pub more = new Pub("secret2", secret2V, canary("secret2"), null, "DONE", true);
         add(more, GraphFixture.text("Doc secret2", more.canary()));
@@ -338,9 +355,50 @@ class GraphLeakageServerTest {
             slice("secret2", new String[] {"#x" + i, SAYS, "hidden " + i});
         }
         Map<String, String> after = answers("rita", asks, errors);
+        after.putAll(otherDoors("rita"));
         assertEquals(before, after);
         assertTrue(before.values().stream().anyMatch(v -> v.contains("\"truncated\":true")), "a cut answer is among them: " + before);
         assertTrue(after.values().stream().noneMatch(v -> v.contains(canary("secret"))));
+    }
+
+    /** What the explorer, the KG list and MCP answer {@code who}, queryIds taken out, keyed by what was asked. */
+    Map<String, String> otherDoors(String who) throws Exception {
+        Map<String, String> out = new LinkedHashMap<>();
+        String visible = published.get("visible").path("graph").asText();
+        String secret = published.get("secret").path("graph").asText();
+        for (String iri : List.of(visible, visible + "#s", secret, secret + "#s", "urn:test:gl:nothing")) {
+            for (String dir : List.of("both", "in")) {
+                var r = mvc.perform(get("/api/v1/graph/node").param("iri", iri).param("dir", dir).param("limit", "1").header("Authorization", F.bearer(who)))
+                        .andReturn().getResponse();
+                ObjectNode a = (ObjectNode) F.json.readTree(r.getContentAsString());
+                a.remove("queryId");
+                a.remove("validAt");
+                out.put("node " + dir + " " + iri, r.getStatus() + " " + a.toString().replace(secret, "<iri>").replace("urn:test:gl:nothing", "<iri>"));
+            }
+        }
+        out.put("kgs", mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer(who))).andReturn().getResponse().getContentAsString());
+        for (String q : List.of("SELECT ?s ?o WHERE { ?s <" + SAYS + "> ?o } ORDER BY ?o", "SELECT ?s WHERE { GRAPH <" + secret + "> { ?s ?p ?o } }")) {
+            JsonNode r = mcpTool(who, "query_graph", Map.of("sparql", q, "limit", 2));
+            ObjectNode a = (ObjectNode) F.json.readTree(r.path("content").path(0).path("text").asText());
+            a.remove("queryId");
+            a.remove("validAt");
+            a.remove("knownAt");
+            out.put("mcp " + q, a.toString());
+        }
+        return out;
+    }
+
+    /** One MCP tool call over HTTP, as {@code who}: the JSON-RPC result. */
+    JsonNode mcpTool(String who, String tool, Map<String, Object> args) throws Exception {
+        String call = F.json.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/call", "params", Map.of("name", tool, "arguments", args)));
+        HttpRequest req = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/mcp")).header("Authorization", F.bearer(who))
+                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString(call)).build();
+        String body = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString()).body().strip();
+        if (!body.startsWith("{")) {
+            body = body.lines().filter(l -> l.startsWith("data:")).findFirst().orElse("data:{}").substring(5).strip();
+        }
+        return F.json.readTree(body).path("result");
     }
 
     /** Each answer as Rita gets it, its queryId taken out, keyed by what was asked. */
@@ -383,10 +441,19 @@ class GraphLeakageServerTest {
             Set<String> got = r.getStatus() == 200 ? graphs(F.json.readTree(r.getContentAsString())) : Set.of();
             assertTrue(base.containsAll(got), under + ": " + got);
         }
+        // a node its own card reaches but its sponsor's does not is not there for it: the very 404 of a node that does not exist
+        String ghost = "ou=Nowhere," + lib;
+        for (String who : List.of("gl-bot", "gl-orphan")) {
+            for (String hiddenUnder : who.equals("gl-bot") ? List.of(closed, secretV) : List.of(open, closed)) {
+                JsonNode h = F.read(F.query(mvc, who, F.body(ALL).put("under", hiddenUnder)).andExpect(status().isNotFound()));
+                JsonNode g = F.read(F.query(mvc, who, F.body(ALL).put("under", ghost)).andExpect(status().isNotFound()));
+                assertEquals(g.path("code"), h.path("code"));
+                assertEquals(g.path("detail").asText().replace(ghost, "X"), h.path("detail").asText().replace(hiddenUnder, "X"), who + " " + hiddenUnder);
+            }
+        }
     }
 
     @Test
-    @Disabled("needs lane C: ScopeSql applies the graphs (tiers) and kg selectors")
     void theGraphsAndKgSelectorsNarrow() throws Exception {
         world();
         Set<String> editionsOnly = graphs(F.read(F.query(mvc, "rita", F.body(ALL).put("graphs", "editions")).andExpect(status().isOk())));
@@ -396,6 +463,10 @@ class GraphLeakageServerTest {
         ObjectNode other = F.body(ALL).put("graphs", "domain");
         other.putArray("kg").add("other");
         assertTrue(graphs(F.read(F.query(mvc, "rita", other).andExpect(status().isOk()))).isEmpty());
+        // naming a KG without saying which graphs reads the Domain tier only
+        ObjectNode named = F.body(ALL);
+        named.putArray("kg").add("gl");
+        assertEquals(domainOnly, graphs(F.read(F.query(mvc, "rita", named).andExpect(status().isOk()))));
     }
 
     @Test
@@ -411,8 +482,6 @@ class GraphLeakageServerTest {
     }
 
     @Test
-    @Disabled("needs lane C: shredding drops every graph of the card; on main a Domain KG slice outlives the shred, so asking as of a time "
-            + "before it still reads the shredded Edition's slice")
     void slicesOfAShreddedEditionAreNeverReadEvenAsOfBeforeTheShred() throws Exception {
         JsonNode s = F.publish(mvc, "vic", shredV, GraphFixture.text("Doc shred", "SHRED-CANARY-" + RUN), null, "DONE");
         F.kg("vault" + RUN.toLowerCase(java.util.Locale.ROOT), "Vault KG", vault, "https://ns.test.example/vault");
@@ -463,13 +532,47 @@ class GraphLeakageServerTest {
         assertTrue(p > 0.01, "the latencies of a hidden and a nonexistent term can be told apart: p = " + p);
     }
 
+    @Test
+    void aHiddenUnderAndANonexistentOneTakeTheSameTime() throws Exception {
+        world();
+        HttpClient http = HttpClient.newHttpClient();
+        URI uri = URI.create("http://localhost:" + port + "/api/v1/graph/query");
+        String ghost = "cn=Ghost," + secretV.substring(secretV.indexOf(',') + 1);                  // beside the hidden Volume, never made
+        double p = 0;
+        for (String who : List.of("rita", "gl-bot")) {
+            String auth = F.bearer(who);
+            String qHidden = F.body(ALL).put("under", secretV).toString(), qGhost = F.body(ALL).put("under", ghost).toString();
+            p = 0;
+            for (int attempt = 0; attempt < 3 && p <= 0.01; attempt++) {
+                int n = 200;
+                double[] h = new double[n], g = new double[n];
+                for (int i = -50; i < n; i++) {
+                    boolean hiddenFirst = (i & 1) == 0;
+                    long a = time(http, uri, auth, hiddenFirst ? qHidden : qGhost, 404);
+                    long b = time(http, uri, auth, hiddenFirst ? qGhost : qHidden, 404);
+                    if (i >= 0) {
+                        h[i] = hiddenFirst ? a : b;
+                        g[i] = hiddenFirst ? b : a;
+                    }
+                }
+                p = ksPValue(h, g);
+                System.out.println("K-S hidden vs nonexistent under (" + who + "), attempt " + (attempt + 1) + ": p = " + p);
+            }
+            assertTrue(p > 0.01, who + ": a hidden under and a nonexistent one can be told apart by time: p = " + p);
+        }
+    }
+
     static long time(HttpClient http, URI uri, String auth, String body) throws Exception {
+        return time(http, uri, auth, body, 200);
+    }
+
+    static long time(HttpClient http, URI uri, String auth, String body, int expected) throws Exception {
         HttpRequest req = HttpRequest.newBuilder(uri).header("Authorization", auth).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         long t = System.nanoTime();
         HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());
         long d = System.nanoTime() - t;
-        if (r.statusCode() != 200 || r.body().contains("\"value\"")) {
+        if (r.statusCode() != expected || r.body().contains("\"value\"")) {
             throw new AssertionError("a probe query answered " + r.statusCode() + " " + r.body());
         }
         return d;

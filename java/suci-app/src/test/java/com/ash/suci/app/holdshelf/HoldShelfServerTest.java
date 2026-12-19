@@ -115,7 +115,8 @@ class HoldShelfServerTest {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 ac.assignRole(p[0], p[1], p[2] == null ? null : CallNumber.parse(p[2]), before, "setup");
             }
-            ac.addPrincipal("risk-bot", PrincipalKind.AGENT, "Risk assistant");
+            // an agent reads no more than the person answerable for it, and nothing with nobody behind it: Priya sponsors it
+            new com.ash.suci.persistence.PgPeople(ds).add("risk-bot", "AGENT", "Risk assistant", null, "priya");
             ac.assignRole("risk-bot", "reader", CallNumber.parse(RISK), before, "setup");
             new com.ash.suci.persistence.PgPeople(ds).add("carl-bot", "AGENT", "Carl's drafting agent", null, "carl");
             ac.assignRole("carl-bot", "writer", CallNumber.parse(stack("Agent")), before, "setup");

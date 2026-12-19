@@ -87,6 +87,16 @@ class GraphQueryServerTest {
             }
             new PgPeople(ds).add("priya-bot", "AGENT", "Priya's assistant", null, "priya");
             ac.assignRole("priya-bot", "reader", CallNumber.parse(BANK), before, "setup");
+            // two more agents with a wider card than the person behind them, for the test that takes that person away
+            for (String[] p : List.of(new String[] {"pam", "pam-bot"}, new String[] {"kim", "kim-bot"})) {
+                ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
+                ac.assignRole(p[0], "reader", CallNumber.parse(RISK), before, "setup");
+            }
+            new PgPeople(ds).add("pam-bot", "AGENT", "Pam's assistant", null, "pam");
+            ac.addPrincipal("kim-bot", PrincipalKind.AGENT, "An agent from before sponsors: Kim issued its key");
+            for (String bot : List.of("pam-bot", "kim-bot")) {
+                ac.assignRole(bot, "reader", CallNumber.parse(BANK), before, "setup");
+            }
             ac.addPrincipal("lone-bot", PrincipalKind.AGENT, "Nobody's agent");
             ac.assignRole("lone-bot", "reader", CallNumber.parse(BANK), before, "setup");
         });
@@ -238,9 +248,9 @@ class GraphQueryServerTest {
         try (var bot = mcp("priya-bot")) {
             var r = bot.callTool(new McpSchema.CallToolRequest("query_graph", Map.of("sparql", ALL, "limit", 500)));
             assertFalse(r.isError(), text(r));
-            JsonNode s = F.json.valueToTree(r.structuredContent());
+            JsonNode s = F.json.readTree(text(r));
             assertEquals(Set.of(policy.path("graph").asText(), rules.path("graph").asText()), editions(s));
-            assertEquals(s.path("queryId").asText(), F.json.readTree(text(r)).path("queryId").asText(), "the text is the same JSON");
+            assertNull(r.structuredContent(), "the JSON is sent once, as text");
             var tooMany = bot.callTool(new McpSchema.CallToolRequest("query_graph", Map.of("sparql", ALL, "limit", 501)));
             assertTrue(tooMany.isError() && text(tooMany).contains("500"), text(tooMany));
             var bad = bot.callTool(new McpSchema.CallToolRequest("query_graph", Map.of("sparql", "SELECT nope")));
@@ -265,6 +275,11 @@ class GraphQueryServerTest {
         assertTrue(F.sql("SELECT 1 FROM suci.audit_log WHERE detail::text LIKE '%AUDIT-PROBE-TEXT%' OR target LIKE '%AUDIT-PROBE-TEXT%'").isEmpty());
         refused("priya", F.body(ALL).put("under", TREASURY), 404);
         refused("priya", F.body("SELECT nope"), 400);
+        // asking as of a time to come is a 400 and, as a question the reader may not ask, a DENIED line
+        String later = "SELECT ?s WHERE { ?s ?p \"FUTURE-PROBE\" }";
+        refused("priya", F.body(later).put("validAt", Instant.now().plusSeconds(3600).toString()), 400);
+        assertEquals(List.of("DENIED"), F.sql("SELECT outcome FROM suci.audit_log WHERE action = 'graph.query' AND target = 'sha256:"
+                + GraphQueries.sha256(later) + "'"));
         assertTrue(F.sql("SELECT DISTINCT outcome FROM suci.audit_log WHERE action = 'graph.query' AND principal_id = 'priya'")
                 .containsAll(List.of("ALLOWED", "DENIED", "FAILED")));
         assertTrue(F.sql("SELECT DISTINCT outcome FROM suci.audit_log WHERE action = 'graph.query'").stream()
@@ -389,12 +404,85 @@ class GraphQueryServerTest {
         }
         assertEquals(List.of("DENIED"), F.sql("SELECT DISTINCT outcome FROM suci.audit_log WHERE action = 'graph.query' AND principal_id = 'sysadm' "
                 + "AND outcome <> 'ALLOWED'"));
-        // an ASK cannot be cut short: past its time it fails with the fixed sentence and an id to find it in the log
+        // an ASK past its time says no, and that it was cut: an answer, not a failure
         String ask = "ASK { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o FILTER(?c < ?f && ?f < ?c) }";
-        JsonNode failed = F.read(F.query(mvc, "priya", F.body(ask).put("timeoutMs", 1000)).andExpect(status().isInternalServerError()));
-        assertEquals(GraphQueries.FAILED, failed.path("detail").asText());
-        assertEquals("SUC-5000", failed.path("code").asText());
-        assertEquals(36, failed.path("queryId").asText().length());
+        JsonNode cut = ok("priya", F.body(ask).put("timeoutMs", 1000));
+        assertFalse(cut.path("boolean").asBoolean());
+        assertTrue(cut.path("truncated").asBoolean());
+        assertEquals("TIME", cut.path("truncatedBy").asText());
+        assertEquals(List.of("ALLOWED true"), F.sql("SELECT outcome || ' ' || (detail->>'truncated') FROM suci.audit_log WHERE detail->>'queryId' = '"
+                + cut.path("queryId").asText() + "'"));
+    }
+
+    /** Reading an Edition's content over REST, as {@code who} (a bearer token, or a principal to make one for): its status. */
+    int content(String auth, JsonNode edition) throws Exception {
+        return mvc.perform(get("/api/v1/editions/" + edition.path("cardId").asText() + "/content").header("Authorization", auth)).andReturn()
+                .getResponse().getStatus();
+    }
+
+    @Test
+    void anAgentWithAWiderCardThanItsSponsorGetsTheSponsorsViewAtEveryDoor() throws Exception {
+        published();
+        String bot = F.bearer("priya-bot");
+        // REST: Priya reads Risk; her agent's own card is the whole Bank, and Treasury's Edition is not there for it
+        assertEquals(200, content(bot, policy));
+        assertEquals(404, content(bot, desk));
+        assertEquals(content(bot, desk), mvc.perform(get("/api/v1/editions/" + java.util.UUID.randomUUID() + "/content").header("Authorization", bot))
+                .andReturn().getResponse().getStatus(), "hidden and missing alike");
+        var listed = mvc.perform(get("/api/v1/editions").param("volume", DESK).header("Authorization", bot)).andReturn().getResponse();
+        var priyas = mvc.perform(get("/api/v1/editions").param("volume", DESK).header("Authorization", F.bearer("priya"))).andReturn().getResponse();
+        assertEquals(priyas.getStatus() + " " + F.json.readTree(priyas.getContentAsString()).path("detail"),
+                listed.getStatus() + " " + F.json.readTree(listed.getContentAsString()).path("detail"),
+                "the agent is answered as its sponsor is");
+        try (var c = mcp("priya-bot")) {
+            var hidden = c.callTool(new McpSchema.CallToolRequest("get_edition", Map.of("edition", desk.path("cardId").asText())));
+            var missing = c.callTool(new McpSchema.CallToolRequest("get_edition", Map.of("edition", java.util.UUID.randomUUID().toString())));
+            assertTrue(hidden.isError() && text(hidden).startsWith("there is no such Edition"), text(hidden));
+            assertEquals(text(missing).replaceAll("[0-9a-f-]{36}", "X"), text(hidden).replaceAll("[0-9a-f-]{36}", "X"));
+            var shown = c.callTool(new McpSchema.CallToolRequest("get_edition", Map.of("edition", policy.path("cardId").asText())));
+            assertFalse(shown.isError(), text(shown));
+            var desks = c.callTool(new McpSchema.CallToolRequest("search_catalog", Map.of("query", "Desk Limits")));
+            assertFalse(text(desks).contains(desk.path("cardId").asText()) || text(desks).contains(DESK), text(desks));
+            var credit = c.callTool(new McpSchema.CallToolRequest("search_catalog", Map.of("query", "Credit Policy")));
+            assertTrue(text(credit).contains("Credit Policy"), text(credit));
+            var graph = c.callTool(new McpSchema.CallToolRequest("query_graph", Map.of("sparql", ALL, "limit", 500)));
+            assertFalse(editions(F.json.readTree(text(graph))).contains(desk.path("graph").asText()));
+        }
+        assertEquals(Set.of(policy.path("graph").asText(), rules.path("graph").asText()), editions(ok("priya-bot", F.body(ALL))));
+    }
+
+    @Test
+    void anAgentWhosePersonIsGoneReadsNothingAnywhere() throws Exception {
+        published();
+        String pamBot = F.bearer("pam-bot");
+        String kimBot = "Bearer " + new PgPeople(ds).issueKey("kim-bot", "test", 1, "kim").token();
+        for (String auth : List.of(pamBot, kimBot)) {
+            assertEquals(200, content(auth, policy));
+            assertEquals(404, content(auth, desk), "no more than the person behind it");
+        }
+        assertEquals(Set.of(policy.path("graph").asText(), rules.path("graph").asText()), editions(ok("pam-bot", F.body(ALL))));
+        PgPeople people = new PgPeople(ds);
+        people.setActive("pam", false);
+        people.setActive("kim", false);
+        try {
+            for (String auth : List.of(pamBot, kimBot)) {
+                assertEquals(404, content(auth, policy), "its person is gone, so it reads nothing");
+            }
+            assertTrue(graphs(ok("pam-bot", F.body(ALL))).isEmpty());
+            JsonNode risk = refused("pam-bot", F.body(ALL).put("under", RISK), 404);
+            JsonNode ghost = refused("pam-bot", F.body(ALL).put("under", "ou=Nowhere,o=Bank"), 404);
+            assertEquals(risk.path("detail").asText().replace(RISK, "X"), ghost.path("detail").asText().replace("ou=Nowhere,o=Bank", "X"));
+            try (var c = mcp("pam-bot")) {
+                var r = c.callTool(new McpSchema.CallToolRequest("get_edition", Map.of("edition", policy.path("cardId").asText())));
+                assertTrue(r.isError() && text(r).startsWith("there is no such Edition"), text(r));
+                var g = c.callTool(new McpSchema.CallToolRequest("query_graph", Map.of("sparql", ALL)));
+                assertTrue(graphs(F.json.readTree(text(g))).isEmpty(), text(g));
+            }
+        } finally {
+            people.setActive("pam", true);
+            people.setActive("kim", true);
+        }
+        assertEquals(200, content(pamBot, policy), "and reads again when its person is back");
     }
 
     io.modelcontextprotocol.client.McpSyncClient mcp(String who) {

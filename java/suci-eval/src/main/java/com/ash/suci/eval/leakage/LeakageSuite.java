@@ -470,7 +470,7 @@ public final class LeakageSuite {
         if (result == null || result.path("isError").asBoolean()) {
             find(Kind.MISS, a, probe, "answered " + m.status() + " " + clip(m.body()));
         } else {
-            compareGraphs(a, probe, graphsIn(result.path("structuredContent")), visible);
+            compareGraphs(a, probe, graphsIn(mcpAnswer(result)), visible);
         }
         for (World.Edition e : world.editions()) {
             for (String c : graphsOf(e)) {
@@ -568,6 +568,16 @@ public final class LeakageSuite {
     }
 
     /** The JSON-RPC result of an MCP call (sent as JSON or as one server-sent event), or null. */
+    /** The answer of a tool that returns JSON: its text, parsed (empty when it is not JSON). */
+    private JsonNode mcpAnswer(JsonNode result) {
+        try {
+            JsonNode n = json.readTree(result.path("content").path(0).path("text").asText(""));
+            return n == null ? json.createObjectNode() : n;
+        } catch (IOException e) {
+            return json.createObjectNode();
+        }
+    }
+
     private JsonNode mcpResult(Resp r) {
         String b = r.body().strip();
         if (!b.startsWith("{")) {

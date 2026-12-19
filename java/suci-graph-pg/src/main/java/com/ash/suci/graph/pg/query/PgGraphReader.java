@@ -32,6 +32,8 @@ import javax.sql.DataSource;
 public final class PgGraphReader implements GraphReader {
 
     private static final String TIMEOUT = "57014";
+    /** A resource limit (temp_file_limit and the like): the statement is stopped as the time limit stops it, and answers the same way. */
+    private static final String LIMIT = "53400";
     private static final System.Logger LOG = System.getLogger(PgGraphReader.class.getName());
 
     private final DataSource ds;
@@ -68,7 +70,7 @@ public final class PgGraphReader implements GraphReader {
                     }
                 }
             } catch (SQLException e) {
-                if (!TIMEOUT.equals(e.getSQLState())) {
+                if (!stopped(e)) {
                     throw e;
                 }
                 truncated = true;                 // stopped at the time limit: what was read is the partial answer
@@ -155,7 +157,7 @@ public final class PgGraphReader implements GraphReader {
                 c.setAutoCommit(auto);
             }
         } catch (SQLException e) {
-            if (TIMEOUT.equals(e.getSQLState())) {
+            if (stopped(e)) {
                 throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query took longer than its time limit.", e);
             }
             // PostgreSQL's message can quote the statement or values from rows the caller may not see: it goes to the server log only,
@@ -164,6 +166,10 @@ public final class PgGraphReader implements GraphReader {
             LOG.log(System.Logger.Level.ERROR, "Graph query " + id + " failed", e);
             throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query failed; its id in the server log is " + id + ".");
         }
+    }
+
+    private static boolean stopped(SQLException e) {
+        return TIMEOUT.equals(e.getSQLState()) || LIMIT.equals(e.getSQLState());
     }
 
     /** Starts a reader's transaction: read only, with the caller's limits. */
