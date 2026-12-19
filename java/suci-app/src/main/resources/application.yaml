@@ -105,6 +105,13 @@ suci:
     seed-password: ${SUCI_SEED_PASSWORD:suci-dev-admin123}  # secret; only this built-in default is "published" (refused in production)
     seed-display-name: Sūci dev admin
     seed-roles: system-admin
+    # With it, a first approver (an approval needs a second person, so a lone administrator's grants could never be approved).
+    # compliance-officer holds change.approve and conflicts with no role the administrator holds. Same rules: never under production.
+    seed-approver: ${SUCI_SEED_APPROVER:true}
+    seed-approver-username: suci-dev-approver
+    seed-approver-password: suci-dev-approver123       # secret; the built-in default is "published" (refused in production)
+    seed-approver-display-name: Sūci dev approver
+    seed-approver-roles: compliance-officer
   auth:
     enabled: ${SUCI_AUTH:true}                           # false: development only, every call acts as the development user
     token-secret: ${SUCI_TOKEN_SECRET:}                  # secret, shared with the console (its auth.token_secret); at least 32 characters

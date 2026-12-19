@@ -10,6 +10,8 @@ public final class ProductionProfile {
     public static final String PROPERTY = "suci.profile";
     public static final String BUILT_IN_ADMIN = "suci-dev-admin";
     public static final String PUBLISHED_PASSWORD = "suci-dev-admin123";
+    public static final String BUILT_IN_APPROVER = "suci-dev-approver";
+    public static final String PUBLISHED_APPROVER_PASSWORD = "suci-dev-approver123";
 
     private ProductionProfile() {
     }

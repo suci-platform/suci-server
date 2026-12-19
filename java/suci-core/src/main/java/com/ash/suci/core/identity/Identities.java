@@ -32,7 +32,19 @@ public interface Identities {
      * Creates the first administrator when no account has a password yet (as Drishti's seed admin): the user, its password and its roles
      * over the whole installation. Safe when several nodes start at once: only one creates it. Returns true when it did.
      */
-    boolean seedIfEmpty(String username, String displayName, String password, java.util.List<String> roles);
+    default boolean seedIfEmpty(String username, String displayName, String password, java.util.List<String> roles) {
+        return seedAccountsIfEmpty(java.util.List.of(new SeedAccount(username, displayName, password, roles)));
+    }
+
+    /** One account to seed: its password in the clear (hashed by the store), its roles over the whole installation. */
+    record SeedAccount(String username, String displayName, String password, java.util.List<String> roles) {
+    }
+
+    /**
+     * As {@link #seedIfEmpty} for several accounts in one transaction: all are created, or (some account already has a password) none.
+     * The first administrator and the first approver must appear together, or a grant could wait for a second person who does not exist.
+     */
+    boolean seedAccountsIfEmpty(java.util.List<SeedAccount> accounts);
 
     /** Whether the account still signs in with this password (the production profile refuses published passwords). */
     default boolean signsInWith(String username, String password) {
