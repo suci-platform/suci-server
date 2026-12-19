@@ -65,7 +65,9 @@ public class PeopleController {
     @GetMapping("/api/v1/admin/people/{id}")
     public Map<String, Object> one(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        requireSeer(who);
+        if (!who.equals(id)) {
+            requireSeer(who);                                  // one's own record (groups, roles, keys) needs no role
+        }
         PgPeople.Person person = person(id);
         Map<String, Object> out = view(person);
         out.put("groups", people.groups(id));

@@ -223,7 +223,7 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.menus[*].label", hasItem("Admin")))
                 .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))))    // administrators get no content access by default
                 .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/roles')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
-                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/people')].planned", org.hamcrest.Matchers.contains("S6")));
+                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/access')].planned", org.hamcrest.Matchers.contains("S17")));
     }
 
     @Test
@@ -1100,6 +1100,10 @@ class SuciServerTest {
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + mine.get("token").asText())).andExpect(jsonPath("$.username").value("wes"));
         admin("wes", "/api/v1/admin/people/wes/keys", "{\"days\":365}").andExpect(status().isBadRequest());
+        // a person sees their own record (to manage their keys), and nobody else's without role.assign or audit.read
+        mvc.perform(get("/api/v1/admin/people/wes").header("Authorization", bearer("wes"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.keys[0].label").value("suci-admin on my laptop"));
+        mvc.perform(get("/api/v1/admin/people/cora").header("Authorization", bearer("wes"))).andExpect(status().isForbidden());
         admin("vic", "/api/v1/admin/people/vic/deactivate", "{}").andExpect(status().isForbidden());
 
         // deactivating an agent stops its keys too
