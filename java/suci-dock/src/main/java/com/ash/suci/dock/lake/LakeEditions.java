@@ -145,12 +145,24 @@ public final class LakeEditions {
                 throw new IllegalArgumentException("an Edition row needs its card_id");
             }
         }
+        return appendRows(libraryId, TABLE, "card_id", PROMOTED, null, documents)
+                .orElseThrow(() -> new LakeEditionException("the lake reported no commit for the Edition"));
+    }
+
+    /**
+     * The one way rows go into a Library's tables (Sprint 10: {@code suci_editions}, and {@link LakeTables}' {@code suci_facts} and
+     * {@code suci_tables}): one commit through the lake's own loader, in this lake's format, keyed by {@code idField}, with {@code promote}
+     * as columns beside each row's document. {@code batchId}, when given, names the batch: the loader commits a batch once, so a retry of
+     * the same batch appends nothing (then the answer is empty).
+     */
+    Optional<Appended> appendRows(UUID libraryId, String table, String idField, List<String> promote, String batchId,
+            List<Map<String, Object>> documents) {
         Path dir = null;
         try {
             Files.createDirectories(work);
             dir = Files.createTempDirectory(work, "edition-");
             LocalDate day = LocalDate.now(ZoneOffset.UTC);
-            Path rows = dir.resolve(TABLE + "." + day + ".jsonl");
+            Path rows = dir.resolve(table + "." + day + ".jsonl");
             StringBuilder lines = new StringBuilder();
             for (Map<String, Object> document : documents) {
                 lines.append(JSON.writeValueAsString(document)).append('\n');
@@ -159,14 +171,15 @@ public final class LakeEditions {
             Path config = dir.resolve("load.yaml");
             Files.writeString(config, """
                     source:
-                      id: card_id
+                      id: %s
                       promote: [%s]
                     target:
                       format: %s
                       domain: %s
                       kind: %s
                       mode: append
-                    %s""".formatted(String.join(", ", PROMOTED), format, domainOf(libraryId), TABLE,
+                    %s%s""".formatted(idField, String.join(", ", promote), format, domainOf(libraryId), table,
+                    batchId == null ? "" : "  batch-id: \"" + batchId + "\"\n",
                     // a checkpoint every 100 commits, not Delta's 10: each one lists every file, so frequent ones grow the log quadratically
                     "delta".equals(format) ? "  properties:\n    delta.checkpointInterval: \"" + CHECKPOINT_INTERVAL + "\"\n" : ""), StandardCharsets.UTF_8);
             Path summary = dir.resolve("summary.json");
@@ -174,14 +187,17 @@ public final class LakeEditions {
             int rc;
             try (PrintStream out = new PrintStream(said, true, StandardCharsets.UTF_8)) {
                 rc = LakeLoad.run(runtime, new String[] {"--config", config.toString(), "--set", "source.files=" + rows, "--set",
-                        "target.path=" + table(libraryId).location(), "--summary", summary.toString(), "--zone", "UTC", "--no-lock", "-q"}, out);
+                        "target.path=" + table(libraryId, table).location(), "--summary", summary.toString(), "--zone", "UTC", "--no-lock", "-q"}, out);
             }
             if (rc != LakeLoad.OK) {
-                throw new LakeEditionException("the lake did not take the Edition (loader exit " + rc + "): " + said.toString(StandardCharsets.UTF_8).strip());
+                throw new LakeEditionException("the lake did not take the rows (loader exit " + rc + "): " + said.toString(StandardCharsets.UTF_8).strip());
             }
             JsonNode commit = JSON.readTree(summary.toFile()).path("commit").path("dates").path(day.toString());
             if (!commit.has("nativeVersion")) {
-                throw new LakeEditionException("the lake reported no commit for the Edition: " + commit);
+                if (batchId != null) {
+                    return Optional.empty();                         // the batch was committed before: nothing more to append
+                }
+                throw new LakeEditionException("the lake reported no commit for the rows: " + commit);
             }
             long version = commit.get("nativeVersion").asLong();
             List<String> written = new java.util.ArrayList<>();
@@ -189,19 +205,19 @@ public final class LakeEditions {
             String manifest = s.path("manifestFile").asText("");
             if (!manifest.isEmpty() && Files.isRegularFile(Path.of(manifest))) {
                 for (JsonNode f : JSON.readTree(Path.of(manifest).toFile()).path("dates").path(day.toString()).path("files")) {
-                    String rel = relativeToRoot(libraryId, f.path("path").asText());
+                    String rel = relativeToRoot(libraryId, table, f.path("path").asText());
                     if (rel != null) {
                         written.add(rel);
                     }
                 }
             }
             if (written.isEmpty()) {
-                throw new LakeEditionException("the lake did not say which data file holds the Edition");
+                throw new LakeEditionException("the lake did not say which data file holds the rows");
             }
-            written.addAll(commitFiles(libraryId, version));
-            return new Appended(version, List.copyOf(written));
+            written.addAll(commitFiles(libraryId, table, version));
+            return Optional.of(new Appended(version, List.copyOf(written)));
         } catch (IOException e) {
-            throw new LakeEditionException("cannot hand the Edition to the lake: " + e.getMessage(), e);
+            throw new LakeEditionException("cannot hand the rows to the lake: " + e.getMessage(), e);
         } finally {
             delete(dir);
         }
@@ -309,12 +325,12 @@ public final class LakeEditions {
         }
     }
 
-    private String tablePath(UUID libraryId) {
-        return domainOf(libraryId) + "/" + TABLE;
+    private static String tablePath(UUID libraryId, String table) {
+        return domainOf(libraryId) + "/" + table;
     }
 
     /** A path the loader reported, relative to the lake root (it may be absolute, a URI, or relative to the table). */
-    private String relativeToRoot(UUID libraryId, String given) {
+    private String relativeToRoot(UUID libraryId, String table, String given) {
         if (given.isEmpty()) {
             return null;
         }
@@ -322,12 +338,12 @@ public final class LakeEditions {
         if (given.startsWith("/") || given.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) {
             return r;                                           // absolute: inside the root, or nothing
         }
-        return tablePath(libraryId) + "/" + given.replaceFirst("^/+", "");
+        return tablePath(libraryId, table) + "/" + given.replaceFirst("^/+", "");
     }
 
     /** The table format's own record of the commit: Delta's log entry; Iceberg's metadata file, manifest list and manifest. */
-    private List<String> commitFiles(UUID libraryId, long version) throws IOException {
-        String t = tablePath(libraryId);
+    private List<String> commitFiles(UUID libraryId, String table, long version) throws IOException {
+        String t = tablePath(libraryId, table);
         List<String> out = new java.util.ArrayList<>();
         if ("delta".equals(format)) {
             String log = t + "/_delta_log/%020d.json".formatted(version);
@@ -359,7 +375,15 @@ public final class LakeEditions {
     }
 
     TableRef table(UUID libraryId) {
-        return new TableRef(root, domainOf(libraryId), TABLE);
+        return table(libraryId, TABLE);
+    }
+
+    TableRef table(UUID libraryId, String table) {
+        return new TableRef(root, domainOf(libraryId), table);
+    }
+
+    LakeRuntime runtime() {
+        return runtime;
     }
 
     private static void delete(Path dir) {

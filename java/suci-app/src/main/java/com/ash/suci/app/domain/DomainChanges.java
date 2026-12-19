@@ -41,6 +41,8 @@ final class DomainChanges {
     /** The permission a proposer of either kind holds at the KG's node. */
     static final String PERMISSION = "graph.manage";
 
+    /** The built-in slices' names (Tier 2's mentions, the facts, Tier 3), which no Domain KG may take. */
+    static final Set<String> RESERVED = Set.of("mentions", "facts", "tier3");
     static final Pattern SLUG = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
     static final int MAX_ROUTES = 64;
     static final int MAX_NAME = 200;
@@ -75,9 +77,9 @@ final class DomainChanges {
             }
         }
         String slug = text(p, "slug");
-        if (slug == null || !SLUG.matcher(slug).matches() || slug.equals("mentions")) {
+        if (slug == null || !SLUG.matcher(slug).matches() || RESERVED.contains(slug)) {
             throw new IllegalArgumentException("A Domain KG's slug is 1 to 63 lower-case letters, digits and hyphens, not starting with a hyphen, "
-                    + "and not mentions.");
+                    + "and not mentions, facts or tier3.");
         }
         String name = null;
         if (create) {

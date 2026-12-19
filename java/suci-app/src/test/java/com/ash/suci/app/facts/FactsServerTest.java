@@ -1,0 +1,407 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.facts;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.access.PrincipalKind;
+import com.ash.suci.core.config.SuciConfig;
+import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.core.identity.Tokens;
+import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.dock.lake.LakeTables;
+import com.ash.suci.persistence.Database;
+import com.ash.suci.persistence.PgAccessControl;
+import com.ash.suci.persistence.PgDirectory;
+import com.ash.suci.persistence.PgEditionKeys;
+import com.ash.suci.persistence.SchemaFile;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zaxxer.hikari.HikariDataSource;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+/**
+ * Facts as data and document tables, end to end (Sprint 10): the {@code facts} step writes rows and the card's slice, the same document gives
+ * the same {@code factsSha256}; {@code GET /api/v1/facts} answers only the Editions a reader sees now or as of a time, never counting what it
+ * hides; an Edition's tables come back as JSON or CSV under its own read rules; the {@code lake-tables} job copies facts and tables after
+ * publication, sealed under the Edition's key unless its protection is NONE; shredding takes the rows and the slice and leaves the lake cells
+ * unreadable.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureMockMvc
+@EnabledIfEnvironmentVariable(named = "SUCI_TEST_DB_URL", matches = ".+")
+class FactsServerTest {
+
+    static final String SECRET = "test-token-secret-0123456789abcdef-facts10";
+    static final String RISK = "ou=Risk,o=Bank", CREDIT = "ou=Credit," + RISK, OPS = "ou=Ops,o=Bank", OPS_STACK = "ou=Desk," + OPS;
+    static final String RUN = HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
+    static String admin, name, url, user, pw;
+    static java.nio.file.Path testHome;
+
+    @Autowired
+    MockMvc mvc;
+    @Autowired
+    EditionService editions;
+    @Autowired
+    LakeTables lakeTables;
+    @Autowired
+    PgEditionKeys keys;
+    final ObjectMapper json = new ObjectMapper();
+
+    static String volume(String stack, String v) {
+        return "cn=" + v + "," + stack;
+    }
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) throws Exception {
+        admin = System.getenv("SUCI_TEST_DB_URL");
+        user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres");
+        pw = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
+        name = "suci_facts_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
+            st.execute("CREATE DATABASE " + name);
+        }
+        url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
+        try (Connection c = DriverManager.getConnection(url, user, pw)) {
+            SchemaFile.build(c);
+        }
+        try (HikariDataSource ds = Database.open(new SuciConfig.Database(url, user, pw, 2), "seed")) {
+            PgDirectory dir = new PgDirectory(ds);
+            dir.add(CallNumber.parse("o=Bank"), NodeType.LIBRARY, "Bank");
+            dir.add(CallNumber.parse(RISK), NodeType.WING, "Risk");
+            dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
+            dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
+            dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
+            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Plain"},
+                    new String[] {CREDIT, "Versions"}, new String[] {CREDIT, "Shred"}, new String[] {OPS_STACK, "Hidden"})) {
+                dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
+            }
+            try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+                st.execute("INSERT INTO encryption_policies (node_id, mode, set_by) SELECT node_id, 'NONE', 'setup' FROM library_nodes "
+                        + "WHERE call_number = '" + volume(CREDIT, "Plain") + "'");     // a Volume whose Editions have no key
+            }
+            PgAccessControl ac = new PgAccessControl(ds);
+            Instant before = Instant.now().minusSeconds(60);
+            for (String[] p : List.of(new String[] {"wes", "writer", "o=Bank"}, new String[] {"rita", "reader", RISK},
+                    new String[] {"olga", "reader", OPS}, new String[] {"noah", null, null})) {
+                ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
+                if (p[1] != null) {
+                    ac.assignRole(p[0], p[1], CallNumber.parse(p[2]), before, "setup");
+                }
+            }
+        }
+        registry.add("suci.node.id", () -> "facts-1");
+        registry.add("suci.node.address", () -> "http://localhost:19496");
+        registry.add("suci.database.url", () -> url);
+        registry.add("suci.database.user", () -> user);
+        registry.add("suci.database.password", () -> pw);
+        registry.add("suci.database.pool-size", () -> "6");
+        java.nio.file.Path home = java.nio.file.Files.createTempDirectory("suci-facts-home");
+        testHome = home;
+        registry.add("suci.home", home::toString);
+        registry.add("suci.lake.root", () -> home.resolve("lake").toString());
+        registry.add("suci.editions.max-bytes", () -> "1048576");
+        registry.add("suci.cluster.heartbeat-seconds", () -> "1");
+        registry.add("suci.cluster.lease-seconds", () -> "3");
+        registry.add("suci.auth.token-secret", () -> SECRET);
+        registry.add("suci.dock.poll-millis", () -> "200");
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
+                st.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");
+            } catch (Exception ignored) {
+                // a throwaway database on a test server
+            }
+        }));
+    }
+
+    @AfterAll
+    static void cleanUp() throws Exception {
+        if (testHome != null && java.nio.file.Files.exists(testHome)) {
+            try (var all = java.nio.file.Files.walk(testHome)) {
+                for (var f : all.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    f.toFile().setWritable(true);
+                    java.nio.file.Files.deleteIfExists(f);
+                }
+            }
+        }
+    }
+
+    static String bearer(String sub) {
+        return "Bearer " + Tokens.mint(sub, List.of(), Instant.now().plusSeconds(3600), SECRET.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static String doc(String canary, String limit) {
+        return "---\ntitle: Limits " + canary + "\n---\n# Limits\n\nThe CET1 ratio must be at least 4.5%. Large exposures must not exceed "
+                + limit + ".\n\n## Desks\n\n| Desk | Limit (EUR m) | Usage % | Owner |\n|---|---:|---:|---|\n| Rates | 120 | 64.5 | " + canary
+                + " |\n| FX | 80 | 12 | Ann |\n";
+    }
+
+    /** Uploads a Markdown Edition and waits for its acquisition; returns the upload's answer with the acquisition's final state. */
+    JsonNode publish(String volume, String text, boolean encrypt) throws Exception {
+        JsonNode up = json.readTree(mvc.perform(post("/api/v1/acquisitions").param("volume", volume).param("encrypt", String.valueOf(encrypt))
+                .header("Authorization", bearer("wes")).contentType(MediaType.parseMediaType("text/markdown")).content(text.getBytes(StandardCharsets.UTF_8)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String id = up.get("acquisition").get("acquisitionId").asText();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        while (System.nanoTime() < until) {
+            JsonNode a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + id).header("Authorization", bearer("wes"))).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString());
+            if (!"RUNNING".equals(a.get("state").asText())) {
+                assertEquals("DONE", a.get("state").asText(), a.toString());
+                ((com.fasterxml.jackson.databind.node.ObjectNode) up).set("saga", a);
+                return up;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("acquisition " + id + " did not finish");
+    }
+
+    static JsonNode step(JsonNode up, String name) {
+        for (JsonNode s : up.get("saga").get("steps")) {
+            if (s.get("step").asText().equals(name)) {
+                return s;
+            }
+        }
+        throw new AssertionError("no step " + name);
+    }
+
+    ResultActions facts(String who, String query) throws Exception {
+        return mvc.perform(get("/api/v1/facts" + query).header("Authorization", bearer(who)));
+    }
+
+    JsonNode read(ResultActions r) throws Exception {
+        return json.readTree(r.andReturn().getResponse().getContentAsString());
+    }
+
+    List<String> sql(String query) throws Exception {
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(query)) {
+            List<String> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+            return out;
+        }
+    }
+
+    /** The database's clock, so an as-of boundary never depends on this JVM's clock or a sleep. */
+    String dbNow() throws Exception {
+        return sql("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')").getFirst();
+    }
+
+    static List<String> cards(JsonNode answer) {
+        List<String> out = new ArrayList<>();
+        answer.get("facts").forEach(f -> {
+            if (!out.contains(f.get("cardId").asText())) {
+                out.add(f.get("cardId").asText());
+            }
+        });
+        return out;
+    }
+
+    void awaitLake(String card) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        while (System.nanoTime() < until) {
+            List<String> s = sql("SELECT state FROM suci.work_queue WHERE kind = 'lake-tables' AND payload->>'card' = '" + card + "'");
+            if (s.equals(List.of("DONE"))) {
+                return;
+            }
+            assertFalse(s.contains("FAILED"), sql("SELECT error FROM suci.work_queue WHERE kind = 'lake-tables' AND payload->>'card' = '" + card + "'")
+                    .toString());
+            Thread.sleep(100);
+        }
+        throw new AssertionError("the lake-tables job of " + card + " did not finish");
+    }
+
+    // --------------------------------------------------------------------------------------------------------------------------- tests
+
+    @Test
+    void theFactsStepWritesRowsAndASliceAndTheSameDocumentGivesTheSameHash() throws Exception {
+        String canary = "FACTCANARY" + RUN + "A";
+        JsonNode a = publish(volume(CREDIT, "Policy"), doc(canary, "EUR 250m"), true);
+        JsonNode b = publish(volume(CREDIT, "Twin"), doc(canary, "EUR 250m"), true);
+        JsonNode fa = step(a, "facts"), fb = step(b, "facts");
+        assertEquals("DONE", fa.get("state").asText(), fa.toString());
+        assertEquals(List.of("6"), sql("SELECT count(*) FROM suci.facts WHERE card_id = '" + a.get("cardId").asText() + "'"));
+        assertTrue(fa.get("detail").get("quads").asInt() > 6 * 6, fa.toString());
+        assertEquals(fa.get("detail").get("factsSha256").asText(), fb.get("detail").get("factsSha256").asText(), "the same document, the same facts");
+        assertNotEquals(fa.get("detail").get("sliceSha256").asText(), fb.get("detail").get("sliceSha256").asText(), "each card's own slice");
+        String card = a.get("cardId").asText();
+        assertEquals(List.of("DOMAIN|" + card + "|true"), sql("SELECT tier || '|' || card_id || '|' || (kg_id IS NULL) FROM suci.rdf_graphs WHERE iri = "
+                + "'urn:kg:facts/" + card + "'"));
+        assertEquals(List.of("AMOUNT|<=|250000000|EUR|urn:suci:vocab:LargeExposure"), sql("SELECT kind || '|' || op || '|' || value || '|' || currency "
+                + "|| '|' || concept_iri FROM suci.facts WHERE card_id = '" + card + "' AND currency = 'EUR' AND table_ref IS NULL"),
+                "'must not exceed', of the large exposures before it");
+        assertEquals(List.of("t=1,r=1,c=2|120000000"), sql("SELECT table_ref || '|' || value FROM suci.facts WHERE card_id = '" + card
+                + "' AND value_text = '120'"));
+        assertTrue(fa.get("detail").get("found").has("PERCENT"));
+    }
+
+    @Test
+    void theFactsApiAnswersOnlyTheEditionsAReaderSees() throws Exception {
+        String shown = publish(volume(CREDIT, "Policy"), doc("FACTCANARY" + RUN + "B", "EUR 251m"), true).get("cardId").asText();
+        String hidden = publish(volume(OPS_STACK, "Hidden"), doc("FACTCANARY" + RUN + "C", "EUR 999m"), true).get("cardId").asText();
+
+        JsonNode rita = read(facts("rita", "?currency=EUR&min=999000000").andExpect(status().isOk()));
+        assertEquals(0, rita.get("count").asInt(), "the hidden Edition's limit is never counted: " + rita);
+        JsonNode olga = read(facts("olga", "?currency=EUR&min=999000000").andExpect(status().isOk()));
+        assertEquals(List.of(hidden), cards(olga));
+        assertEquals(1, olga.get("count").asInt());
+        assertTrue(cards(read(facts("rita", "?concept=urn:suci:vocab:LargeExposure&limit=1000").andExpect(status().isOk()))).contains(shown));
+        assertFalse(cards(read(facts("rita", "?limit=1000").andExpect(status().isOk()))).contains(hidden));
+        assertEquals(0, read(facts("noah", "").andExpect(status().isOk())).get("count").asInt(), "no card, no facts");
+
+        // a hidden node answers as one that does not exist
+        String hiddenUnder = read(facts("rita", "?under=" + OPS).andExpect(status().isNotFound())).get("detail").asText();
+        String missing = read(facts("rita", "?under=ou=Nowhere,o=Bank").andExpect(status().isNotFound())).get("detail").asText();
+        assertEquals(hiddenUnder.replace(OPS, "X"), missing.replace("ou=Nowhere,o=Bank", "X"));
+        assertTrue(cards(read(facts("rita", "?under=" + CREDIT + "&limit=1000").andExpect(status().isOk()))).contains(shown));
+
+        // paging: a page, then the rest from its cursor, never the same row twice
+        JsonNode page = read(facts("rita", "?limit=2").andExpect(status().isOk()));
+        assertTrue(page.get("truncated").asBoolean());
+        JsonNode rest = read(facts("rita", "?limit=1000&cursor=" + page.get("next").asText()).andExpect(status().isOk()));
+        JsonNode all = read(facts("rita", "?limit=1000").andExpect(status().isOk()));
+        assertEquals(all.get("count").asInt(), 2 + rest.get("count").asInt());
+
+        // a range filter and a kind
+        for (JsonNode f : read(facts("rita", "?kind=PERCENT&min=10&max=70").andExpect(status().isOk())).get("facts")) {
+            assertEquals("PERCENT", f.get("kind").asText());
+            assertTrue(Double.parseDouble(f.get("value").asText()) >= 10 && Double.parseDouble(f.get("value").asText()) <= 70, f.toString());
+        }
+        facts("rita", "?currency=eur").andExpect(status().isBadRequest());
+        facts("rita", "?kind=MONEY").andExpect(status().isBadRequest());
+        facts("rita", "?min=lots").andExpect(status().isBadRequest());
+        facts("rita", "?cursor=nope").andExpect(status().isBadRequest());
+        facts("rita", "?knownAt=2999-01-01T00:00:00Z").andExpect(status().isBadRequest());
+        assertTrue(sql("SELECT outcome FROM suci.audit_log WHERE action = 'facts.query' AND principal_id = 'rita'").containsAll(List.of("ALLOWED", "DENIED")));
+    }
+
+    @Test
+    void asOfReadsShowTheEditionThenAndNothingRecordedLater() throws Exception {
+        String before = dbNow();
+        String v1 = publish(volume(CREDIT, "Versions"), doc("FACTCANARY" + RUN + "D", "EUR 301m"), true).get("cardId").asText();
+        String between = dbNow();
+        String v2 = publish(volume(CREDIT, "Versions"), doc("FACTCANARY" + RUN + "E", "EUR 302m"), true).get("cardId").asText();
+        JsonNode now = read(facts("rita", "?currency=EUR&min=301000000&max=302000000").andExpect(status().isOk()));
+        assertEquals(List.of(v2), cards(now), "the Edition in effect now, not the one it superseded");
+        JsonNode then = read(facts("rita", "?currency=EUR&min=301000000&max=302000000&validAt=" + between + "&knownAt=" + between)
+                .andExpect(status().isOk()));
+        assertEquals(List.of(v1), cards(then), "as of between the two: the first");
+        JsonNode earlier = read(facts("rita", "?currency=EUR&min=301000000&max=302000000&validAt=" + before + "&knownAt=" + before)
+                .andExpect(status().isOk()));
+        assertEquals(0, earlier.get("count").asInt(), "as of before either: none");
+    }
+
+    @Test
+    void tablesComeBackAsJsonOrCsvUnderTheEditionsReadRules() throws Exception {
+        String canary = "FACTCANARY" + RUN + "F";
+        String card = publish(volume(CREDIT, "Policy"), doc(canary, "EUR 252m").replace("| FX | 80 | 12 | Ann |", "| FX | 80 | 12 | =HYPERLINK(1) |"), true)
+                .get("cardId").asText();
+        JsonNode list = json.readTree(mvc.perform(get("/api/v1/editions/" + card + "/tables").header("Authorization", bearer("rita")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(1, list.get("count").asInt());
+        assertEquals("Desks", list.get("tables").get(0).get("label").asText());
+        JsonNode one = json.readTree(mvc.perform(get("/api/v1/editions/" + card + "/tables/1").header("Authorization", bearer("rita")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(canary, one.get("rows").get(0).get(3).asText());
+        String csv = mvc.perform(get("/api/v1/editions/" + card + "/tables/1").param("format", "csv").header("Authorization", bearer("rita")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertEquals("Desk,Limit (EUR m),Usage %,Owner\r\nRates,120,64.5," + canary + "\r\nFX,80,12,'=HYPERLINK(1)\r\n", csv, "a formula is never run");
+        mvc.perform(get("/api/v1/editions/" + card + "/tables/2").header("Authorization", bearer("rita"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/editions/" + card + "/tables").param("format", "xml").header("Authorization", bearer("rita")))
+                .andExpect(status().isBadRequest());
+        String hidden = mvc.perform(get("/api/v1/editions/" + card + "/tables/1").header("Authorization", bearer("olga"))).andExpect(status().isNotFound())
+                .andReturn().getResponse().getContentAsString();
+        String ghost = mvc.perform(get("/api/v1/editions/" + UUID.randomUUID() + "/tables/1").header("Authorization", bearer("olga")))
+                .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+        assertEquals(json.readTree(ghost).get("detail"), json.readTree(hidden).get("detail"), "a hidden Edition is one that does not exist");
+    }
+
+    @Test
+    void theLakeCopiesAreSealedUnlessProtectionIsNoneAndShreddingLeavesThemUnreadable() throws Exception {
+        String sealedCanary = "FACTCANARY" + RUN + "G", plainCanary = "FACTCANARY" + RUN + "H";
+        JsonNode sealedUp = publish(volume(CREDIT, "Shred"), doc(sealedCanary, "EUR 253m"), true);
+        JsonNode plainUp = publish(volume(CREDIT, "Plain"), doc(plainCanary, "EUR 254m"), false);
+        String sealed = sealedUp.get("cardId").asText(), plain = plainUp.get("cardId").asText();
+        assertEquals("[\"lake-tables\"]", step(sealedUp, "publish").get("detail").get("jobs").toString(), "queued as it was published");
+        awaitLake(sealed);
+        awaitLake(plain);
+        UUID library = editions.card(UUID.fromString(plain)).orElseThrow().libraryId();
+
+        List<JsonNode> plainFacts = lakeTables.read(library, LakeTables.FACTS, plain), plainRows = lakeTables.read(library, LakeTables.TABLES, plain);
+        assertEquals(6, plainFacts.size());
+        assertEquals(2, plainRows.size(), "one lake row per table row");
+        assertTrue(plainRows.toString().contains(plainCanary), "protection NONE: readable by outside engines: " + plainRows);
+        assertTrue(plainFacts.stream().anyMatch(f -> "EUR 254m".equals(f.path("value_text").asText())));
+
+        List<JsonNode> sealedFacts = lakeTables.read(library, LakeTables.FACTS, sealed), sealedRows = lakeTables.read(library, LakeTables.TABLES, sealed);
+        assertEquals(6, sealedFacts.size());
+        assertEquals(2, sealedRows.size());
+        assertFalse((sealedFacts.toString() + sealedRows).contains(sealedCanary), "sealed: no plaintext");
+        assertFalse(sealedFacts.toString().contains("253"), "no value, promoted or not");
+        for (JsonNode f : sealedFacts) {
+            assertTrue(f.path("value_text").isMissingNode() && f.path("kind").isMissingNode(), "only keys beside the payload: " + f);
+        }
+        String keyId = sealedUp.get("keyId").asText();
+        JsonNode row = sealedRows.stream().filter(r -> r.get("row_index").asInt() == 1).findFirst().orElseThrow();
+        byte[] opened = Envelope.open(keys.open(keyId).dataKey(), Base64.getDecoder().decode(row.get("payload").asText()),
+                LakeTables.aad(LakeTables.TABLES, row.get("row_id").asText()) + "|" + keyId);
+        assertTrue(new String(opened, StandardCharsets.UTF_8).contains(sealedCanary), "the Edition's key opens it");
+
+        // shredding: the facts rows, the extractions and the slice go; the lake cells stay ciphertext nobody can open
+        keys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.facts WHERE card_id = '" + sealed + "'"));
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.extractions WHERE card_id = '" + sealed + "'"));
+        assertEquals(List.of("true"), sql("SELECT (dropped_at IS NOT NULL)::text FROM suci.rdf_graphs WHERE iri = 'urn:kg:facts/" + sealed + "'"));
+        assertThrows(RuntimeException.class, () -> keys.open(keyId));
+        assertFalse(lakeTables.read(library, LakeTables.TABLES, sealed).toString().contains(sealedCanary));
+        assertEquals(0, read(facts("rita", "?currency=EUR&min=253000000&max=253000000").andExpect(status().isOk())).get("count").asInt());
+    }
+
+    @Test
+    void erasingByCardTakesWhatWasReadOutOfAnEditionWithNoKey() throws Exception {
+        String card = publish(volume(CREDIT, "Plain"), doc("FACTCANARY" + RUN + "I", "EUR 255m"), false).get("cardId").asText();
+        assertNotEquals(List.of("0"), sql("SELECT count(*) FROM suci.facts WHERE card_id = '" + card + "'"));
+        try (Connection c = DriverManager.getConnection(url, user, pw)) {
+            try (Statement st = c.createStatement()) {
+                st.execute("SET search_path TO suci, public");
+            }
+            c.setAutoCommit(false);
+            PgEditionKeys.eraseDerived(c, List.of(UUID.fromString(card)));
+            c.commit();
+        }
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.facts WHERE card_id = '" + card + "'"));
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.extractions WHERE card_id = '" + card + "'"));
+    }
+}
