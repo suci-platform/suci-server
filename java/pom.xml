@@ -59,6 +59,18 @@
           <exclusion><groupId>com.google.errorprone</groupId><artifactId>error_prone_annotations</artifactId></exclusion>
         </exclusions>
       </dependency>
+      <!-- SHACL Core validation (Sprint 8, the Dock's gate), at Jena's one version; the same exclusions as jena-arq, for the same reasons -->
+      <dependency><groupId>org.apache.jena</groupId><artifactId>jena-shacl</artifactId><version>${jena.version}</version>
+        <exclusions>
+          <exclusion><groupId>com.apicatalog</groupId><artifactId>titanium-json-ld</artifactId></exclusion>
+          <exclusion><groupId>org.glassfish</groupId><artifactId>jakarta.json</artifactId></exclusion>
+          <exclusion><groupId>jakarta.json</groupId><artifactId>jakarta.json-api</artifactId></exclusion>
+          <exclusion><groupId>org.eclipse.parsson</groupId><artifactId>parsson</artifactId></exclusion>
+          <exclusion><groupId>org.slf4j</groupId><artifactId>jcl-over-slf4j</artifactId></exclusion>
+          <exclusion><groupId>org.roaringbitmap</groupId><artifactId>RoaringBitmap</artifactId></exclusion>
+          <exclusion><groupId>com.google.errorprone</groupId><artifactId>error_prone_annotations</artifactId></exclusion>
+        </exclusions>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 

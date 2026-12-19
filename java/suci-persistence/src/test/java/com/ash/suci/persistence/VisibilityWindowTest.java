@@ -59,6 +59,13 @@ class VisibilityWindowTest {
             ps.setString(6, expires);
             ps.executeUpdate();
         }
+        // as the Dock does at the end of the saga: readers see an Edition only once it is published (here, as it was committed)
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO edition_events (card_id, kind, actor, at) SELECT card_id, 'PUBLISHED', 'dock', "
+                + "committed_at FROM catalog_cards WHERE volume_node_id = ?::uuid AND version_num = ?")) {
+            ps.setString(1, volume);
+            ps.setInt(2, v);
+            ps.executeUpdate();
+        }
     }
 
     @AfterAll

@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.16.0');
+INSERT INTO schema_info (version) VALUES ('0.17.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -65,7 +65,13 @@ CREATE TABLE principals (
   library       TEXT,                                 -- the Library it belongs to (several Libraries per installation); null: platform
   active        BOOLEAN NOT NULL DEFAULT TRUE,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deactivated_at TIMESTAMPTZ);
+  deactivated_at TIMESTAMPTZ,
+  -- SCIM 2.0 (Sprint 8): what the bank's IdP provisioned. Null for principals SCIM did not make (development users, agents, services).
+  user_name     TEXT,                                 -- SCIM userName; unique ignoring case, as RFC 7643 makes it (index below)
+  email         TEXT,                                 -- the primary of SCIM emails
+  scim_version  BIGINT NOT NULL DEFAULT 0,            -- bumped on every SCIM change (the resource's meta.version)
+  provisioned_by TEXT);                               -- the SERVICE principal whose key made or last changed it through SCIM
+CREATE UNIQUE INDEX principals_user_name ON principals (lower(user_name)) WHERE user_name IS NOT NULL;
 
 -- Sign-in (as Drishti's server keeps it): local passwords for development and break-glass accounts (production signs in through the
 -- bank's OpenID Connect provider and has no row here), and the sessions every console instance shares. The console never reads a hash.
@@ -148,7 +154,12 @@ INSERT INTO permissions VALUES
   ('change.approve','ADMIN','Approve administrative changes (checker)'),
   ('cluster.operate','OPERATIONS','Drain, resume and inspect nodes, queues and stores'),
   ('audit.read','AUDIT','Search and export the audit log'),
-  ('exam.host','AUDIT','Open and run an Exam Room');
+  ('exam.host','AUDIT','Open and run an Exam Room'),
+  -- The Hold Shelf (Sprint 8): Editions the SHACL gate held. Not hold.* (legal holds), which is another thing entirely.
+  ('holdshelf.review','CONTENT','See held Editions and their reports; validate them again'),
+  ('holdshelf.release','CONTENT','Release a held Edition to readers, or withdraw it'),
+  -- SCIM provisioning (Sprint 8): changes people and group membership only, never rights. Held only by the provisioner role.
+  ('scim.provision','ADMIN','Provision people and groups through SCIM 2.0');
 
 -- Roles come in two levels (the owner's model):
 --   NODE roles are held at any node of the hierarchy (Library, Wing, Stack or Volume) and cover its subtree. Each includes the one before:
@@ -179,19 +190,22 @@ INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES
   ('compliance-officer','Compliance Officer','PLATFORM',TRUE,'Holds, retention, approvals'),
   ('key-custodian','Key Custodian','PLATFORM',TRUE,'Key custody and crypto-shredding'),
   ('examiner','Examiner','PLATFORM',TRUE,'External examiner in an Exam Room, time-boxed'),
-  ('agent','Agent','PLATFORM',TRUE,'An AI agent; acts within the intersection with its principal');
+  ('agent','Agent','PLATFORM',TRUE,'An AI agent; acts within the intersection with its principal'),
+  ('provisioner','SCIM Provisioner','PLATFORM',TRUE,'The IdP''s SCIM client (a SERVICE principal): people and membership, nothing else');
 INSERT INTO role_permissions VALUES
   ('reader','content.read'),
   ('writer','content.read'),('writer','content.write'),
-  ('curator','content.read'),('curator','content.write'),('curator','content.curate'),
+  ('curator','content.read'),('curator','content.write'),('curator','content.curate'),('curator','holdshelf.review'),('curator','holdshelf.release'),
   ('admin','directory.manage'),('admin','acl.manage'),('admin','role.assign'),('admin','wall.manage'),('admin','ontology.publish'),
   ('auditor','audit.read'),
   ('compliance-officer','hold.manage'),('compliance-officer','retention.manage'),('compliance-officer','change.approve'),('compliance-officer','audit.read'),
   ('examiner','content.read'),('examiner','audit.read'),
   ('key-custodian','keys.manage'),
-  ('agent','content.read');
--- system-admin holds every permission, content included, at every node in its scope (the owner's rule)
-INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions;
+  ('agent','content.read'),
+  ('provisioner','scim.provision');
+-- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
+-- is a machine's and is refused everywhere else, so no person's role carries it
+INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
 
 -- Separation of duties: one principal may not hold both roles over overlapping scopes
 CREATE TABLE role_conflicts (
@@ -220,6 +234,29 @@ CREATE TABLE role_assignments (
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE INDEX role_assignments_principal ON role_assignments (principal_id) WHERE tx_to IS NULL;
 CREATE INDEX role_assignments_scope ON role_assignments USING GIST (scope_path);
+
+-- scim.provision is a machine's right and stands alone: a role carrying it goes only to a SERVICE principal, and that principal holds no other
+-- role (so its key can never read or change content). Checked here, whoever writes the row.
+CREATE FUNCTION role_assignments_scim_alone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.tx_to IS NOT NULL OR (NEW.valid_to IS NOT NULL AND NEW.valid_to <= now()) THEN
+    RETURN NEW;                                       -- closing a row never breaks the rule
+  END IF;
+  IF EXISTS (SELECT 1 FROM role_permissions WHERE role_id = NEW.role_id AND permission = 'scim.provision') THEN
+    IF (SELECT kind FROM principals WHERE principal_id = NEW.principal_id) IS DISTINCT FROM 'SERVICE' THEN
+      RAISE EXCEPTION 'suci: role % carries scim.provision and goes only to a SERVICE principal', NEW.role_id USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM role_assignments a WHERE a.principal_id = NEW.principal_id AND a.role_id <> NEW.role_id AND a.tx_to IS NULL
+                  AND (a.valid_to IS NULL OR a.valid_to > now())) THEN
+      RAISE EXCEPTION 'suci: % holds other roles; scim.provision stands alone', NEW.principal_id USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF EXISTS (SELECT 1 FROM role_assignments a JOIN role_permissions rp ON rp.role_id = a.role_id AND rp.permission = 'scim.provision'
+                 WHERE a.principal_id = NEW.principal_id AND a.tx_to IS NULL AND (a.valid_to IS NULL OR a.valid_to > now())) THEN
+    RAISE EXCEPTION 'suci: % provisions through SCIM and may hold no other role', NEW.principal_id USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER role_assignments_scim_alone BEFORE INSERT OR UPDATE ON role_assignments FOR EACH ROW EXECUTE FUNCTION role_assignments_scim_alone();
 
 -- Maker-checker: every administrative change is proposed, approved by another person, then applied
 CREATE TABLE admin_changes (
@@ -428,7 +465,7 @@ CREATE TABLE acquisitions (
   card_id         UUID UNIQUE NOT NULL REFERENCES catalog_cards(card_id),
   volume_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
   acquired_by     TEXT NOT NULL,
-  state           TEXT NOT NULL DEFAULT 'RUNNING' CHECK (state IN ('RUNNING','DONE','FAILED')),
+  state           TEXT NOT NULL DEFAULT 'RUNNING' CHECK (state IN ('RUNNING','DONE','FAILED','HELD')),   -- HELD: on the Hold Shelf
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   finished_at     TIMESTAMPTZ,
   error           TEXT,
@@ -444,6 +481,47 @@ CREATE TABLE saga_steps (
   node_id     TEXT NOT NULL,                          -- the node that did it
   detail      JSONB NOT NULL DEFAULT '{}',
   PRIMARY KEY (card_id, step));
+
+-- The Hold Shelf (Sprint 8): an Edition the Dock's validate step refused (SHACL violations, a class no bound ontology declares, front matter
+-- that cannot be read) waits here, unseen by readers (reader_edition needs PUBLISHED or RELEASED), until a curator validates it again,
+-- releases it or withdraws it. At most one open hold per card. A row is evidence: once written, only the resolution (resolved_at,
+-- resolution, resolved_by, together) and the note may be filled in, each once; and shredding the Edition empties report_ttl (the report
+-- quotes its content), keeping report_sha256 as the proof. Never deleted.
+CREATE TABLE hold_shelf (
+  hold_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id        UUID NOT NULL REFERENCES catalog_cards(card_id),
+  held_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reason         TEXT NOT NULL CHECK (reason IN ('SHACL','UNKNOWN_CLASS','UNPARSEABLE')),
+  bindings       JSONB NOT NULL DEFAULT '[]',          -- [{ontologyIri, versionIri, from}]: what it was validated against
+  report_ttl     TEXT,                                 -- the canonical SHACL validation report (Turtle); null once shredded
+  report_sha256  TEXT NOT NULL CHECK (report_sha256 ~ '^[0-9a-f]{64}$'),
+  violations     INT NOT NULL DEFAULT 0 CHECK (violations >= 0),
+  resolved_at    TIMESTAMPTZ,
+  resolution     TEXT CHECK (resolution IN ('REVALIDATED','RELEASED','WITHDRAWN')),
+  resolved_by    TEXT,
+  note           TEXT,                                 -- the releaser's or withdrawer's reason
+  CHECK ((resolved_at IS NULL) = (resolution IS NULL) AND (resolved_at IS NULL) = (resolved_by IS NULL)),
+  CHECK (resolved_at IS NULL OR resolved_at >= held_at));
+CREATE UNIQUE INDEX hold_shelf_open ON hold_shelf (card_id) WHERE resolved_at IS NULL;
+CREATE INDEX hold_shelf_card ON hold_shelf (card_id, held_at);
+
+CREATE FUNCTION hold_shelf_only_resolve() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE o JSONB; n JSONB;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: Hold Shelf rows are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  o := to_jsonb(OLD); n := to_jsonb(NEW);
+  IF (OLD.resolved_at IS NOT NULL AND (n -> 'resolved_at', n -> 'resolution', n -> 'resolved_by') IS DISTINCT FROM (o -> 'resolved_at', o -> 'resolution', o -> 'resolved_by'))
+     OR (OLD.note IS NOT NULL AND NEW.note IS DISTINCT FROM OLD.note)
+     OR (OLD.report_ttl IS NULL AND NEW.report_ttl IS NOT NULL)
+     OR (NEW.report_ttl IS NOT NULL AND NEW.report_ttl <> OLD.report_ttl)
+     OR (n - 'resolved_at' - 'resolution' - 'resolved_by' - 'note' - 'report_ttl') <> (o - 'resolved_at' - 'resolution' - 'resolved_by' - 'note' - 'report_ttl') THEN
+    RAISE EXCEPTION 'suci: a hold is only resolved, noted or emptied by shredding, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER hold_shelf_resolve_only BEFORE UPDATE OR DELETE ON hold_shelf FOR EACH ROW EXECUTE FUNCTION hold_shelf_only_resolve();
 
 -- What extraction found (F-EXT-01): a projection of the Edition, rebuilt by running its tier again (never edited by hand)
 CREATE TABLE extractions (
@@ -476,23 +554,6 @@ CREATE FUNCTION visible_at(effective TIMESTAMPTZ, expires TIMESTAMPTZ, at TIMEST
   LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
   $$ SELECT (effective IS NULL OR effective <= at) AND (expires IS NULL OR expires > at) $$;
 
--- The Edition a reader sees of a document at a time, as the system knew it then (known_at): among the Editions committed by known_at, the
--- newest one already effective at `at`. If that one has expired, or the document's own window is shut, the reader sees nothing: an expired
--- Edition never brings back the one it replaced. A Curator view uses catalog_cards directly.
-CREATE FUNCTION reader_edition(volume UUID, at TIMESTAMPTZ, known_at TIMESTAMPTZ) RETURNS UUID
-  LANGUAGE sql STABLE PARALLEL SAFE AS
-$$
-  WITH newest AS (
-    SELECT card_id, effective_at, expires_at FROM catalog_cards
-     WHERE volume_node_id = volume AND committed_at <= known_at AND (effective_at IS NULL OR effective_at <= at)
-     ORDER BY version_num DESC LIMIT 1)
-  SELECT n.card_id FROM newest n
-   WHERE visible_at(n.effective_at, n.expires_at, at)
-     AND NOT EXISTS (SELECT 1 FROM volume_windows w WHERE w.volume_node_id = volume
-                        AND w.tx_from <= known_at AND (w.tx_to IS NULL OR w.tx_to > known_at)
-                        AND NOT visible_at(w.effective_at, w.expires_at, at))
-$$;
-
 -- Lifecycle as events: supersession, quarantine, release, holds, shredding
 CREATE TABLE edition_events (
   event_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -502,6 +563,39 @@ CREATE TABLE edition_events (
   actor      TEXT NOT NULL,
   detail     JSONB);
 CREATE INDEX edition_events_card ON edition_events (card_id, at);
+
+-- Whether readers may see an Edition, as the system knew it at known_at (Sprint 8): the Dock published it (PUBLISHED) or a curator released
+-- it from the Hold Shelf (RELEASED) by then, and it was not quarantined (unless released after) nor shredded by then. Committing alone is not
+-- enough: an Edition the SHACL gate held, or one the Dock has not finished, is never shown. HELD/UNHELD are legal holds and change nothing.
+-- A quarantine and a release at the same instant leave it hidden.
+CREATE FUNCTION edition_readable(card UUID, known_at TIMESTAMPTZ) RETURNS BOOLEAN
+  LANGUAGE sql STABLE PARALLEL SAFE AS
+$$
+  SELECT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = card AND e.kind IN ('PUBLISHED','RELEASED') AND e.at <= known_at)
+     AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = card AND e.at <= known_at
+                        AND (e.kind = 'SHREDDED'
+                             OR (e.kind = 'QUARANTINED' AND NOT EXISTS (SELECT 1 FROM edition_events r WHERE r.card_id = card
+                                   AND r.kind = 'RELEASED' AND r.at > e.at AND r.at <= known_at))))
+$$;
+
+-- The Edition a reader sees of a document at a time, as the system knew it then (known_at): among the Editions committed and readable
+-- (edition_readable) by known_at, the newest one already effective at `at`. A held or quarantined @3 therefore leaves readers on @2. If that
+-- one has expired, or the document's own window is shut, the reader sees nothing: an expired Edition never brings back the one it replaced.
+-- A Curator view uses catalog_cards directly.
+CREATE FUNCTION reader_edition(volume UUID, at TIMESTAMPTZ, known_at TIMESTAMPTZ) RETURNS UUID
+  LANGUAGE sql STABLE PARALLEL SAFE AS
+$$
+  WITH newest AS (
+    SELECT card_id, effective_at, expires_at FROM catalog_cards
+     WHERE volume_node_id = volume AND committed_at <= known_at AND (effective_at IS NULL OR effective_at <= at)
+       AND edition_readable(card_id, known_at)
+     ORDER BY version_num DESC LIMIT 1)
+  SELECT n.card_id FROM newest n
+   WHERE visible_at(n.effective_at, n.expires_at, at)
+     AND NOT EXISTS (SELECT 1 FROM volume_windows w WHERE w.volume_node_id = volume
+                        AND w.tx_from <= known_at AND (w.tx_to IS NULL OR w.tx_to > known_at)
+                        AND NOT visible_at(w.effective_at, w.expires_at, at))
+$$;
 
 -- The current Edition of each Volume: derived from the cards and their events (refreshed, never edited)
 CREATE MATERIALIZED VIEW current_editions AS
@@ -608,8 +702,14 @@ CREATE UNIQUE INDEX ontology_bindings_current ON ontology_bindings (node_id, ont
 -- Another provider (Neptune, a SPARQL store) is chosen in suci.yaml; these tables then stay empty and graph_outbox feeds that store.
 
 -- The term dictionary: IRIs, blank nodes, literals, quoted triples. Looked up by hash (fixed size, whatever the literal's length).
+-- A term's id is computed, not handed out (Sprint 8, TermIds in suci-graph-spi): the first 63 bits of SHA-256 over the canonical term (kind
+-- byte, then lexical form, datatype IRI and language tag, each length-prefixed UTF-8; no Unicode normalisation), so every writer and the bulk
+-- loader agree on ids without a round trip and terms can be inserted in id order with ON CONFLICT DO NOTHING. term_hash (the first 128 bits
+-- of the same digest) stays the authority: if another term already holds the computed id, the newcomer takes its id from
+-- rdf_term_collision_seq instead, a negative range that computed ids never reach.
+CREATE SEQUENCE rdf_term_collision_seq AS BIGINT INCREMENT BY -1 MINVALUE -9223372036854775808 MAXVALUE -1 START WITH -1;
 CREATE TABLE rdf_terms (
-  term_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  term_id      BIGINT PRIMARY KEY,                  -- >= 0: computed; < 0: a collision, from rdf_term_collision_seq
   kind         SMALLINT NOT NULL CHECK (kind IN (1, 2, 3, 4)),     -- 1 IRI, 2 blank node, 3 literal, 4 quoted triple (RDF-star)
   lexical      TEXT NOT NULL,                       -- the IRI, the blank label, the literal's lexical form, or the triple's ids "s p o"
   datatype_id  BIGINT REFERENCES rdf_terms(term_id),-- literals only
@@ -628,6 +728,7 @@ CREATE TABLE rdf_graphs (
   dropped_at   TIMESTAMPTZ,                         -- shredded or rebuilt; its quads are deleted
   CHECK ((tier = 'EDITION') = (card_id IS NOT NULL)));
 CREATE INDEX rdf_graphs_path_gist ON rdf_graphs USING GIST (ltree_path);
+CREATE INDEX rdf_graphs_card ON rdf_graphs (card_id) WHERE card_id IS NOT NULL;   -- an Edition's graph, when it is shredded or rebuilt
 
 -- The statements. Edition graphs are written once; domain and Shelf graphs keep history (tx_from/tx_to) for as-of reads.
 CREATE TABLE rdf_quads (
@@ -659,6 +760,9 @@ CREATE TABLE graph_outbox (
   kind         TEXT NOT NULL CHECK (kind IN ('CREATE_GRAPH','ADD_QUADS','REMOVE_QUADS','DROP_GRAPH')),
   graph_iri    TEXT NOT NULL,
   body         BYTEA NOT NULL,                      -- the change, as RDF (N-Quads, compressed)
+  -- The writing transaction. Positions are taken before commit, so a lower position may commit after a higher one; the relay reads only
+  -- rows whose transaction is older than every one still running (tx_id < pg_snapshot_xmin(pg_current_snapshot())), and never skips one.
+  tx_id        xid8 NOT NULL DEFAULT pg_current_xact_id(),
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now());
 
 -- How far each graph store has applied the outbox (one row per provider in use)
@@ -727,6 +831,7 @@ BEGIN
 END $$;
 CREATE TRIGGER ontology_bindings_close_only BEFORE UPDATE OR DELETE ON ontology_bindings FOR EACH ROW EXECUTE FUNCTION ontology_bindings_only_close();
 CREATE TRIGGER ontology_bindings_no_truncate BEFORE TRUNCATE ON ontology_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER hold_shelf_no_truncate BEFORE TRUNCATE ON hold_shelf FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Cluster (F-OPS-04, §8.16): coordination through PostgreSQL alone

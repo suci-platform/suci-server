@@ -83,6 +83,23 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Readers see an Edition only once it is published** (Sprint 8 foundation; schema 0.17.0; contract suchi-docs/design/S8_Contract.md).
+  Until now every committed Edition was shown to readers at once, while the Dock was still extracting it. Now `reader_edition()` shows
+  the newest Edition that has a `PUBLISHED` event (the Dock's last step) or a `RELEASED` one (a curator, from the Hold Shelf) at or before
+  `known_at`, and no quarantine since (unless released after it) and no shredding. So an upload appears to readers when the Dock finishes
+  with it, a few seconds later; an Edition the coming SHACL gate holds (@3) leaves readers on @2; a published Edition that is quarantined
+  or shredded gives way to the one before; and the Time Machine answers the same way as of any earlier moment. Curators still see every
+  Edition, as before. Tests that read just after an upload now wait for its acquisition to be DONE.
+  Also in 0.17.0, for the rest of Sprint 8: `hold_shelf` (one open hold per card; a trigger lets only the resolution and the note be
+  filled in, once, and shredding empty the report; never deleted), acquisition state `HELD`; `rdf_terms.term_id` computed from the term
+  (`TermIds` in suci-graph-spi: the first 63 bits of SHA-256 over the canonical term; `term_hash` stays the authority, a colliding term
+  takes an id from the negative `rdf_term_collision_seq`); `graph_outbox.tx_id` (the writing transaction, so the relay never skips a
+  late-committing lower position); an index on `rdf_graphs(card_id)`; SCIM columns on `principals` (`user_name`, unique ignoring case,
+  `email`, `scim_version`, `provisioned_by`); permissions `holdshelf.review` and `holdshelf.release` on curator (not `hold.*`, which
+  is legal holds) and `scim.provision`, held only by the new `provisioner` role, which the database lets only a SERVICE principal hold,
+  and then no other role (system-admin does not carry it). Graph SPI: `GraphScope.Rule` (`Graphs` or `Subtrees`; a null or empty scope
+  is refused as `UNSCOPED`), `TransactionalGraphWriter`. `jena-shacl` at Jena's version (6.4.0), with jena-arq's exclusions; no other
+  dependency moved.
 - **R1 scale run** (Sprint 6): 547,226 Editions through the API and the Dock on one node, 0 failed or duplicated, sample verified,
   lake audit INTACT (figures in `docs/LIMITS.md`). The owner stopped it at 55% of the planned million.
 - **Editions read from their own file**: opening an Edition reads the one data file its card records, after checking its size and

@@ -466,13 +466,16 @@ class SuciServerTest {
     @Autowired
     com.ash.suci.persistence.PgEditionKeys editionKeys;
 
+    /** Uploads an Edition and waits for the Dock to finish with it: readers see an Edition only once it is published. */
     com.fasterxml.jackson.databind.JsonNode publish(String who, String volume, String text, String... params) throws Exception {
         var req = post("/api/v1/editions").param("volume", volume).header("Authorization", bearer(who)).contentType(MediaType.TEXT_PLAIN)
                 .content(text.getBytes(StandardCharsets.UTF_8));
         for (int i = 0; i < params.length; i += 2) {
             req.param(params[i], params[i + 1]);
         }
-        return json.readTree(mvc.perform(req).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        var out = json.readTree(mvc.perform(req).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        awaitAcquisition(out.get("acquisition").get("acquisitionId").asText(), who);
+        return out;
     }
 
     String content(String who, String card, int expect) throws Exception {
@@ -645,8 +648,13 @@ class SuciServerTest {
     }
 
     com.fasterxml.jackson.databind.JsonNode awaitAcquisition(String id) throws Exception {
-        for (int i = 0; i < 100; i++) {
-            var a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + id).header("Authorization", bearer("wes"))).andExpect(status().isOk())
+        return awaitAcquisition(id, "wes");
+    }
+
+    /** Waits until the Dock has finished an acquisition (DONE, FAILED or HELD), as its acquirer sees it. */
+    com.fasterxml.jackson.databind.JsonNode awaitAcquisition(String id, String who) throws Exception {
+        for (int i = 0; i < 300; i++) {
+            var a = json.readTree(mvc.perform(get("/api/v1/acquisitions/" + id).header("Authorization", bearer(who))).andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString());
             if (!"RUNNING".equals(a.get("state").asText())) {
                 return a;
@@ -654,6 +662,23 @@ class SuciServerTest {
             Thread.sleep(100);
         }
         throw new AssertionError("acquisition " + id + " did not finish");
+    }
+
+    /** Waits until the Dock has finished every acquisition into a Volume (the caller needs content.write there). */
+    void awaitDock(String who, String volume) throws Exception {
+        for (int i = 0; i < 300; i++) {
+            var list = json.readTree(mvc.perform(get("/api/v1/acquisitions").param("volume", volume).param("limit", "200").header("Authorization", bearer(who)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            boolean running = false;
+            for (var a : list) {
+                running |= "RUNNING".equals(a.get("state").asText());
+            }
+            if (!running) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("the Dock did not finish with " + volume);
     }
 
     static com.fasterxml.jackson.databind.JsonNode step(com.fasterxml.jackson.databind.JsonNode acquisition, String name) {
@@ -1036,6 +1061,7 @@ class SuciServerTest {
                 .contentType(MediaType.TEXT_PLAIN).content("Sent once, maybe twice.")).andExpect(status().isCreated())
                 .andExpect(header().string("Idempotent-Replayed", "true")).andReturn().getResponse();
         org.junit.jupiter.api.Assertions.assertEquals(json.readTree(first.getContentAsString()).get("cardId"), json.readTree(again.getContentAsString()).get("cardId"));
+        awaitDock("wes", retry);                                            // readers see it once the Dock has published it
         mvc.perform(get("/api/v1/editions").param("volume", retry).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
         mvc.perform(post("/api/v1/acquisitions").param("volume", retry).header("Authorization", bearer("wes")).header("Idempotency-Key", "upload-7f3a")
                 .contentType(MediaType.TEXT_PLAIN).content("Something else.")).andExpect(status().isUnprocessableEntity());
@@ -1075,6 +1101,7 @@ class SuciServerTest {
         }
         pool.shutdown();
         org.junit.jupiter.api.Assertions.assertTrue(got.stream().allMatch(c -> c == 201 || c == 409), got.toString());
+        awaitDock("wes", race);
         mvc.perform(get("/api/v1/editions").param("volume", race).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
     }
 
