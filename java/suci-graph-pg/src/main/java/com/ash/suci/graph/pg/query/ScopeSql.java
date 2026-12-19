@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.graph.pg.query;
+
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.graph.model.Term;
+import com.ash.suci.graph.spi.GraphScope;
+import java.time.Instant;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * The scope as SQL: the body of the {@code scope} CTE (the graph ids a query may read) and the transaction-time condition every quad alias
+ * carries. Each query computes its scope once ({@code MATERIALIZED}); every quad alias is then restricted to it, so no join, OPTIONAL or
+ * UNION branch can reach a graph outside it.
+ *
+ * <p>Values are written into the SQL text, never concatenated from user input: Call Numbers are ltree labels (letters, digits and
+ * underscores), instants are ISO-8601, IRIs are quoted with {@link #quote}.
+ */
+public final class ScopeSql {
+
+    private ScopeSql() {
+    }
+
+    /** The instant statements are read as of: the scope's known time ({@code Subtrees}) or its as-of time ({@code Graphs}). */
+    public static Instant knownAt(GraphScope scope) {
+        return switch (scope.rule()) {
+            case GraphScope.Rule.Subtrees s -> s.knownAt();
+            case GraphScope.Rule.Graphs g -> scope.asOf();
+        };
+    }
+
+    /**
+     * The scope CTE's query: {@code graph_id} of each readable graph, and with {@code gterm} the term id of its IRI (only when the query
+     * binds a graph to a variable).
+     */
+    public static String cte(GraphScope scope, boolean gterm) {
+        String cols = "g.graph_id" + (gterm ? ", " + GTERM + " AS gterm" : "");
+        return switch (scope.rule()) {
+            case GraphScope.Rule.Graphs gs -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND g.iri IN ("
+                    + gs.graphs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")";
+            case GraphScope.Rule.Subtrees s -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND (" + under(s.allowed()) + ")"
+                    + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
+                    // an Edition graph only for the Edition a reader sees of its document, at validAt as known at knownAt
+                    + " AND (g.tier <> 'EDITION' OR g.card_id = (SELECT reader_edition(cc.volume_node_id, " + ts(s.validAt()) + ", "
+                    + ts(s.knownAt()) + ") FROM catalog_cards cc WHERE cc.card_id = g.card_id))";
+        };
+    }
+
+    /** The statements of quad alias {@code q} current at {@code knownAt}. */
+    public static String current(String q, Instant knownAt) {
+        String k = ts(knownAt);
+        return q + ".tx_from <= " + k + " AND (" + q + ".tx_to IS NULL OR " + q + ".tx_to > " + k + ")";
+    }
+
+    private static String under(List<CallNumber> nodes) {
+        return nodes.stream().map(n -> "g.ltree_path <@ " + quote(n.ltree()) + "::ltree").sorted().collect(Collectors.joining(" OR "));
+    }
+
+    static String ts(Instant t) {
+        return "'" + t.toString() + "'::timestamptz";
+    }
+
+    /** A SQL string literal (standard_conforming_strings is on: a quote is doubled, a backslash is an ordinary character). */
+    public static String quote(String s) {
+        if (s.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("a NUL character cannot be stored");
+        }
+        return "'" + s.replace("'", "''") + "'";
+    }
+
+    /** The canonical bytes of an IRI held in column g.iri, as {@code TermIds.canonical} writes them. */
+    static final String CANONICAL_IRI = "('\\x01'::bytea || int4send(octet_length(convert_to(g.iri, 'UTF8'))) || convert_to(g.iri, 'UTF8') "
+            + "|| '\\x0000000000000000'::bytea)";
+
+    /** The computed term id of a graph's IRI (the first 63 bits of its SHA-256), as {@code TermIds.id}. */
+    static final String COMPUTED_IRI_ID = "(('x' || substr(encode(sha256(" + CANONICAL_IRI + "), 'hex'), 1, 16))::bit(64) >> 1)::bigint";
+
+    /** The term id of a graph's IRI: found by hash (the authority; a collision has another id), else as computed. */
+    static final String GTERM = "COALESCE((SELECT t.term_id FROM rdf_terms t WHERE t.term_hash = substr(sha256(" + CANONICAL_IRI + "), 1, 16)), "
+            + COMPUTED_IRI_ID + ")";
+}

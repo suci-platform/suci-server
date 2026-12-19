@@ -11,5 +11,13 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
+    <!-- tests only: SPARQL text is parsed by suci-query, and Jena in memory is the oracle the provider's answers are checked against -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-query</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <!-- the outbox body is N-Quads written exactly as the relay's OutboxBodies writes and reads it (Jena's N-Triples formatting) -->
+    <dependency><groupId>org.apache.jena</groupId><artifactId>jena-arq</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
+    <!-- Jena 6.4 runs queries with commons-lang3 3.18+ (BasicThreadFactory.builder); the lake BOM pins 3.17.0, so the oracle takes Jena's own -->
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.22.0</version><scope>test</scope></dependency>
   </dependencies>
 </project>
