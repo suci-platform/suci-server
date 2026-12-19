@@ -11,6 +11,8 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
     <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></dependency>
+    <!-- VisibleNow (Sprint 10): the version the parent pins for the lake -->
+    <dependency><groupId>org.roaringbitmap</groupId><artifactId>RoaringBitmap</artifactId></dependency>
   </dependencies>
   <build>
     <resources>

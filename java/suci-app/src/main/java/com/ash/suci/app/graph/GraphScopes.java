@@ -4,9 +4,8 @@ package com.ash.suci.app.graph;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
-import com.ash.suci.core.access.AccessControl;
-import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.access.Permission;
+import com.ash.suci.core.epoch.EpochClock.Reading;
 import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.persistence.PgStacks;
 import java.time.Instant;
@@ -21,6 +20,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>An agent reads no more than the people answerable for it, by {@link Authority#scope}, the rule every other door applies. Reads that
  * reach content through system-admin are flagged privileged, as every other content read is.
+ *
+ * <p>The reader's rights are always their rights now, so they come from the epoch caches (Sprint 10), all from one reading of the epochs
+ * taken before anything is used.
  */
 @Component
 public class GraphScopes {
@@ -40,29 +42,27 @@ public class GraphScopes {
         }
     }
 
-    private final AccessControl access;
     private final Authority authority;
     private final PgStacks stacks;
 
-    public GraphScopes(AccessControl access, Authority authority, PgStacks stacks) {
-        this.access = access;
+    public GraphScopes(Authority authority, PgStacks stacks) {
         this.authority = authority;
         this.stacks = stacks;
     }
 
     /** The reader's scope at {@code validAt}, as known at {@code knownAt}. */
     public Reader forReader(String principal, Instant validAt, Instant knownAt) {
-        AsOf now = AsOf.now();
         if (authority.standIn(principal)) {
             List<CallNumber> libraries = stacks.children(null, null, 10_000).stream().map(PgStacks.Node::callNumber).toList();
             return new Reader(principal, subtrees(libraries, List.of(), validAt, knownAt), true, List.of(), false);
         }
         // the one rule every door applies: an agent meets the people behind it, and reads nothing if any of them is gone
-        SubtreeScope card = authority.scope(principal, Permission.READ, now);
-        Authority.Behind behind = authority.behind(principal);
+        Reading now = authority.read();
+        SubtreeScope card = authority.scopeNow(now, principal, Permission.READ);
+        Authority.Behind behind = authority.behind(now, principal);
         boolean privileged = false;
         for (CallNumber a : card.allowed()) {
-            if (access.rolesAt(principal, a, now).contains("system-admin")) {
+            if (authority.rolesAt(now, principal, a).contains("system-admin")) {
                 privileged = true;
                 break;
             }
