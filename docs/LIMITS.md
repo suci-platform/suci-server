@@ -26,6 +26,8 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Upload through the console | The server's limit, and never more than **100 MB** | No (console) | Bigger files go through the API or `suci-admin`; the console reads each upload into memory |
 | Idempotency-Key | 1 to 200 printable ASCII characters | No | |
 | How long a key protects a retry | **24 hours** after the request | No | Long enough for any client's retries |
+| Editions in one lake commit (group commit) | Up to **200**, or about **64 MiB** of documents; alone when it is quiet | No | Uploads arriving together for one Library share a commit, so the lake's log grows with commits, not Editions |
+| Delta checkpoints | Every **100** commits on a new table (Delta's default is 10) | No | Each checkpoint lists every file; frequent ones made the log grow quadratically |
 | A key whose node died mid-request | Taken over after **3 heartbeats** (15 s by default) | Through `suci.cluster.heartbeat-seconds` | The console waits up to 30 s meanwhile |
 
 ## The Receiving Dock
@@ -69,6 +71,13 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Privileged reads listed | Last 30 days by default, **500** entries | No | |
 | Lake audit | Checks **everything**; reports the first **200** problems | No | A broken lake shows the scale of the damage without flooding the report |
 | How long the lake keeps an Edition (Object Lock) | Set per Library or Wing (`retainDays`); Object Lock cannot be shortened once written | Per node | WORM: SEC 17a-4, FINRA 4511 |
+
+## Logs and temporary files
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| The lake's libraries (Parquet, Delta, Iceberg, Hadoop) | Log at **WARN** | Spring's `logging.level.*` | At INFO they wrote three lines per file read: 250 MB in 40,000 Editions |
+| Temporary files | In the node's own folder (`SUCI_TEMP_DIR`, else `<SUCI_HOME>/tmp`), never `/tmp` | `SUCI_TEMP_DIR` | See [CONFIGURATION.md](CONFIGURATION.md#temporary-files) |
 
 ## Servers
 
