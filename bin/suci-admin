@@ -1,0 +1,7 @@
+#!/bin/sh
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# suci-admin: Sūci administration from a terminal. Build once: (cd java && ./mvnw -pl suci-admin package)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+jar="${SUCI_ADMIN_JAR:-$here/../java/suci-admin/target/suci-admin.jar}"
+[ -f "$jar" ] || { echo "suci-admin: no $jar; build it with: (cd java && ./mvnw -pl suci-admin package)" >&2; exit 2; }
+exec java -jar "$jar" "$@"

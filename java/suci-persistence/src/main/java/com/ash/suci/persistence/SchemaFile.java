@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 public final class SchemaFile {
 
     /** The schema version this build of Sūci Server expects in {@code suci.schema_info}. */
-    public static final String VERSION = "0.13.0";
+    public static final String VERSION = "0.14.0";
 
     private static final String RESOURCE = "/db/suci-schema.sql";
 

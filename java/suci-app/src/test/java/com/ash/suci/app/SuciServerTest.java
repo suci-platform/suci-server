@@ -1048,4 +1048,120 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertTrue(got.stream().allMatch(c -> c == 201 || c == 409), got.toString());
         mvc.perform(get("/api/v1/editions").param("volume", race).header("Authorization", bearer("wes"))).andExpect(jsonPath("$.length()").value(1));
     }
+
+    // ------------------------------------------------------------------------------------------------- people, groups, agents, keys
+
+    org.springframework.test.web.servlet.ResultActions admin(String who, String path, String body) throws Exception {
+        return mvc.perform(post(path).header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    @Test
+    void administratorsManagePeopleGroupsAndAgentKeys() throws Exception {
+        // seeing people needs role.assign somewhere (a Wing admin, to find whom to grant) or audit.read
+        mvc.perform(get("/api/v1/admin/people").param("q", "wes").header("Authorization", bearer("nina"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value("wes"));
+        mvc.perform(get("/api/v1/admin/people").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/people").param("kind", "AGENT").header("Authorization", bearer("aud"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem("risk-bot")));
+
+        // vic administers the Vault Library: he adds its agent and group there, but nothing for the installation
+        admin("vic", "/api/v1/admin/people", "{\"id\":\"ledger-bot\",\"kind\":\"AGENT\",\"name\":\"Ledger assistant\",\"library\":\"o=Vault\"}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.library").value("o=Vault"));
+        admin("vic", "/api/v1/admin/people", "{\"id\":\"anyone\",\"kind\":\"USER\",\"name\":\"Installation-wide\"}").andExpect(status().isForbidden());
+        admin("vic", "/api/v1/admin/people", "{\"id\":\"ledger-bot\",\"kind\":\"AGENT\",\"name\":\"Again\",\"library\":\"o=Vault\"}")
+                .andExpect(status().isConflict());
+        admin("vic", "/api/v1/admin/people", "{\"id\":\"x\",\"kind\":\"ROBOT\",\"name\":\"?\",\"library\":\"o=Vault\"}").andExpect(status().isBadRequest());
+        admin("vic", "/api/v1/admin/people", "{\"id\":\"vault-team\",\"kind\":\"GROUP\",\"name\":\"Vault team\",\"library\":\"o=Vault\"}")
+                .andExpect(status().isCreated());
+        admin("vic", "/api/v1/admin/people/vault-team/members", "{\"member\":\"ledger-bot\"}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.members[0]").value("ledger-bot"));
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("vic")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("vault-team", "reader", "ou=Ledgers,ou=Records,o=Vault"))).andExpect(status().isCreated());
+
+        // an agent key: shown once, works on the API and MCP as the agent, revoked at once
+        var issued = json.readTree(admin("vic", "/api/v1/admin/people/ledger-bot/keys", "{\"label\":\"ledger assistant, production\",\"days\":30}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String token = issued.get("token").asText();
+        org.junit.jupiter.api.Assertions.assertTrue(token.matches("suci_ak_[0-9a-f]{16}_[A-Za-z0-9_-]{43}"), token);
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + token)).andExpect(status().isOk()).andExpect(jsonPath("$.username").value("ledger-bot"));
+        mvc.perform(get("/api/v1/stacks").header("Authorization", "Bearer " + token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.children[0].callNumber").value("o=Vault"));                          // through its group's role
+        var person = json.readTree(mvc.perform(get("/api/v1/admin/people/ledger-bot").header("Authorization", bearer("vic"))).andReturn().getResponse().getContentAsString());
+        org.junit.jupiter.api.Assertions.assertFalse(person.toString().contains(token.substring(25)), "the secret is never shown again");
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("vault-team"), json.convertValue(person.get("groups"), List.class));
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + token.substring(0, token.length() - 1) + "x")).andExpect(status().isUnauthorized());
+        admin("vic", "/api/v1/admin/people/ledger-bot/keys/" + issued.get("keyId").asText() + "/revoke", "{}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.usable").value(false));
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + token)).andExpect(status().isUnauthorized());
+
+        // keys go to agents; a person issues their own; nobody deactivates themselves
+        admin("vic", "/api/v1/admin/people/wes/keys", "{}").andExpect(status().isForbidden());
+        var mine = json.readTree(admin("wes", "/api/v1/admin/people/wes/keys", "{\"label\":\"suci-admin on my laptop\",\"days\":7}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + mine.get("token").asText())).andExpect(jsonPath("$.username").value("wes"));
+        admin("wes", "/api/v1/admin/people/wes/keys", "{\"days\":365}").andExpect(status().isBadRequest());
+        admin("vic", "/api/v1/admin/people/vic/deactivate", "{}").andExpect(status().isForbidden());
+
+        // deactivating an agent stops its keys too
+        String second = json.readTree(admin("vic", "/api/v1/admin/people/ledger-bot/keys", "{}").andReturn().getResponse().getContentAsString()).get("token").asText();
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + second)).andExpect(status().isOk());
+        admin("vic", "/api/v1/admin/people/ledger-bot/deactivate", "{}").andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+        mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + second)).andExpect(status().isUnauthorized());
+        admin("vic", "/api/v1/admin/people/ledger-bot/activate", "{}").andExpect(status().isOk());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/admin/people/vault-team/members/ledger-bot")
+                .header("Authorization", bearer("vic"))).andExpect(status().isOk()).andExpect(jsonPath("$.members.length()").value(0));
+    }
+
+    // --------------------------------------------------------------------------------------------------------- the suci-admin CLI
+
+    record Cli(int code, String out, String err) {
+    }
+
+    Cli cli(String key, String... argv) {
+        var out = new java.io.ByteArrayOutputStream();
+        var err = new java.io.ByteArrayOutputStream();
+        int code = com.ash.suci.admin.SuciAdmin.run(argv, java.util.Map.of("SUCI_SERVER", "http://localhost:" + port, "SUCI_KEY", key),
+                java.nio.file.Path.of("/nonexistent/admin.properties"), new java.io.PrintStream(out, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(err, true, StandardCharsets.UTF_8));
+        return new Cli(code, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void theAdminCliWorksThroughTheApiWithAPersonsKey() throws Exception {
+        // vic issues his own key (in the console, or as here through the API) and uses the CLI with it
+        String key = json.readTree(admin("vic", "/api/v1/admin/people/vic/keys", "{\"label\":\"suci-admin\",\"days\":1}").andReturn().getResponse()
+                .getContentAsString()).get("token").asText();
+        Cli me = cli(key, "whoami");
+        org.junit.jupiter.api.Assertions.assertEquals(0, me.code(), me.err());
+        org.junit.jupiter.api.Assertions.assertTrue(me.out().startsWith("vic (USER)"), me.out());
+
+        Cli add = cli(key, "add-person", "teller-bot", "--kind", "AGENT", "--name", "Teller assistant", "--library", "o=Vault");
+        org.junit.jupiter.api.Assertions.assertEquals(0, add.code(), add.err());
+        Cli issued = cli(key, "issue-key", "teller-bot", "--label", "teller, staging", "--days", "7");
+        org.junit.jupiter.api.Assertions.assertEquals(0, issued.code(), issued.err());
+        String agentKey = issued.out().lines().map(String::strip).filter(l -> l.startsWith("suci_ak_")).findFirst().orElseThrow();
+        Cli agent = cli(agentKey, "whoami");
+        org.junit.jupiter.api.Assertions.assertTrue(agent.out().startsWith("teller-bot (AGENT)"), agent.out());
+
+        Cli mkdir = cli(key, "mkdir", "o=Vault", "ou=Tellers", "--type", "WING", "--name", "Tellers");
+        org.junit.jupiter.api.Assertions.assertEquals(0, mkdir.code(), mkdir.err());
+        Cli ls = cli(key, "stacks", "o=Vault");
+        org.junit.jupiter.api.Assertions.assertTrue(ls.out().contains("ou=Tellers,o=Vault"), ls.out());
+        Cli person = cli(key, "person", "teller-bot");
+        org.junit.jupiter.api.Assertions.assertTrue(person.out().contains("teller, staging"), person.out());
+
+        // refusals come back as the server says them, with exit code 1
+        Cli refused = cli(key, "add-person", "global-bot", "--kind", "AGENT", "--name", "Everywhere");
+        org.junit.jupiter.api.Assertions.assertEquals(1, refused.code());
+        org.junit.jupiter.api.Assertions.assertTrue(refused.err().contains("refused: "), refused.err());
+        Cli unsigned = cli("suci_ak_0000000000000000_" + "A".repeat(43), "whoami");
+        org.junit.jupiter.api.Assertions.assertEquals(1, unsigned.code());
+        org.junit.jupiter.api.Assertions.assertTrue(unsigned.err().contains("not signed in"), unsigned.err());
+
+        // the CLI's writes are in the audit as vic's own; reading it is for audit.read (cleo), not for a Library's admin
+        org.junit.jupiter.api.Assertions.assertEquals(1, cli(key, "audit", "--days", "1").code());
+        String cleoKey = json.readTree(admin("cleo", "/api/v1/admin/people/cleo/keys", "{\"days\":1}").andReturn().getResponse().getContentAsString()).get("token").asText();
+        Cli audit = cli(cleoKey, "audit", "--days", "1", "--json");
+        org.junit.jupiter.api.Assertions.assertTrue(audit.out().contains("key.issue") && audit.out().contains("teller-bot"), audit.err());
+    }
 }

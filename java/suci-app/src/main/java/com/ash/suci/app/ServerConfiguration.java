@@ -201,6 +201,11 @@ public class ServerConfiguration {
     }
 
     @Bean
+    com.ash.suci.persistence.PgPeople people(DataSource ds) {
+        return new com.ash.suci.persistence.PgPeople(ds);
+    }
+
+    @Bean
     PgDock dockStore(DataSource ds) {
         return new PgDock(ds);
     }

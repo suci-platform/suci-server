@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.13.0');
+INSERT INTO schema_info (version) VALUES ('0.14.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -98,6 +98,24 @@ CREATE TABLE auth_sessions (
   ended_at      TIMESTAMPTZ,                          -- sign-out: ends it on every console at once
   CHECK (expires_at > created_at));
 CREATE INDEX auth_sessions_principal ON auth_sessions (principal_id) WHERE ended_at IS NULL;
+
+-- Access keys: an agent's Library Card for the API and MCP (issued to it by an administrator), or a person's key for the suci-admin CLI
+-- (issued by themselves). Only a SHA-256 of the secret is kept; the secret is shown once. A key always expires, is revoked at once,
+-- and stops working when its principal is deactivated. It carries no rights of its own: the principal's roles decide.
+CREATE TABLE access_keys (
+  key_id         TEXT PRIMARY KEY CHECK (key_id ~ '^ak_[0-9a-f]{16}$'),
+  principal_id   TEXT NOT NULL REFERENCES principals(principal_id),
+  secret_sha256  TEXT NOT NULL CHECK (secret_sha256 ~ '^[0-9a-f]{64}$'),
+  label          TEXT NOT NULL,
+  created_by     TEXT NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ NOT NULL,
+  revoked_at     TIMESTAMPTZ,
+  revoked_by     TEXT,
+  last_used_at   TIMESTAMPTZ,
+  CHECK (expires_at > created_at),
+  CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)));
+CREATE INDEX access_keys_principal ON access_keys (principal_id);
 
 -- Group membership, bitemporal (a leaver's memberships end at once, and the past stays answerable)
 CREATE TABLE group_members (

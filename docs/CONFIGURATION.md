@@ -232,3 +232,33 @@ node, so a citation always means one document. A move never loosens encryption o
 - **`Suci-Catalog-Position`** is on every successful write. Send it back as **`Suci-Min-Position`** on a read: the node answers once its
   database has reached that position (up to two seconds; else 503 with `Retry-After`), so a person always sees what they just wrote,
   even from a read replica.
+
+## People, agents and access keys
+
+`/api/v1/admin/people` manages principals: list and find (`?q=`, `?kind=`), one principal with its groups, current roles and keys,
+add (`USER`, `GROUP`, `AGENT`; optionally in one Library, whose administrators then manage it), deactivate and reactivate (ending its
+sessions and stopping its keys at once), and group membership. Managing a principal needs `role.assign` over the installation or over
+its Library; seeing the list needs `role.assign` somewhere, or `audit.read`. Nobody deactivates themselves. Roles are still granted
+through `/api/v1/admin/roles` (with four eyes for platform roles).
+
+**Access keys** (`POST /api/v1/admin/people/{id}/keys`, table `access_keys`):
+
+- An administrator issues one to an **agent**: its Library Card for the API and MCP, up to 365 days (default 90).
+- A **person** issues their own, for `suci-admin` or scripts, up to 90 days (default 30). Nobody issues a key for another person.
+- The key (`suci_ak_<id>_<secret>`) is shown once; only a SHA-256 of the secret is kept. Send it as `Authorization: Bearer <key>`.
+- A key carries no rights of its own: its principal's roles decide. It stops at expiry, at revocation, or when its principal is
+  deactivated. Issue and revoke are audited; `lastUsedAt` shows use (to the minute).
+
+## suci-admin
+
+A command-line client of the REST API, so it obeys the same roles, four eyes and audit as the console. Build it with
+`./mvnw -pl suci-admin package` and run `bin/suci-admin help`. It signs in with an access key (`--key`, `SUCI_KEY`, or `key=` in
+`~/.suci/admin.properties`) against `SUCI_SERVER` (default `http://localhost:19490`). Every write carries an Idempotency-Key and is
+retried when the answer is lost. Exit codes: 0 done, 1 refused or failed (or a lake audit not INTACT), 2 misused.
+
+```
+suci-admin add-person ledger-bot --kind AGENT --name "Ledger assistant" --library o=Bank
+suci-admin grant ledger-bot reader --scope "ou=Ledgers,o=Bank"
+suci-admin issue-key ledger-bot --label "ledger assistant, production" --days 90
+suci-admin lake-audit o=Bank
+```

@@ -23,6 +23,7 @@
     <module>suci-shelves</module>
     <module>suci-mcp</module>
     <module>suci-eval</module>
+    <module>suci-admin</module>
     <module>suci-app</module>
   </modules>
 

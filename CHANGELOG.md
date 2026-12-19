@@ -66,6 +66,10 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **People, agent keys and `suci-admin`** (Sprint 5, F-ADM; schema 0.14.0): `/api/v1/admin/people` (find, add, deactivate and
+  reactivate, group membership, scoped to the installation or one Library); access keys in `access_keys` (an agent's Library Card,
+  or a person's own CLI key; hashed, always expiring, revocable, dead with a deactivated principal, audited); and `suci-admin`, a
+  CLI over the REST API (`bin/suci-admin`) with idempotent, retried writes.
 - **Safe retries and read-your-writes** (Sprint 5, cluster thread): `Idempotency-Key` on every API write (kept per principal for a
   day in `idempotency_keys`; replayed answers, 422 for a reused key, 409 while in flight; eight racing retries make one Edition), and
   `Suci-Catalog-Position` / `Suci-Min-Position` (the database's WAL position) so reads can wait for a person's own writes.

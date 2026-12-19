@@ -29,7 +29,10 @@ public class TokenFilter extends OncePerRequestFilter {
     private final SuciConfig.Auth auth;
     private final byte[] secret;
 
-    public TokenFilter(SuciConfig config) {
+    private final com.ash.suci.persistence.PgPeople people;
+
+    public TokenFilter(SuciConfig config, com.ash.suci.persistence.PgPeople people) {
+        this.people = people;
         this.auth = config.auth();
         this.secret = auth.tokenSecret().getBytes(StandardCharsets.UTF_8);
     }
@@ -55,6 +58,19 @@ public class TokenFilter extends OncePerRequestFilter {
             return;
         }
         String h = req.getHeader("Authorization");
+        if (h != null && h.startsWith("Bearer suci_ak_")) {
+            // an access key: an agent's Library Card, or a person's key for the CLI; it carries no rights of its own
+            Optional<String> who = people.authenticate(h.substring(7).strip());
+            if (who.isEmpty()) {
+                res.setStatus(401);
+                res.setContentType("application/problem+json");
+                res.getWriter().write("{\"status\":401,\"code\":\"" + ErrorCode.UNAUTHENTICATED.code() + "\",\"detail\":\"this key is unknown, expired or revoked\"}");
+                return;
+            }
+            req.setAttribute(Principal.ATTRIBUTE, new Principal(who.get(), List.of()));
+            chain.doFilter(req, res);
+            return;
+        }
         Optional<Tokens.Claims> claims = h != null && h.startsWith("Bearer ") ? Tokens.verify(h.substring(7), secret, Instant.now()) : Optional.empty();
         if (claims.isEmpty()) {
             res.setStatus(401);
