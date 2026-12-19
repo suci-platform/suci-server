@@ -10,6 +10,8 @@ public enum ErrorCode {
     CONFLICT(409, "SUC-1009"),
     GONE(410, "SUC-1010"),
     TOO_LARGE(413, "SUC-1013"),
+    TOO_MANY(429, "SUC-1029"),
+    FAILED(500, "SUC-5000"),
     INTEGRITY(500, "SUC-5001"),
     UNAVAILABLE(503, "SUC-5003");
 

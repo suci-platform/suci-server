@@ -83,6 +83,19 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Graph query surface (Sprint 9, lane A):**
+  - **Endpoints.** `POST /api/v1/graph/query` takes SPARQL SELECT and ASK and answers W3C JSON results. It accepts `validAt`, `knownAt`, `under`, `graphs` and `kg`; `limit` is at most 10,000 and `timeoutMs` at most 30 s. When `kg` is given without `graphs`, only Domain KGs are read.
+  - `GET /api/v1/graph/node` (labels, types and paged edges), `GET /api/v1/graph/kgs` (the KGs with a slice in scope, from the scope itself) and the MCP tool `query_graph`.
+  - **One door.** All of them go through one door that reads the caller's Library Card for READ as of now.
+  - **Errors.**
+    - A hidden or unknown node answers 404, and the two cost the same.
+    - Errors are one sentence; a parse error gives its position only, and errors from execution never pass through as 400.
+    - An answer stopped by its time limit, or by a PostgreSQL resource limit, is cut by `TIME`, not a failure.
+    - At most 2 queries at once per caller (429, `SUC-1029`) and 16 per node.
+  - **Audit.** Every call is audited as `graph.query` with the query's SHA-256, never its text, with `on_behalf_of` for agents and `privileged` for system-admins. A future `validAt` or `knownAt` is audited DENIED.
+  - **MCP.** `query_graph` sends its JSON once and audits the rows it sends.
+  - **Agents do no more than the people answerable for them, at every door (REST, MCP and graph).** This was a leak before Sprint 9 outside the graph. A permission holds only where the agent and every person behind it (its sponsor, else the people who issued its keys) hold it. An agent with nobody behind it, or with anyone behind it inactive, holds nothing.
+  - **Leakage suite v3** probes the graph surface: REST, MCP, the explorer, `under`, kgs, outsiders, provisioners, inactive sponsors and hostile input. Its control finds a planted leak. K-S tests check that a hidden `under` and a missing one take the same time.
 - **First approver (Sprint 9):**
   - A fresh install started outside production now seeds `suci-dev-approver` beside `suci-dev-admin`, in the same transaction. The approver is a compliance-officer over the whole installation: it holds `change.approve` but not `role.assign`. Without it, the install's first grant could never be approved.
   - Settings: `suci.identity.seed-approver` (`SUCI_SEED_APPROVER`), plus `-username`, `-password`, `-display-name` and `-roles`.

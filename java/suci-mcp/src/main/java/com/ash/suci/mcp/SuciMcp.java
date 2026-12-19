@@ -20,7 +20,8 @@ import java.util.function.Function;
 /**
  * Sūci's MCP server (F-MCP-01, skeleton): Streamable HTTP without sessions, so any node of the cluster answers any request. Every call
  * runs as the principal of the request's Library Card (a bearer token checked before the request reaches here), and is audited by the
- * catalogue behind it. Tools: {@code search_catalog} and {@code get_edition}; both only read.
+ * catalogue behind it. Tools: {@code search_catalog} and {@code get_edition}; both only read. {@code query_graph} (Sprint 9) is added by the
+ * server once its graph door is ready ({@link #addGraph}).
  */
 public final class SuciMcp {
 
@@ -28,14 +29,21 @@ public final class SuciMcp {
     static final int MAX_LIMIT = 50;
     static final int DEFAULT_CHARS = 20_000;
     static final int MAX_CHARS = 200_000;
+    static final int GRAPH_MAX_LIMIT = 500;
+    static final int GRAPH_DEFAULT_LIMIT = 100;
+    /** About what an agent's context can take in one answer; rows past it are dropped and the answer is marked truncated. */
+    /** The most characters a {@code query_graph} answer takes, as the JSON text sent: the door cuts rows to fit, and audits what is sent. */
+    public static final int GRAPH_MAX_CHARS = 64_000;
 
     private final HttpServletStatelessServerTransport transport;
     private final McpStatelessSyncServer server;
+    private final ObjectMapper json;
 
     /**
      * {@code endpoint}: the path the servlet answers; {@code principalOf}: the request's principal (null when none: refused).
      */
     public SuciMcp(McpCatalog catalog, ObjectMapper json, String endpoint, String version, Function<HttpServletRequest, String> principalOf) {
+        this.json = json;
         JacksonMcpJsonMapper mapper = new JacksonMcpJsonMapper(json);
         this.transport = HttpServletStatelessServerTransport.builder().jsonMapper(mapper).messageEndpoint(endpoint)
                 .contextExtractor(req -> {
@@ -56,6 +64,11 @@ public final class SuciMcp {
 
     public void close() {
         server.close();
+    }
+
+    /** Adds {@code query_graph}, answered by {@code graph}. */
+    public void addGraph(McpGraph graph) {
+        server.addTool(queryGraph(graph, json));
     }
 
     static String principal(McpTransportContext ctx) {
@@ -170,6 +183,38 @@ public final class SuciMcp {
                 return McpSchema.CallToolResult.builder().addTextContent(text.toString()).structuredContent(s).isError(false).build();
             } catch (McpCatalog.Refused e) {
                 return refused(e);
+            }
+        }).build();
+    }
+
+    static McpStatelessServerFeatures.SyncToolSpecification queryGraph(McpGraph graph, ObjectMapper json) {
+        Map<String, Object> schema = Map.of("type", "object", "required", List.of("sparql"), "properties", Map.of(
+                "sparql", Map.of("type", "string", "description", "A SPARQL 1.1 SELECT or ASK query"),
+                "validAt", Map.of("type", "string", "description", "Answer as of this time (ISO-8601); now when left out"),
+                "under", Map.of("type", "string", "description", "Only graphs under this node, by its Call Number (e.g. ou=Risk,o=Bank)"),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", GRAPH_MAX_LIMIT, "default", GRAPH_DEFAULT_LIMIT)));
+        McpSchema.Tool tool = McpSchema.Tool.builder().name("query_graph").title("Query the knowledge graph")
+                .description("Runs a SPARQL SELECT or ASK over the graphs your Library Card may read: the graphs of the Editions in effect and "
+                        + "the Domain KG slices taken from them. Returns W3C SPARQL JSON results; a long answer is cut and marked truncated.")
+                .inputSchema(schema).annotations(readOnly("Query the knowledge graph")).build();
+        return McpStatelessServerFeatures.SyncToolSpecification.builder().tool(tool).callHandler((ctx, req) -> {
+            try {
+                Map<String, Object> a = req.arguments() == null ? Map.of() : req.arguments();
+                String sparql = string(a, "sparql");
+                if (sparql == null || sparql.isBlank()) {
+                    throw new McpCatalog.Refused("give a SPARQL query");
+                }
+                int limit = integer(a, "limit", GRAPH_DEFAULT_LIMIT);
+                if (limit < 1 || limit > GRAPH_MAX_LIMIT) {
+                    throw new McpCatalog.Refused("limit is between 1 and " + GRAPH_MAX_LIMIT + ".");
+                }
+                Map<String, Object> answer = graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), limit, GRAPH_MAX_CHARS);
+                // the JSON once, as text: the same payload again as structured content would double what is sent past the cap
+                return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).isError(false).build();
+            } catch (McpCatalog.Refused e) {
+                return refused(e);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                return refused(new McpCatalog.Refused("the answer could not be written."));
             }
         }).build();
     }

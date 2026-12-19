@@ -118,13 +118,14 @@ class SuciServerTest {
             ac.assignRole("vera", "reader", CallNumber.parse("cn=Mover,ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("vic", PrincipalKind.USER, "Vic Vault-Admin");
             ac.assignRole("vic", "admin", CallNumber.parse("o=Vault"), Instant.now().minusSeconds(60), "setup");
-            ac.addPrincipal("risk-bot", PrincipalKind.AGENT, "Risk assistant (an AI agent)");
-            ac.assignRole("risk-bot", "reader", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
             ac.addPrincipal("cora", PrincipalKind.USER, "Cora Curator");
             ac.addPrincipal("aud", PrincipalKind.USER, "Ada Auditor");
             ac.assignRole("wes", "writer", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("cora", "curator", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            // an agent reads no more than the person answerable for it (and nothing with nobody behind it): Cora sponsors it
+            new com.ash.suci.persistence.PgPeople(ds).add("risk-bot", "AGENT", "Risk assistant (an AI agent)", null, "cora");
+            ac.assignRole("risk-bot", "reader", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("aud", "auditor", null, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("wes", "writer", CallNumber.parse("ou=Records,o=Vault"), Instant.now().minusSeconds(60), "setup");
             ac.addPrincipal("cleo", PrincipalKind.USER, "Cleo Compliance");
@@ -903,7 +904,7 @@ class SuciServerTest {
 
         try (var bot = mcp("risk-bot")) {
             var tools = bot.listTools().tools().stream().map(io.modelcontextprotocol.spec.McpSchema.Tool::name).sorted().toList();
-            org.junit.jupiter.api.Assertions.assertEquals(List.of("get_edition", "search_catalog"), tools);
+            org.junit.jupiter.api.Assertions.assertEquals(List.of("get_edition", "query_graph", "search_catalog"), tools);
             org.junit.jupiter.api.Assertions.assertTrue(bot.listTools().tools().get(0).annotations().readOnlyHint());
 
             var found = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "wrong-way 5493001KJTIIGC8Y1R12")));

@@ -15,7 +15,7 @@ menus:
       - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write}
   - label: Graph
     items:
-      - {href: /graph, icon: graph, label: Graph explorer, note: "Query and visualise, scoped to you", requires: content.read, planned: S9}
+      - {href: /graph, icon: graph, label: Graph explorer, note: "Query and visualise, scoped to you", requires: content.read}
       - {href: /ontologies, icon: spark, label: Ontologies, note: Editions and bindings to nodes, requires: content.read}
       - {href: /holdshelf, icon: shield, label: Hold Shelf, note: Editions that failed the SHACL check, requires: holdshelf.review}
   - label: Compliance
@@ -37,6 +37,6 @@ menus:
 tiles:
   - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read, planned: S14}
   - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read}
-  - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read, planned: S9}
+  - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read}
   - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read, planned: S14}
   - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: change.approve}
