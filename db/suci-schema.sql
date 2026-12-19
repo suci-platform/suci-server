@@ -857,7 +857,9 @@ ALTER TABLE rdf_graphs
   DROP CONSTRAINT rdf_graphs_check,
   ADD CONSTRAINT rdf_graphs_edition CHECK (tier <> 'EDITION' OR (card_id IS NOT NULL AND kg_id IS NULL)),
   ADD CONSTRAINT rdf_graphs_domain CHECK (tier <> 'DOMAIN' OR kg_id IS NOT NULL OR (card_id IS NOT NULL AND iri LIKE 'urn:kg:mentions/%')),
-  ADD CONSTRAINT rdf_graphs_shelf CHECK (tier <> 'SHELF' OR (card_id IS NULL AND kg_id IS NULL));
+  ADD CONSTRAINT rdf_graphs_shelf CHECK (tier <> 'SHELF' OR (card_id IS NULL AND kg_id IS NULL)),
+  -- urn:suci:graph: names Sūci's own markers (the default graph, the empty scope), never a stored graph
+  ADD CONSTRAINT rdf_graphs_reserved CHECK (iri NOT LIKE 'urn:suci:graph:%');
 CREATE INDEX rdf_graphs_kg ON rdf_graphs (kg_id) WHERE kg_id IS NOT NULL;
 
 -- A DOMAIN graph's KG, card and place are derived here from its IRI, never taken from the writer: urn:kg:<slug> or urn:kg:<slug>/<x> is the

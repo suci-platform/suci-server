@@ -457,6 +457,10 @@ public final class BulkLoader {
             if (known != null) {
                 return known;
             }
+            if (iri.startsWith(com.ash.suci.graph.pg.write.PgTransactionalWriter.RESERVED_PREFIX)) {
+                throw new IllegalArgumentException("graph IRIs that start with " + com.ash.suci.graph.pg.write.PgTransactionalWriter.RESERVED_PREFIX
+                        + " are reserved");
+            }
             try {
                 if (conn == null) {
                     conn = ds.getConnection();

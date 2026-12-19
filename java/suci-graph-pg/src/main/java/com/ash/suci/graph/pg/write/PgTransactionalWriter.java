@@ -128,6 +128,7 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         if (tier == GraphTier.EDITION) {
             throw new GraphException(GraphException.Kind.INVALID, "An Edition graph is placed by its card, not by hand.");
         }
+        reserved(graph.value());
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO rdf_graphs (iri, tier, ltree_path) VALUES (?, ?, ?::ltree) "
                 + "ON CONFLICT (iri) DO UPDATE SET ltree_path = EXCLUDED.ltree_path WHERE rdf_graphs.tier = EXCLUDED.tier RETURNING graph_id")) {
             ps.setString(1, graph.value());
@@ -140,6 +141,16 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
         }
         term(c, graph);
+    }
+
+    /** Graph IRIs Sūci gives its own markers (the default graph, an empty scope); no stored graph may take one. */
+    public static final String RESERVED_PREFIX = "urn:suci:graph:";
+
+    /** Refuses a graph IRI in Sūci's reserved space: a stored graph named so would be read as a marker. */
+    public static void reserved(String graphIri) {
+        if (graphIri != null && graphIri.startsWith(RESERVED_PREFIX)) {
+            throw new GraphException(GraphException.Kind.INVALID, "Graph IRIs that start with " + RESERVED_PREFIX + " are reserved.");
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------------------- changes
@@ -173,6 +184,7 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         if (ch.changeId() == null || ch.changeId().isBlank()) {
             throw new GraphException(GraphException.Kind.INVALID, "A graph change has a change id.");
         }
+        reserved(graphIri);
         Long position = claim(c, ch.changeId(), kind, graphIri, nquads(quads, ch));
         if (position == null) {
             try (PreparedStatement ps = c.prepareStatement("SELECT position FROM graph_outbox WHERE change_id = ?")) {

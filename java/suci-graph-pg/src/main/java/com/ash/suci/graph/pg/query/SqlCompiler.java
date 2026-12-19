@@ -27,15 +27,18 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Sūci's algebra to one SQL statement over {@code rdf_quads}, for the supported subset: BGP, Join, LeftJoin, Filter, Union, Values,
- * Extend, Project, Distinct, OrderBy, Slice and ASK. Anything else is refused by {@link #check} before any SQL runs.
+ * Sūci's algebra to one SQL statement over {@code rdf_quads}, for the supported subset: BGP, property paths ({@link PathSql}), Join,
+ * LeftJoin, Filter, Union, Values, Extend, Project, Distinct, OrderBy, Slice and ASK. Anything else is refused by {@link #check} before any
+ * SQL runs.
  *
  * <p><b>Scope.</b> The statement starts with the {@code scope} CTE ({@link ScopeSql}); every quad alias is restricted to it and to the
  * statements current at the scope's known time. There is no path from a pattern to {@code rdf_quads} that skips those two conditions.
  *
  * <p><b>Terms.</b> Variables carry term ids. Constants are resolved by hash once, before the statement is built; a constant the dictionary
- * does not hold cannot match a pattern (that pattern is empty), and where it is a value (VALUES, BIND, a comparison) it gets a
- * <i>synthetic</i> id below every stored id, described to the statement in a {@code syn} CTE and decoded from memory. Filters read term
+ * does not hold gets a <i>synthetic</i> id below every stored id, decoded from memory. Every constant, stored or not, is described to the
+ * statement in a {@code syn} CTE, so naming an unknown term gives the same statement as naming a stored one. A pattern with such a constant
+ * still runs, with that id (which matches no stored statement); a constant graph is read through the scope ({@link #scopedGraph}), so a
+ * graph that does not exist ({@link #NO_GRAPH}) and one the reader cannot see are both NULL in the statement and neither is read. Filters read term
  * values by joining {@code rdf_terms} on the ids they need; answers are decoded only after the statement has run.
  *
  * <p><b>Default graph.</b> Patterns outside {@code GRAPH} match the union of the scope as a set of triples: a cluster of such patterns
@@ -70,8 +73,31 @@ public final class SqlCompiler {
             + "|24:00:00(\\.0+)?)(Z|[+-](0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)$'";
     private static final String BOOL_RE = "'^(true|false|1|0)$'";
 
-    /** A compiled query: the statement, the answer's variables (in order), the synthetic terms the answer may hold. */
-    public record Compiled(String sql, List<String> vars, Map<Long, Term> synthetic) {
+    /** The most steps a repeated property path ({@code * +}) follows. */
+    public static final int MAX_PATH_DEPTH = PathSql.MAX_DEPTH;
+
+    /**
+     * The graph id a graph IRI gets when no graph has it: graph ids start at 1, so it matches nothing. Not negative, which the statement
+     * would print otherwise than a stored id.
+     */
+    static final long NO_GRAPH = 0;
+
+    /** The most distinct nodes a join may start a property path from. */
+    public static final int MAX_PATH_SEEDS = 10_000;
+
+    /**
+     * A compiled query: the statement, the answer's variables (in order), the synthetic terms the answer may hold, and the statements a
+     * reader runs in the same snapshot around it.
+     *
+     * @param seedChecks  each counts the distinct nodes a join gives a path to start from (at most {@link #MAX_PATH_SEEDS} + 1); run first,
+     *                    and more than {@link #MAX_PATH_SEEDS} refuses the query
+     * @param depthChecks each is true when an unbounded repeat stopped at {@link #MAX_PATH_DEPTH} steps with a pair it had not reached yet:
+     *                    the answer may then lack pairs further away, and is marked truncated by depth
+     */
+    public record Compiled(String sql, List<String> vars, Map<Long, Term> synthetic, List<String> seedChecks, List<String> depthChecks) {
+        public Compiled(String sql, List<String> vars, Map<Long, Term> synthetic) {
+            this(sql, vars, synthetic, List.of(), List.of());
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------------------- checking
@@ -101,12 +127,16 @@ public final class SqlCompiler {
                     }
                 }
             }
-            case QueryPlan.PathPattern p -> throw unsupported("Property paths are not supported yet.");
+            case QueryPlan.PathPattern p -> checkPath(p, false);
             case QueryPlan.Minus m -> throw unsupported("The SPARQL operator MINUS is not supported.");
             case QueryPlan.Group g -> throw unsupported("The SPARQL operator GROUP BY (with aggregates) is not supported.");
             case QueryPlan.Join j -> {
                 check(j.left());
-                check(j.right());
+                if (j.right() instanceof QueryPlan.PathPattern p && seedVar(j.left(), p) != null) {
+                    checkPath(p, true);
+                } else {
+                    check(j.right());
+                }
             }
             case QueryPlan.LeftJoin l -> {
                 check(l.left());
@@ -173,6 +203,98 @@ public final class SqlCompiler {
         }
     }
 
+    /** A path pattern: scoped, positions that are variables or constants, a path this compiler answers; {@code seeded} by a join. */
+    private static void checkPath(QueryPlan.PathPattern p, boolean seeded) {
+        if (p.graph() == null) {
+            throw new GraphException(GraphException.Kind.UNSCOPED, "A pattern has no graph, so it is refused.");
+        }
+        if (p.graph() instanceof Expr.Const c && !(c.value() instanceof Term.Iri)) {
+            throw new GraphException(GraphException.Kind.INVALID, "A graph is named by an IRI.");
+        }
+        if (!(p.graph() instanceof Expr.Var) && !(p.graph() instanceof Expr.Const)) {
+            throw new GraphException(GraphException.Kind.INVALID, "A pattern position is a variable or a constant.");
+        }
+        if (p.path() == null) {
+            throw new GraphException(GraphException.Kind.INVALID, "A path pattern has a path.");
+        }
+        for (Expr e : List.of(p.subject(), p.object())) {
+            if (!(e instanceof Expr.Var) && !(e instanceof Expr.Const)) {
+                throw new GraphException(GraphException.Kind.INVALID, "A pattern position is a variable or a constant.");
+            }
+            if (e instanceof Expr.Const c) {
+                noQuoted(c.value());
+            }
+        }
+        QueryPlan.Path path = PathSql.normal(p.path());
+        PathSql.check(path);
+        if (!seeded && p.subject() instanceof Expr.Var && p.object() instanceof Expr.Var && PathSql.nullable(path)) {
+            throw unsupported("A property path that can match zero steps needs a constant, or a variable bound before it, at one end.");
+        }
+    }
+
+    /**
+     * The variable a join's left side gives a zero-step path on its right to start from: a path end every left solution binds. Only such
+     * a path (both ends variables, able to match zero steps) is seeded so; Jena evaluates the same join as a sequence, the same way.
+     */
+    private static String seedVar(QueryPlan left, QueryPlan.PathPattern p) {
+        if (!(p.subject() instanceof Expr.Var s) || !(p.object() instanceof Expr.Var o) || p.path() == null
+                || !PathSql.nullable(PathSql.normal(p.path()))) {
+            return null;
+        }
+        Set<String> certain = certain(left);
+        return certain.contains(s.name()) ? s.name() : certain.contains(o.name()) ? o.name() : null;
+    }
+
+    /** The variables every solution of {@code p} binds (never unbound). */
+    private static Set<String> certain(QueryPlan p) {
+        Set<String> out = new HashSet<>();
+        switch (p) {
+            case QueryPlan.Pattern x -> {
+                for (Expr e : java.util.Arrays.asList(x.graph(), x.subject(), x.predicate(), x.object())) {
+                    if (e instanceof Expr.Var v) {
+                        out.add(v.name());
+                    }
+                }
+            }
+            case QueryPlan.PathPattern x -> {
+                for (Expr e : java.util.Arrays.asList(x.graph(), x.subject(), x.object())) {
+                    if (e instanceof Expr.Var v) {
+                        out.add(v.name());
+                    }
+                }
+            }
+            case QueryPlan.Join j -> {
+                out.addAll(certain(j.left()));
+                out.addAll(certain(j.right()));
+            }
+            case QueryPlan.LeftJoin l -> out.addAll(certain(l.left()));
+            case QueryPlan.Minus m -> out.addAll(certain(m.left()));
+            case QueryPlan.Union u -> {
+                out.addAll(certain(u.left()));
+                out.retainAll(certain(u.right()));
+            }
+            case QueryPlan.Filter f -> out.addAll(certain(f.input()));
+            case QueryPlan.Extend e -> out.addAll(certain(e.input()));
+            case QueryPlan.Values v -> {
+                for (int k = 0; k < v.vars().size(); k++) {
+                    final int c = k;
+                    if (!v.rows().isEmpty() && v.rows().stream().allMatch(r -> r.get(c) != null)) {
+                        out.add(v.vars().get(k));
+                    }
+                }
+            }
+            case QueryPlan.Project x -> {
+                out.addAll(certain(x.input()));
+                out.retainAll(x.vars());
+            }
+            case QueryPlan.Distinct d -> out.addAll(certain(d.input()));
+            case QueryPlan.OrderBy o -> out.addAll(certain(o.input()));
+            case QueryPlan.Slice s -> out.addAll(certain(s.input()));
+            case QueryPlan.Group g -> { }
+        }
+        return out;
+    }
+
     private static void checkExpr(Expr e) {
         switch (e) {
             case Expr.Var v -> { }
@@ -216,6 +338,8 @@ public final class SqlCompiler {
     private final Map<Term, Long> ids = new HashMap<>();
     private final Map<Long, Term> synthetic = new LinkedHashMap<>();
     private final Map<String, Long> graphIds = new HashMap<>();
+    private final List<String> seedChecks = new ArrayList<>();
+    private final List<String> depthChecks = new ArrayList<>();
     private final Map<String, String> cols = new HashMap<>();
     private int alias;
     private boolean gterm;
@@ -236,14 +360,17 @@ public final class SqlCompiler {
         SqlCompiler sc = new SqlCompiler(GraphScope.require(scope));
         sc.resolve(c, plan);
         Rel root = sc.rel(plan);
-        StringBuilder sql = new StringBuilder("WITH scope AS MATERIALIZED (").append(ScopeSql.cte(scope, sc.gterm)).append(")");
-        if (!sc.synthetic.isEmpty()) {
-            sql.append(", syn(term_id, kind, lexical, datatype_id, lang) AS (VALUES ").append(sc.synthetic.entrySet().stream()
-                    .map(e -> sc.synRow(e.getKey(), e.getValue())).collect(Collectors.joining(", "))).append(")");
-        }
+        // every constant is described in syn, stored or not, so a query naming a term the dictionary lacks is the same statement as one
+        // naming a term it holds (a hidden one): only the values differ
+        String prefix = "WITH scope AS MATERIALIZED (" + ScopeSql.cte(scope, sc.gterm) + "), syn(term_id, kind, lexical, datatype_id, lang) AS (VALUES "
+                + sc.ids.entrySet().stream().sorted(Map.Entry.comparingByValue()).map(e -> sc.synRow(e.getValue(), e.getKey()))
+                        .collect(Collectors.joining(", ")) + ")";
+        StringBuilder sql = new StringBuilder(prefix);
+        List<String> seedChecks = sc.seedChecks.stream().map(x -> prefix + " " + x).toList();
+        List<String> depthChecks = sc.depthChecks.stream().map(x -> prefix + " SELECT (" + x + ")").toList();
         if (ask) {
             sql.append(" SELECT 1 FROM (").append(root.sql).append(") r LIMIT 1");
-            return new Compiled(sql.toString(), List.of(), Map.copyOf(sc.synthetic));
+            return new Compiled(sql.toString(), List.of(), Map.copyOf(sc.synthetic), seedChecks, depthChecks);
         }
         sql.append(" SELECT ").append(root.vars.isEmpty() ? "1" : root.vars.stream().map(v -> "r." + sc.col(v)).collect(Collectors.joining(", ")))
                 .append(" FROM (").append(root.sql).append(") r");
@@ -251,7 +378,7 @@ public final class SqlCompiler {
             sql.append(" ORDER BY ").append(orderBy("r", root.order));
         }
         sql.append(" LIMIT ").append(Math.max(1, rowCap));
-        return new Compiled(sql.toString(), List.copyOf(root.vars), Map.copyOf(sc.synthetic));
+        return new Compiled(sql.toString(), List.copyOf(root.vars), Map.copyOf(sc.synthetic), seedChecks, depthChecks);
     }
 
     /** A column of the hidden sort keys: ascending or not, compared byte-wise (strings in code-point order) or not. */
@@ -281,9 +408,16 @@ public final class SqlCompiler {
     private Rel rel(QueryPlan p) {
         return switch (p) {
             case QueryPlan.Pattern x -> cluster(List.of(x));
+            case QueryPlan.PathPattern x -> path(x, null, null, null);
             case QueryPlan.Join j -> {
                 List<QueryPlan.Pattern> leaves = new ArrayList<>();
-                yield patternsOnly(j, leaves) ? cluster(leaves) : join(rel(j.left()), rel(j.right()));
+                if (patternsOnly(j, leaves)) {
+                    yield cluster(leaves);
+                }
+                if (j.right() instanceof QueryPlan.PathPattern x && seedVar(j.left(), x) != null) {
+                    yield seededJoin(rel(j.left()), x, seedVar(j.left(), x));
+                }
+                yield join(rel(j.left()), rel(j.right()));
             }
             case QueryPlan.LeftJoin l -> leftJoin(rel(l.left()), rel(l.right()), l.filter());
             case QueryPlan.Union u -> union(rel(u.left()), rel(u.right()));
@@ -318,7 +452,6 @@ public final class SqlCompiler {
         List<String> from = new ArrayList<>();
         List<String> where = new ArrayList<>();
         boolean union = false;
-        boolean nothing = false;
         for (QueryPlan.Pattern p : patterns) {
             String q = next("q");
             from.add("rdf_quads " + q);
@@ -327,12 +460,7 @@ public final class SqlCompiler {
             if (QueryPlan.DEFAULT_GRAPH.equals(p.graph())) {
                 union = true;
             } else if (p.graph() instanceof Expr.Const c) {
-                Long gid = graphIds.get(((Term.Iri) c.value()).value());
-                if (gid == null) {
-                    nothing = true;
-                } else {
-                    where.add(q + ".g = " + gid);
-                }
+                where.add(q + ".g = " + scopedGraph(graphId(c)));
             } else {
                 String v = ((Expr.Var) p.graph()).name();
                 if (graphCol.containsKey(v)) {
@@ -350,21 +478,13 @@ public final class SqlCompiler {
             Expr[] e = {p.subject(), p.predicate(), p.object()};
             for (int k = 0; k < 3; k++) {
                 if (e[k] instanceof Expr.Const c) {
-                    long id = ids.get(c.value());
-                    if (synthetic.containsKey(id)) {
-                        nothing = true;            // a constant the dictionary does not hold matches nothing
-                    } else {
-                        where.add(position[k] + " = " + id);
-                    }
+                    where.add(position[k] + " = " + ids.get(c.value()));      // a synthetic id matches nothing, after the same work
                 } else {
                     bind(bound, where, ((Expr.Var) e[k]).name(), position[k]);
                 }
             }
         }
         List<String> vars = new ArrayList<>(bound.keySet());
-        if (nothing) {
-            return empty(vars);
-        }
         String select = vars.isEmpty() ? "" : bound.entrySet().stream().map(x -> x.getValue() + " AS " + col(x.getKey()))
                 .collect(Collectors.joining(", "));
         String body = " FROM " + String.join(", ", from) + " WHERE " + String.join(" AND ", where);
@@ -373,6 +493,85 @@ public final class SqlCompiler {
         }
         // the union of the scope is a set of triples: a triple in two graphs matches once
         return new Rel(vars.isEmpty() ? "SELECT" + body + " LIMIT 1" : "SELECT DISTINCT " + select + body, vars, new HashSet<>());
+    }
+
+    /**
+     * A constant graph, through the scope: its id when the scope has it, else NULL. A hidden graph and one that does not exist are both
+     * NULL inside the statement, so neither is read, and the planner never sees a graph id whose statistics it could act on.
+     */
+    static String scopedGraph(long gid) {
+        return "(SELECT graph_id FROM scope WHERE graph_id = " + gid + ")";
+    }
+
+    /** The graph id of a constant graph: the graph's, or {@link #NO_GRAPH} when no graph has that IRI. */
+    private long graphId(Expr.Const c) {
+        Long gid = graphIds.get(((Term.Iri) c.value()).value());
+        return gid == null ? NO_GRAPH : gid;
+    }
+
+    /**
+     * A path pattern. It starts from a constant end when it has one (forwards from the subject, else backwards from the object), from the
+     * values of {@code seedVar} in the CTE {@code left} when a join seeds it, and otherwise from every first step.
+     */
+    private Rel path(QueryPlan.PathPattern pp, String left, String leftSql, String seedVar) {
+        PathSql.Mode mode = QueryPlan.DEFAULT_GRAPH.equals(pp.graph()) ? PathSql.Mode.DEFAULT
+                : pp.graph() instanceof Expr.Const ? PathSql.Mode.NAMED : PathSql.Mode.VAR;
+        long gid = mode == PathSql.Mode.NAMED ? graphId((Expr.Const) pp.graph()) : 0;
+        PathSql ps = new PathSql(ids::get, this::next, mode, gid, knownAt);
+        QueryPlan.Path path = PathSql.normal(pp.path());
+        boolean subjectFirst;
+        String rel;
+        if (pp.subject() instanceof Expr.Const c) {
+            subjectFirst = true;
+            rel = ps.eval(path, true, ps.constantSeed(ids.get(c.value())));
+        } else if (pp.object() instanceof Expr.Const c) {
+            subjectFirst = false;
+            rel = ps.eval(path, false, ps.constantSeed(ids.get(c.value())));
+        } else if (left != null) {
+            subjectFirst = ((Expr.Var) pp.subject()).name().equals(seedVar);
+            rel = ps.eval(path, subjectFirst, ps.columnSeed(left, col(seedVar)));
+            seedChecks.add("SELECT count(*) FROM (SELECT DISTINCT l." + col(seedVar) + " FROM (" + leftSql + ") l WHERE l." + col(seedVar)
+                    + " IS NOT NULL LIMIT " + (MAX_PATH_SEEDS + 1) + ") x");
+        } else {
+            subjectFirst = true;
+            rel = ps.eval(path, true, null);
+        }
+        String x = next("x");
+        Map<String, String> bound = new LinkedHashMap<>();
+        List<String> where = new ArrayList<>();
+        String from = "(" + rel + ") " + x;
+        String[] ends = subjectFirst ? new String[] {x + ".a", x + ".n"} : new String[] {x + ".n", x + ".a"};
+        Expr[] e = {pp.subject(), pp.object()};
+        for (int k = 0; k < 2; k++) {
+            boolean seeded = k == (subjectFirst ? 0 : 1) && e[k] instanceof Expr.Const;
+            if (e[k] instanceof Expr.Const c) {
+                if (!seeded) {
+                    where.add(ends[k] + " = " + ids.get(c.value()));
+                }
+            } else {
+                bind(bound, where, ((Expr.Var) e[k]).name(), ends[k]);
+            }
+        }
+        if (mode == PathSql.Mode.VAR) {
+            String s = next("s");
+            from += " JOIN scope " + s + " ON " + s + ".graph_id = " + x + ".g";
+            gterm = true;
+            bind(bound, where, ((Expr.Var) pp.graph()).name(), s + ".gterm");
+        }
+        List<String> vars = new ArrayList<>(bound.keySet());
+        String select = vars.isEmpty() ? "" : bound.entrySet().stream().map(b -> b.getValue() + " AS " + col(b.getKey())).collect(Collectors.joining(", "));
+        String sql = ps.with("SELECT " + select + " FROM " + from + (where.isEmpty() ? "" : " WHERE " + String.join(" AND ", where)));
+        for (String check : ps.depthChecks()) {
+            depthChecks.add((left == null ? "" : "WITH " + left + " AS MATERIALIZED (" + leftSql + ") ") + "SELECT (" + check + ")");
+        }
+        return new Rel(sql, vars, new HashSet<>());
+    }
+
+    /** A join whose right side is a path that can match zero steps: it starts from the left side's values of {@code seedVar}. */
+    private Rel seededJoin(Rel left, QueryPlan.PathPattern pp, String seedVar) {
+        String l = next("l");
+        Rel j = join(new Rel("SELECT * FROM " + l, left.vars, left.nullable), path(pp, l, left.sql, seedVar));
+        return new Rel("WITH " + l + " AS MATERIALIZED (" + left.sql + ") " + j.sql, j.vars, j.nullable);
     }
 
     private static void bind(Map<String, String> bound, List<String> where, String var, String expr) {
@@ -645,6 +844,14 @@ public final class SqlCompiler {
                     collect(e, terms);
                 }
             }
+            case QueryPlan.PathPattern x -> {
+                if (x.graph() instanceof Expr.Const g && !QueryPlan.DEFAULT_GRAPH.equals(g)) {
+                    graphs.add(((Term.Iri) g.value()).value());
+                }
+                collect(x.subject(), terms);
+                collect(x.object(), terms);
+                PathSql.predicates(x.path(), terms);
+            }
             case QueryPlan.Join j -> {
                 collect(j.left(), terms, graphs);
                 collect(j.right(), terms, graphs);
@@ -845,9 +1052,6 @@ public final class SqlCompiler {
             return looked.computeIfAbsent(c, k -> {
                 String t = next("t");
                 joins.append(" LEFT JOIN rdf_terms ").append(t).append(" ON ").append(t).append(".term_id = ").append(c);
-                if (synthetic.isEmpty()) {
-                    return new TermSql(c, t + ".kind", t + ".lexical", t + ".datatype_id", t + ".lang");
-                }
                 String y = next("y");
                 joins.append(" LEFT JOIN syn ").append(y).append(" ON ").append(y).append(".term_id = ").append(c);
                 return new TermSql(c, "COALESCE(" + t + ".kind, " + y + ".kind)", "COALESCE(" + t + ".lexical, " + y + ".lexical)",
@@ -858,7 +1062,7 @@ public final class SqlCompiler {
         /** The IRI text of a datatype id. */
         private String dtLex(String dt) {
             String stored = "(SELECT d.lexical FROM rdf_terms d WHERE d.term_id = " + dt + ")";
-            return synthetic.isEmpty() ? stored : "COALESCE(" + stored + ", (SELECT d.lexical FROM syn d WHERE d.term_id = " + dt + "))";
+            return "COALESCE(" + stored + ", (SELECT d.lexical FROM syn d WHERE d.term_id = " + dt + "))";
         }
 
         TermSql term(Expr e) {
