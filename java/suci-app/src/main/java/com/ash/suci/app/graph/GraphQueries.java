@@ -348,6 +348,222 @@ public class GraphQueries {
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------- explorer (WebGL)
+
+    private static final Pattern LEAVES_CURSOR = Pattern.compile("o:(0|[1-9][0-9]{0,6})");
+    /** All the reads of one explorer answer together may take this long; past it the answer is what was read, marked cut by TIME. */
+    private static final Duration EXPLORER_BUDGET = Duration.ofSeconds(20);
+
+    /**
+     * A node and what lies within {@code hops} of it, for the WebGL explorer. Every node, edge, label, type, degree and group count is read
+     * with the caller's scope, so a hidden node or neighbour is never met: not in the answer, not in a count, not in {@code truncated}. A
+     * node the caller cannot see answers as one that does not exist, after the same work.
+     */
+    public Map<String, Object> neighbourhood(String who, String iriText, String hopsText, String limitText, CallNumber under) {
+        String queryId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        Term.Iri iri = explorerIri(iriText);
+        int hops = explorerInt("hops", hopsText, 1, 1, Explorer.MAX_HOPS);
+        int limit = explorerInt("limit", limitText, Explorer.DEFAULT_LIMIT, 1, Explorer.MAX_LIMIT);
+        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("neighbourhood\n" + hops + "\n" + limit + "\n" + iri.value()), now, now);
+        GraphScopes.Reader reader = null;
+        try {
+            reader = scopes.forReader(who, now, now);
+            Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), now, now);
+            try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
+                GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
+                if (!explorerNodeThere(scope, iri, queryId, audit, reader)) {
+                    return cutExplorer(iri, now, queryId, "neighbourhood");
+                }
+                Explorer.Neighbourhood n = new Explorer(explorerSource(scope), Instant.now().plus(EXPLORER_BUDGET), Instant::now).neighbourhood(iri.value(),
+                        hops, limit);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("root", iri.value());
+                out.put("nodes", nodesJson(n.nodes()));
+                out.put("edges", edgesJson(n.edges()));
+                List<Map<String, Object>> groups = new ArrayList<>();
+                for (Explorer.Group g : n.groups()) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("groupId", g.groupId());
+                    m.put("parent", g.parent());
+                    m.put("type", g.type());
+                    m.put("count", g.count());
+                    groups.add(m);
+                }
+                out.put("groups", groups);
+                out.put("truncated", n.truncated());
+                out.put("truncatedBy", n.truncatedBy());
+                // a cut answer is continued by asking again with a larger limit or under a narrower node, or by expanding a node of it; no
+                // cursor is given, because one would have to say how much lies beyond what was read
+                out.put("next", null);
+                out.put("queryId", queryId);
+                audit.rows = n.nodes().size();
+                audit.truncated = n.truncated();
+                audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
+                return out;
+            }
+        } catch (RuntimeException e) {
+            throw refused(e, audit, reader);
+        }
+    }
+
+    /** One group of a node's leaves (see {@link #neighbourhood}), a page at a time: {@code cursor} is the {@code next} of the page before. */
+    public Map<String, Object> expand(String who, String iriText, String group, String cursor, String limitText, CallNumber under) {
+        String queryId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        Term.Iri iri = explorerIri(iriText);
+        int limit = explorerInt("limit", limitText, Explorer.LEAVES_DEFAULT, 1, Explorer.LEAVES_MAX);
+        if (!Explorer.wellFormed(group)) {
+            throw bad("group is one the neighbourhood gave.");
+        }
+        int offset = 0;
+        if (cursor != null && !cursor.isEmpty()) {
+            var m = LEAVES_CURSOR.matcher(cursor);
+            if (!m.matches()) {
+                throw bad("cursor is not one this server gave.");
+            }
+            offset = Integer.parseInt(cursor.substring(2));
+        }
+        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("expand\n" + group + "\n" + cursor + "\n" + limit + "\n" + iri.value()), now, now);
+        GraphScopes.Reader reader = null;
+        try {
+            reader = scopes.forReader(who, now, now);
+            Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), now, now);
+            try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
+                GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
+                if (!explorerNodeThere(scope, iri, queryId, audit, reader)) {
+                    return cutExplorer(iri, now, queryId, "expand");
+                }
+                Explorer.Leaves l = new Explorer(explorerSource(scope), Instant.now().plus(EXPLORER_BUDGET), Instant::now).leaves(iri.value(), group, offset,
+                        limit);
+                if (l.count() == 0 && !l.truncated()) {
+                    throw new SuciException(ErrorCode.NOT_FOUND, "there is no group " + group + " under " + iri.value());
+                }
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("root", iri.value());
+                out.put("groupId", group);
+                out.put("count", l.count());
+                out.put("nodes", nodesJson(l.nodes()));
+                out.put("edges", edgesJson(l.edges()));
+                out.put("truncated", l.truncated());
+                out.put("truncatedBy", l.truncatedBy());
+                out.put("next", l.next());
+                out.put("queryId", queryId);
+                audit.rows = l.nodes().size();
+                audit.truncated = l.truncated();
+                audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
+                return out;
+            }
+        } catch (RuntimeException e) {
+            throw refused(e, audit, reader);
+        }
+    }
+
+    private static Term.Iri explorerIri(String iriText) {
+        try {
+            return new Term.Iri(iriText == null ? "" : iriText);
+        } catch (IllegalArgumentException e) {
+            throw bad("iri is an absolute IRI.");
+        }
+    }
+
+    private static int explorerInt(String name, String text, int dflt, int min, int max) {
+        if (text == null || text.isBlank()) {
+            return dflt;
+        }
+        try {
+            int n = Integer.parseInt(text.strip());
+            if (n >= min && n <= max) {
+                return n;
+            }
+        } catch (NumberFormatException e) {
+            // falls to the same sentence
+        }
+        throw bad(name + " is between " + min + " and " + max + ".");
+    }
+
+    /**
+     * Whether the caller may see a statement about the node; a node they may not is the same 404 as one that does not exist, and a read that
+     * runs out of time is the same cut answer for both.
+     */
+    private boolean explorerNodeThere(GraphScope scope, Term.Iri iri, String queryId, Audit audit, GraphScopes.Reader reader) {
+        Expr.Var g = new Expr.Var("g"), p1 = new Expr.Var("p"), x = new Expr.Var("x");
+        Expr.Const self = new Expr.Const(iri);
+        QueryLimits limits = new QueryLimits(NODE_MAX_LIMIT + 1, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
+        boolean there;
+        try {
+            there = scope != null && stores.reader().ask(new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x), new QueryPlan.Pattern(g, x, p1, self)),
+                    scope, limits);
+        } catch (GraphException e) {
+            if (!outOfTime(e)) {
+                throw e;
+            }
+            LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
+            audit.truncated = true;
+            audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
+            return false;
+        }
+        if (!there) {
+            throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + iri.value());
+        }
+        return true;
+    }
+
+    private Explorer.Source explorerSource(GraphScope scope) {
+        return (plan, max) -> {
+            try (Solutions s = stores.reader().select(plan, scope, new QueryLimits(max, Duration.ofMillis(DEFAULT_TIMEOUT_MS)))) {
+                List<Map<String, Term>> rows = new ArrayList<>();
+                while (s.hasNext()) {
+                    rows.add(s.next());
+                }
+                return new Explorer.Rows(rows, s.truncated());
+            }
+        };
+    }
+
+    private static Map<String, Object> cutExplorer(Term.Iri iri, Instant at, String queryId, String kind) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("root", iri.value());
+        if (kind.equals("expand")) {
+            out.put("count", 0);
+        }
+        out.put("nodes", List.of());
+        out.put("edges", List.of());
+        if (kind.equals("neighbourhood")) {
+            out.put("groups", List.of());
+        }
+        out.put("truncated", true);
+        out.put("truncatedBy", "TIME");
+        out.put("next", null);
+        out.put("queryId", queryId);
+        return out;
+    }
+
+    private static List<Map<String, Object>> nodesJson(List<Explorer.Node> nodes) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Explorer.Node n : nodes) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("iri", n.iri());
+            m.put("label", n.label());
+            m.put("types", n.types());
+            m.put("degreeInScope", n.degree());
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> edgesJson(List<Explorer.Edge> edges) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Explorer.Edge e : edges) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("source", e.source());
+            m.put("predicate", e.predicate());
+            m.put("target", e.target());
+            out.add(m);
+        }
+        return out;
+    }
+
     /** The most Domain KGs listed; past it the list is cut and says so. */
     static final int MAX_KGS_LISTED = 1000;
 

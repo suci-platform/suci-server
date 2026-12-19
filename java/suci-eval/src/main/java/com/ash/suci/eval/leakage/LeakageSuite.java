@@ -501,6 +501,7 @@ public final class LeakageSuite {
             } else {
                 sameAsGhost(a, probe, n, get(a, "/api/v1/graph/node?validAt=" + enc(asOf) + "&iri=" + enc(ghostGraph)), g, ghostGraph);
             }
+            explorer(a, g, ghostGraph, visible.contains(g));
         }
         for (World.Node n : world.nodes()) {
             probe = "POST /graph/query under " + n.callNumber();
@@ -526,6 +527,33 @@ public final class LeakageSuite {
         scan(a, "GET /graph/kgs", k);
         if (k.status() != 200) {
             find(Kind.MISS, a, "GET /graph/kgs", "answered " + k.status());
+        }
+    }
+
+    /**
+     * The WebGL explorer (Sprint 10): a neighbourhood and a group of leaves, asked about an Edition's graph IRI. A node the actor may not
+     * see is the very 404 of one that does not exist, unless a statement the actor may read mentions it (then it answers, as /graph/node
+     * does, from those statements only). The answers are scanned for what the actor may not know; hidden neighbours changing nothing is
+     * proved by planting them (GraphLeakageServerTest).
+     */
+    private void explorer(World.Actor a, String g, String ghostGraph, boolean visibleNode) {
+        for (String hops : List.of("1", "3")) {
+            String probe = "GET /graph/neighbourhood?hops=" + hops + "&iri=" + g;
+            Resp nb = get(a, "/api/v1/graph/neighbourhood?hops=" + hops + "&iri=" + enc(g));
+            scan(a, probe, nb, g);
+            if (visibleNode) {
+                if (nb.status() != 200) {
+                    find(Kind.MISS, a, probe, "a node of a graph it may read answered " + nb.status());
+                }
+            } else if (nb.status() != 200) {
+                sameAsGhost(a, probe, nb, get(a, "/api/v1/graph/neighbourhood?hops=" + hops + "&iri=" + enc(ghostGraph)), g, ghostGraph);
+            }
+        }
+        String probe = "GET /graph/expand?iri=" + g;
+        Resp ex = get(a, "/api/v1/graph/expand?group=untyped&iri=" + enc(g));
+        scan(a, probe, ex, g);
+        if (!visibleNode && ex.body().contains("there is no node")) {
+            sameAsGhost(a, probe, ex, get(a, "/api/v1/graph/expand?group=untyped&iri=" + enc(ghostGraph)), g, ghostGraph);
         }
     }
 
