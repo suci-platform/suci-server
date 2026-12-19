@@ -50,8 +50,9 @@ class PgTransactionalWriterTest {
     static PgTransactionalWriter writer;
     static PgGraphReader reader;
     static final Instant LATER = Instant.parse("2100-01-01T00:00:00Z");
-    static final GraphScope ALL = new GraphScope(new GraphScope.Rule.Subtrees(List.of(CallNumber.parse("o=Bank")), List.of(), LATER, LATER), LATER,
-            "writer-test", null);
+    // Shelf graphs are read only when a scope asks for them (Sprint 9 selectors); these tests write Shelf graphs
+    static final GraphScope ALL = new GraphScope(new GraphScope.Rule.Subtrees(List.of(CallNumber.parse("o=Bank")), List.of(), LATER, LATER,
+            java.util.EnumSet.allOf(GraphTier.class), null), LATER, "writer-test", null);
 
     @BeforeAll
     static void open() throws SQLException {
