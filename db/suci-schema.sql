@@ -797,6 +797,7 @@ CREATE TABLE rdf_terms (
   lang         TEXT,                                -- rdf:langString only, lower case
   term_hash    BYTEA NOT NULL UNIQUE CHECK (octet_length(term_hash) = 16),  -- first 128 bits of SHA-256 of the canonical form
   CHECK ((kind = 3) = (datatype_id IS NOT NULL)));
+CREATE INDEX rdf_terms_datatype ON rdf_terms (datatype_id) WHERE datatype_id IS NOT NULL;
 
 -- Domain KGs (Sprint 9, Tier B): a KG is defined at a Directory node, and its routes name the ontologies whose statements it takes. It is
 -- logical: its statements are slices, one DOMAIN graph per source Edition (urn:kg:<slug>/<cardId>), admitted to a reader exactly as that

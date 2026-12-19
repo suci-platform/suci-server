@@ -32,13 +32,8 @@ public final class PgConfigOverrides {
 
     /** Proposes {@code key = value}, or a reset when {@code value} is null. */
     public UUID propose(String key, String value, String reason, String by) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("INSERT INTO admin_changes (kind, payload, proposed_by, reason) "
-                + "VALUES ('setting.change', jsonb_build_object('key', ?::text, 'value', ?::text, 'reset', ?::boolean), ?, ?) RETURNING change_id")) {
-            bind(ps, key, value, value == null, by, reason == null || reason.isBlank() ? "(no reason given)" : reason);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getObject(1, UUID.class);
-            }
+        try (Connection c = ds.getConnection()) {
+            return PgAdminChanges.record(c, new SettingChange(), SettingChange.payload(key, value), reason, by);
         } catch (SQLException e) {
             throw new IllegalArgumentException("the change was not recorded: " + e.getMessage(), e);
         }
@@ -64,7 +59,7 @@ public final class PgConfigOverrides {
                         proposer = rs.getString(4);
                     }
                 }
-                if (proposer.equals(by)) {
+                if (PgPeople.samePerson(c, by, proposer)) {
                     throw new IllegalArgumentException("four eyes: " + by + " proposed this change and may not approve it");
                 }
                 exec(c, "UPDATE config_overrides SET tx_to = now() WHERE key = ? AND tx_to IS NULL", key);

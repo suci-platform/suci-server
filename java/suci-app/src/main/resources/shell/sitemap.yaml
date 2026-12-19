@@ -29,7 +29,7 @@ menus:
       - {href: /admin/people, icon: users, label: People and groups, note: "People, groups, agents and their keys", requires: role.assign}
       - {href: /admin/roles, icon: key, label: Roles, note: "Reader, writer, curator, admin at any node", requires: role.assign}
       - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, as of when", requires: acl.manage, planned: S17}
-      - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve, planned: S9}
+      - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve}
       - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage, planned: S16}
       - {href: /admin/audit, icon: audit, label: Audit log, note: "Privileged reads are flagged", requires: audit.read}
       - "-"
@@ -39,4 +39,4 @@ tiles:
   - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read}
   - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read}
   - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read, planned: S14}
-  - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: change.approve, planned: S9}
+  - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: change.approve}

@@ -2,6 +2,7 @@
 package com.ash.suci.graph.pg.bulk;
 
 import com.ash.suci.graph.pg.bulk.QuadWorker.Key;
+import com.ash.suci.graph.pg.write.TermCollector;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -76,6 +77,7 @@ public final class BulkLoader {
         boolean termsDropped = false;
         CompletableFuture<Long> idx = null;
         Graphs graphs = new Graphs();
+        Connection termLock = null;
         try (Connection m = ds.getConnection()) {
             m.setAutoCommit(true);
             try (Statement s = m.createStatement()) {
@@ -118,6 +120,9 @@ public final class BulkLoader {
             Duration parse = Duration.ofNanos(System.nanoTime() - tp);
 
             long tt = System.nanoTime();
+            // from the first read of the dictionary until this load's statements are in (several autocommit statements later), every term
+            // it found there must stay: the collector waits for this lock (TermCollector)
+            termLock = shareTerms();
             Map<Key, Long> remap = resolveCollisions(m, st, stu, stm);
             Duration terms = Duration.ofNanos(System.nanoTime() - tt);
             boolean second = !remap.isEmpty();
@@ -163,6 +168,8 @@ public final class BulkLoader {
                 }
             }
             quadTime = quadTime.plus(Duration.ofNanos(System.nanoTime() - tq)).minus(indexTime);
+            release(termLock);
+            termLock = null;
 
             long ta = System.nanoTime();
             try (Statement s = m.createStatement()) {
@@ -182,8 +189,39 @@ public final class BulkLoader {
             }
             throw e;
         } finally {
+            release(termLock);
             graphs.close();
             drop(st, stu, stm, sq);
+        }
+    }
+
+    /**
+     * Holds the dictionary's shared lock ({@link TermCollector#LOCK}) on a connection of its own, from before this load reads the dictionary
+     * until its statements are in, in both modes: the load runs as several autocommit statements, so a transaction lock would not last, and a
+     * session lock on the working connection could be left behind in the pool if the load failed.
+     */
+    private Connection shareTerms() throws SQLException {
+        Connection c = ds.getConnection();
+        try (PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_lock_shared(?)")) {
+            c.setAutoCommit(true);
+            ps.setLong(1, TermCollector.LOCK);
+            ps.execute();
+            return c;
+        } catch (SQLException | RuntimeException e) {
+            c.close();
+            throw e;
+        }
+    }
+
+    private static void release(Connection c) {
+        if (c == null) {
+            return;
+        }
+        try (c; PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_unlock_shared(?)")) {
+            ps.setLong(1, TermCollector.LOCK);
+            ps.execute();
+        } catch (SQLException e) {
+            // closing the connection below is what matters: the pool's connection is ended if it cannot be used
         }
     }
 
@@ -447,6 +485,10 @@ public final class BulkLoader {
     }
 
     /** Graph IRI to graph_id, creating the rows as the workers meet them (each committed at once, so every worker's COPY can name them). */
+    /** {@code urn:kg:<slug>/<card id>}: a graph the database places as that Edition's slice. */
+    static final java.util.regex.Pattern EDITION_SLICE = java.util.regex.Pattern.compile(
+            "urn:kg:[^/]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
     private final class Graphs implements ToLongFunction<String>, AutoCloseable {
         private final ConcurrentHashMap<String, Long> ids = new ConcurrentHashMap<>();
         private Connection conn;
@@ -456,6 +498,10 @@ public final class BulkLoader {
             Long known = ids.get(iri);
             if (known != null) {
                 return known;
+            }
+            if (EDITION_SLICE.matcher(iri).matches()) {
+                // the database would make it that Edition's slice; only the Dock writes an Edition's slices, from the Edition itself
+                throw new IllegalArgumentException("the graph " + iri + " is an Edition's slice; the bulk loader writes reference data only");
             }
             try {
                 if (conn == null) {

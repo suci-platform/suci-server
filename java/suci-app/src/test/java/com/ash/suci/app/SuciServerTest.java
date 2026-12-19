@@ -146,6 +146,8 @@ class SuciServerTest {
         }
         // the suci.* properties, as a settings file or the environment would give them
         registry.add("suci.node.id", () -> "test-1");
+        // these tests pin the flows from before Sprint 9 (a grant to someone else applies at once); MakerCheckerServerTest runs with it on
+        registry.add("suci.admin.maker-checker.enabled", () -> "false");
         registry.add("suci.node.address", () -> "http://localhost:19490");
         registry.add("suci.database.url", () -> url);
         registry.add("suci.database.user", () -> user);

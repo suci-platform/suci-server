@@ -1,12 +1,13 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.scim;
 
-import com.ash.suci.app.api.ErrorCode;
-import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
+import com.ash.suci.app.changes.AdminChangesController;
+import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgScim;
+import com.ash.suci.persistence.ScimMemberAddChange;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The second person's side of SCIM: a membership into a group that holds a PLATFORM role waits here until someone holding
- * change.approve decides. People reach it with their console token; the SCIM key never does (the token filter refuses it).
+ * change.approve decides. People reach it with their console token; the SCIM key never does (the token filter refuses it). Kept for one
+ * sprint (Sprint 9) beside {@code /api/v1/admin/changes}, which its decisions now are, for SCIM memberships only.
  */
 @RestController
 public class ScimApprovalController {
@@ -27,8 +29,10 @@ public class ScimApprovalController {
     private final PgScim scim;
     private final Authority authority;
     private final Entitlements entitlements;
+    private final PgAdminChanges changes;
 
-    public ScimApprovalController(PgScim scim, Authority authority, Entitlements entitlements) {
+    public ScimApprovalController(PgScim scim, Authority authority, Entitlements entitlements, PgAdminChanges changes) {
+        this.changes = changes;
         this.scim = scim;
         this.authority = authority;
         this.entitlements = entitlements;
@@ -60,16 +64,9 @@ public class ScimApprovalController {
     private Map<String, Object> decide(UUID id, Principal p, boolean approve) {
         String who = entitlements.requireUser(p);
         authority.require(who, "change.approve", null);
-        try {
-            scim.decide(id, who, approve);
-        } catch (PgScim.Refusal e) {
-            throw new SuciException(switch (e.status()) {
-                case 404 -> ErrorCode.NOT_FOUND;
-                case 409 -> ErrorCode.CONFLICT;
-                case 403 -> ErrorCode.FORBIDDEN;
-                default -> ErrorCode.BAD_REQUEST;
-            }, e.getMessage());
-        }
-        return Map.of("changeId", id, "state", approve ? "APPLIED" : "REJECTED");
+        // the old URL took no reason; a rejection here records one, as the store needs
+        var done = AdminChangesController.call(() -> approve ? changes.approve(id, who, null, ScimMemberAddChange.KIND)
+                : changes.reject(id, who, "rejected through the SCIM approvals page", ScimMemberAddChange.KIND));
+        return Map.of("changeId", id, "state", done.change().state());
     }
 }

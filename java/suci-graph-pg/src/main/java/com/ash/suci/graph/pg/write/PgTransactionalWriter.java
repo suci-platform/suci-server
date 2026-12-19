@@ -69,8 +69,16 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
     public GraphPosition apply(Connection c, List<GraphChange> changes) {
         long position = 0;
         try {
+            if (changes.stream().anyMatch(ch -> ch instanceof GraphChange.DropGraph)) {
+                TermCollector.exclusive(c);                   // before any row lock of the graph store: see TermCollector
+            }
+            Freed freed = new Freed();
             for (GraphChange ch : changes) {
-                position = Math.max(position, one(c, ch));
+                position = Math.max(position, one(c, ch, freed));
+            }
+            if (!freed.ids.isEmpty()) {
+                // once for the whole change list (a shred drops all its graphs in one), not once per graph
+                TermCollector.collect(c, freed.ids.stream().mapToLong(Long::longValue).sorted().toArray());
             }
         } catch (SQLException e) {
             throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph change could not be written: " + e.getMessage(), e);
@@ -144,7 +152,18 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
 
     // ------------------------------------------------------------------------------------------------------------------------- changes
 
-    private long one(Connection c, GraphChange ch) throws SQLException {
+    /** The terms the dropped statements of one change list used: collected once, at its end. */
+    private static final class Freed {
+        final Set<Long> ids = new java.util.HashSet<>();
+
+        void add(long[] used) {
+            for (long id : used) {
+                ids.add(id);
+            }
+        }
+    }
+
+    private long one(Connection c, GraphChange ch, Freed freed) throws SQLException {
         String kind;
         String graphIri;
         List<Quad> quads;
@@ -184,10 +203,10 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
         }
         switch (ch) {
-            case GraphChange.CreateGraph g -> create(c, g);
+            case GraphChange.CreateGraph g -> create(c, g, freed);
             case GraphChange.AddQuads a -> add(c, a.quads());
             case GraphChange.RemoveQuads r -> remove(c, r.quads());
-            case GraphChange.DropGraph d -> drop(c, d.graph());
+            case GraphChange.DropGraph d -> drop(c, d.graph(), freed);
         }
         return position;
     }
@@ -234,7 +253,7 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         }
     }
 
-    private static void create(Connection c, GraphChange.CreateGraph g) throws SQLException {
+    private static void create(Connection c, GraphChange.CreateGraph g, Freed freed) throws SQLException {
         GraphRow row = graphRow(c, g.graph());
         Timestamp txFrom;
         long gid;
@@ -265,7 +284,7 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
                 if (owner == null || owner.equals(card) || cardExists(c, owner)) {
                     throw new GraphException(GraphException.Kind.INVALID, "The Edition graph " + g.graph().value() + " exists: it is written once.");
                 }
-                retireOrphan(c, row.id, owner, g.graph());
+                retireOrphan(c, row.id, owner, g.graph(), freed);
             }
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO rdf_graphs (iri, tier, card_id, ltree_path) VALUES (?, 'EDITION', ?::uuid, "
                     + "?::ltree) RETURNING graph_id")) {
@@ -328,11 +347,10 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
      * new card's graph must not be blocked by the old one forever. The old row is kept, renamed and dropped, as evidence; its quads go, as
      * a dropped graph's do, and its body stays in the outbox.
      */
-    private static void retireOrphan(Connection c, long gid, String owner, Term.Iri graph) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("DELETE FROM rdf_quads WHERE g = ?")) {
-            ps.setLong(1, gid);
-            ps.executeUpdate();
-        }
+    private static void retireOrphan(Connection c, long gid, String owner, Term.Iri graph, Freed freed) throws SQLException {
+        // rare (the catalogue changed underneath Sūci): here the exclusive term lock comes after this graph's row lock
+        TermCollector.exclusive(c);
+        freed.add(TermCollector.deleteStatements(c, gid));
         try (PreparedStatement ps = c.prepareStatement("UPDATE rdf_graphs SET iri = iri || '#orphaned-' || graph_id, "
                 + "dropped_at = COALESCE(dropped_at, now()) WHERE graph_id = ?")) {
             ps.setLong(1, gid);
@@ -391,15 +409,16 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         }
     }
 
-    private static void drop(Connection c, Term.Iri graph) throws SQLException {
+    /**
+     * Drops a graph; the dictionary terms only it used (a literal may quote a shredded Edition) are collected at the end of the change list
+     * ({@link TermCollector}), whose exclusive lock {@link #apply(Connection, List)} took first.
+     */
+    private static void drop(Connection c, Term.Iri graph, Freed freed) throws SQLException {
         GraphRow row = graphRow(c, graph);
         if (row == null || row.dropped) {
             return;
         }
-        try (PreparedStatement ps = c.prepareStatement("DELETE FROM rdf_quads WHERE g = ?")) {
-            ps.setLong(1, row.id);
-            ps.executeUpdate();
-        }
+        freed.add(TermCollector.deleteStatements(c, row.id));
         try (PreparedStatement ps = c.prepareStatement("UPDATE rdf_graphs SET dropped_at = now() WHERE graph_id = ?")) {
             ps.setLong(1, row.id);
             ps.executeUpdate();
@@ -491,6 +510,9 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
     /** The ids of these terms, inserting the missing ones: IRIs and blank nodes first, then literals; each batch in id order. */
     static Map<Term, Long> ensure(Connection c, Set<Term> terms) throws SQLException {
         Map<Term, Long> ids = new HashMap<>();
+        if (!terms.isEmpty()) {
+            TermCollector.share(c);                       // a term found here must still be there when this transaction's statements land
+        }
         List<Term> nodes = terms.stream().filter(t -> !(t instanceof Term.Literal)).toList();
         List<Term> literals = terms.stream().filter(t -> t instanceof Term.Literal).toList();
         insertBatch(c, nodes, ids);

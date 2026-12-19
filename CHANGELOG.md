@@ -83,6 +83,29 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Domain KG slices (Sprint 9, lane C):**
+  - **Route step.** The Dock's `route` step writes one slice per KG, `urn:kg:<slug>/<cardId>`, for each KG defined at the Edition's Volume or above it that routes an ontology the Edition was validated against.
+    - A slice holds the Edition graph's statements in that ontology's namespace plus the `rdf:type` statements naming its classes, sorted, with `sliceSha256` over its N-Triples lines.
+    - KGs and routes are taken as of the Edition's commit. No backfill: adding a KG or a route does not slice Editions committed before it.
+    - A slice that says anything about a subject other than the Edition or `<edition>#…` is refused and not written. The refusal is logged, counted (`suci.dock.route.refused`) and recorded by count and hash only, never by IRI.
+    - The graph and route steps refuse to write for an Edition whose key has been destroyed. This is checked on the key row in the step's own transaction.
+    - The route step fails if the Edition graph it rebuilds differs from the graph step's `graphSha256`.
+  - **Change kinds.** `graph.domain.create` and `graph.domain.route` are ChangeHandlers; the proposer needs `graph.manage` at the node. Routes are closed in transaction time, never deleted. A retired KG's slices stay readable as history.
+  - **Selectors.** `ScopeSql` applies the `tiers` and `kgs` selectors of a subtree scope as conditions beside the subtrees. Shelf graphs are read only when a scope asks for them.
+  - **Shredding** drops every graph of the card (the Edition graph, KG slices and mention slices) and erases every change body of those graphs, including graphs dropped earlier.
+  - **Term garbage collection.** Dropping graphs removes the dictionary terms only they used, collected once per shred.
+    - One lock is shared by every term writer, including bulk loads from their first read of the dictionary, and taken alone, first, by the collector. A term being reused is therefore never removed.
+    - No literal unique to a shredded Edition remains in `rdf_terms`.
+    - New index `rdf_terms_datatype`.
+  - **Bulk loader** refuses graphs named as an Edition's slice.
+- **Maker-checker, generalised (Sprint 9, lane F):**
+  - Whatever grants or widens access waits for a second person. `PgAdminChanges` keeps every kind's rules over `ChangeHandler` beans: `role.assign` (every grant, not only a role for yourself), `scim.member.add` and `setting.change`. Other packages add kinds by declaring a bean, and a handler may name the permission its proposer needs (`proposePermission`).
+  - The approver holds `change.approve` over a node covering the change's scope. They are not the proposer or the subject, nor an agent or sponsor of either (`same_person`), nor a member of a subject group. All of this is checked again in the transaction that applies the change, which holds it `FOR UPDATE`.
+  - A changed before-state (`basis_sha256`) answers 409 STALE. A change that cannot be applied is recorded FAILED with one sentence. Changes expire after 7 days, and the proposer may withdraw one while it waits. Agents never approve.
+  - The API is `GET /api/v1/admin/changes?state=&kind=&mine=`, `GET /{id}` (with `diff` and `you`), `POST /{id}/approve {note?}`, `/reject {reason ≥ 10}` and `/withdraw`. A change exists only for its proposer and those who could approve it (404 otherwise). Every transition and refusal is audited (`change.*`, ALLOWED/DENIED/FAILED).
+  - The old approve URLs (`/admin/roles/changes`, `/admin/settings/changes`, `/admin/scim/changes`) stay for one sprint as aliases. `suci-admin approve` uses the new URL.
+  - `suci.admin.maker-checker.enabled` defaults to true. False restores the flows from before Sprint 9 and is for development only: the production profile refuses it, and it can never be set by an Admin override row.
+  - `group.member.add` is deferred.
 - **Sprint 9 foundation** (schema 0.18.0; contract suchi-docs/design/S9_Contract.md):
   - **Domain KGs:** `domain_kgs` (a KG is defined at a Directory node, `urn:kg:<slug>`; a slug is never given again) and `domain_routes`
     (the ontologies a KG takes). Rows of both are only ever closed in transaction time.

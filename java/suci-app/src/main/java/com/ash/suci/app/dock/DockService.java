@@ -37,8 +37,8 @@ import java.util.UUID;
  * Shelf (the acquisition is HELD, the Edition QUARANTINED, nothing further is queued);</li>
  * <li>{@code graph}: the Edition graph with its provenance, through the graph store's transactional writer, in the step's own
  * transaction;</li>
- * <li>{@code route}: the Edition's slices of the Domain KGs that route an ontology it was validated against (Sprint 9 builds it; until
- * then it records that it was skipped);</li>
+ * <li>{@code route}: the Edition's slices of the Domain KGs that route an ontology it was validated against ({@code DomainRouter}), through
+ * the graph store's transactional writer, in the step's own transaction as the graph step;</li>
  * <li>{@code index} (Sprint 11): planned;</li>
  * <li>{@code publish}: the Edition's PUBLISHED event (RELEASED, for one revalidated off the Hold Shelf); the acquisition is done.</li>
  * </ol>
@@ -81,6 +81,13 @@ public final class DockService {
         this.dock = dock;
         this.tier1 = tier1;
         this.nodeId = nodeId;
+    }
+
+    private volatile com.ash.suci.app.domain.DomainRouter router;
+
+    /** Wired at start (DomainConfiguration): the route step waits for it. */
+    public void router(com.ash.suci.app.domain.DomainRouter router) {
+        this.router = router;
     }
 
     /** Wired at start (GateConfiguration): the resolve, validate and graph steps wait for it. */
@@ -213,9 +220,31 @@ public final class DockService {
                 detail.put("graph", change.graph().value());
                 detail.put("quads", change.quads().size());
                 detail.put("graphSha256", com.ash.suci.dock.graph.EditionGraphBuilder.sha256(change.quads()));
-                yield dock.finish(work, nodeId, acquisition, cardId, "graph", json(detail), c -> writer.apply(c, List.of(change)), next);
+                yield dock.finish(work, nodeId, acquisition, cardId, "graph", json(detail), c -> {
+                    keyActive(c, card);
+                    writer.apply(c, List.of(change));
+                }, next);
             }
-            case "route" -> skipped(work, acquisition, cardId, "route", "no Domain KG routes yet", next);
+            case "route" -> {
+                var router = this.router;
+                if (g == null || router == null) {
+                    throw new IllegalStateException("the Dock's router is not wired yet");   // retried: wiring finishes as the node starts
+                }
+                String validated = dock.stepDetail(cardId, "validate").orElseThrow(() -> new Permanent("the Edition was not validated"));
+                var edition = g.graph(card, acquiredBy, validated);
+                // the slices are cut from the Edition graph rebuilt here: it must be the one the graph step wrote, byte for byte
+                String written = parse(dock.stepDetail(cardId, "graph").orElseThrow(() -> new Permanent("the Edition graph was not written")))
+                        .path("graphSha256").asText();
+                if (!written.equals(com.ash.suci.dock.graph.EditionGraphBuilder.sha256(edition.quads()))) {
+                    throw new Permanent("the Edition graph rebuilt for routing differs from the one written");
+                }
+                var routed = router.route(card, validated, edition);
+                var writer = g.writer();
+                yield dock.finish(work, nodeId, acquisition, cardId, "route", routed.detailJson(), c -> {
+                    keyActive(c, card);
+                    writer.apply(c, routed.changes());
+                }, next);
+            }
             case "publish" -> {
                 PgDock.Publication how = dock.publication(cardId);
                 String event = how == PgDock.Publication.PUBLISH ? "PUBLISHED" : "RELEASED";
@@ -246,6 +275,25 @@ public final class DockService {
             }
             default -> throw new Permanent("unknown step " + step);
         };
+    }
+
+    /**
+     * Refuses to write an Edition's graphs once its key is destroyed: a shred that committed while this step was running would otherwise
+     * find no graph to drop and leave this one behind. The key row is held FOR SHARE until the step commits, and shredding takes it FOR
+     * UPDATE first, so the two never interleave. An Edition with no key (protection NONE) cannot be shredded at all.
+     */
+    private static void keyActive(java.sql.Connection c, PgEditions.Card card) throws java.sql.SQLException {
+        if (card.keyId() == null) {
+            return;
+        }
+        try (var ps = c.prepareStatement("SELECT state FROM edition_keys WHERE key_id = ? FOR SHARE")) {
+            ps.setString(1, card.keyId());
+            try (var rs = ps.executeQuery()) {
+                if (!rs.next() || !"ACTIVE".equals(rs.getString(1))) {
+                    throw new Permanent("the Edition was shredded");
+                }
+            }
+        }
     }
 
     /** A step that has nothing to do: it is still recorded, with why, so the saga's record shows every step. */

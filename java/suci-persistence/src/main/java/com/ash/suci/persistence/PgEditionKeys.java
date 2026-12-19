@@ -182,13 +182,21 @@ public final class PgEditionKeys implements EditionKeys {
                         + "'changeId', ?::text) FROM catalog_cards WHERE key_id = ?", by, keyId, changeId.toString(), keyId);
                 // what quotes the content goes with the key: the Editions' graphs, the bodies of their graph changes, their holds' reports
                 List<UUID> cards = query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId);
+                // every graph of the card: its Edition graph and its Domain KG slices, as the route step named them and as the graph store
+                // holds them (the store's rows also hold the mention slices), dropped earlier or not, so every change body that quoted the
+                // Edition is emptied (dropping a graph already dropped does nothing)
+                String slices = "SELECT sl->>'graph' FROM saga_steps s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.detail->'slices') "
+                        + "= 'array' THEN s.detail->'slices' ELSE '[]'::jsonb END) sl WHERE s.step = 'route' AND sl->>'graph' IS NOT NULL "
+                        + "AND s.card_id IN (SELECT card_id FROM catalog_cards WHERE key_id = ?) "
+                        + "UNION SELECT g.iri FROM rdf_graphs g WHERE g.card_id IN (SELECT card_id FROM catalog_cards WHERE key_id = ?)";
                 List<String> iris = query(c, "SELECT cc.edition_graph_uri FROM catalog_cards cc WHERE cc.key_id = ? AND EXISTS (SELECT 1 FROM saga_steps s "
-                        + "WHERE s.card_id = cc.card_id AND s.step = 'graph') ORDER BY 1", rs -> rs.getString(1), keyId);   // those that have a graph
+                        + "WHERE s.card_id = cc.card_id AND s.step = 'graph') UNION " + slices + " ORDER BY 1", rs -> rs.getString(1), keyId, keyId, keyId);
                 if (!iris.isEmpty()) {
                     graphs.drop(c, iris);
                 }
                 exec(c, "UPDATE graph_outbox SET body = ''::bytea WHERE kind <> 'DROP_GRAPH' AND octet_length(body) > 0 "
-                        + "AND graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?)", keyId);
+                        + "AND (graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?) OR graph_iri = ANY(?))", keyId,
+                        iris.toArray(String[]::new));
                 PgHoldShelf.emptyReports(c, cards);
                 eraseDerived(c, keyId);
                 c.commit();

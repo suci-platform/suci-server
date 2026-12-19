@@ -42,8 +42,24 @@ public final class ScopeSql {
                     + " AND " + published(scope.asOf(), scope.asOf());
             case GraphScope.Rule.Subtrees s -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND (" + under(s.allowed()) + ")"
                     + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
+                    + " AND " + selectors(s)
                     + " AND " + published(s.validAt(), s.knownAt());
         };
+    }
+
+    /**
+     * The tier and Domain KG selectors of a subtree scope, as conditions beside the subtrees (never instead of them), so they only narrow.
+     * A DOMAIN graph's KG is the one the database derived from its IRI ({@code kg_id}); a mention slice has none, so naming KGs leaves it out.
+     * A retired KG's slices stay readable, through the Edition rule like any slice, and can still be selected by its IRI: they are history,
+     * what the KG held while it was defined.
+     */
+    static String selectors(GraphScope.Rule.Subtrees s) {
+        String tiers = "g.tier IN (" + s.tiers().stream().map(Enum::name).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")";
+        if (s.kgs() == null) {
+            return tiers;
+        }
+        return tiers + " AND (g.tier <> 'DOMAIN' OR g.kg_id IN (SELECT k.kg_id FROM domain_kgs k WHERE k.iri IN ("
+                + s.kgs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")))";
     }
 
     /**
