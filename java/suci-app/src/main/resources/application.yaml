@@ -84,6 +84,39 @@ suci:
     max-attempts: ${SUCI_DOCK_MAX_ATTEMPTS:5}            # tries before an acquisition fails
     control-ids: ${SUCI_DOCK_CONTROL_IDS:}               # the bank's control-id pattern (blank: \b(?:CTRL|CTL|KC)-\d{2,6}\b)
     terms-file: ${SUCI_DOCK_TERMS_FILE:}                 # more Tier 1 terms: a file of "term<TAB>concept" lines
+  # llm:
+  #   # Tier 3 (the language-model gateway). Off unless providers are named here and a subtree's policy turns it on (PUT /api/v1/llm/policies,
+  #   # widening is maker-checker). Launch settings only: an Admin override row may not set any suci.llm.* key.
+  #   providers:                                       # ',' between names, in order of preference; empty: off everywhere
+  #   provider:
+  #     local-vllm:
+  #       kind: openai                                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI) or stub (tests; refused in production)
+  #       residency: local                             # local, bank-cloud or external (external: refused in production unless signed)
+  #       base-url: http://127.0.0.1:8000/v1
+  #       path: /chat/completions
+  #       model:                                       # the model id the server is asked for
+  #       model-digest:                                # its digest or pinned version (part of the replay key)
+  #       api-key-file:                                # a file holding the key
+  #       auth-header: Authorization                   # Authorization (Bearer) or api-key (Azure)
+  #       seed: true
+  #       max-tokens: 2048
+  #       concurrency: 4                               # calls in flight from this node
+  #       cost-in-per-1k: 0                            # prices per 1,000 tokens, in currency (empty: free)
+  #       cost-out-per-1k: 0
+  #       currency:
+  #   connect-timeout-seconds: 5
+  #   request-timeout-seconds: 60
+  #   attempts: 3                                      # with exponential backoff, jitter and Retry-After
+  #   backoff-millis: 500
+  #   breaker-failures: 5                              # failures in a row that open a provider's circuit breaker
+  #   breaker-open-seconds: 30
+  #   reservation-seconds: 300                         # a budget reservation not settled by then is given back by the sweeper
+  #   sweep-seconds: 30
+  #   passage-chars: 6000
+  #   max-passages: 64
+  #   allow-external: false                            # production: also needs the owner's signature over the external providers
+  #   allow-external-signature:                        # base64 Ed25519 over ExternalAllowance.statement
+  #   owner-public-key-file:                           # the owner's Ed25519 public key (X.509 PEM)
   # extract:
   #   tier2:
   #     # Tier 2 (entity mentions from the ML worker over gRPC). Off unless enabled-under names a subtree. Launch settings only: an Admin

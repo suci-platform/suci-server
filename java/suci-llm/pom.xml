@@ -10,5 +10,7 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
     <!-- the model must answer in a JSON Schema derived from the bound shapes (Apache-2.0) -->
     <dependency><groupId>com.networknt</groupId><artifactId>json-schema-validator</artifactId></dependency>
+    <!-- the database tests build a fresh database from the one schema file -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version><scope>test</scope></dependency>
   </dependencies>
 </project>
