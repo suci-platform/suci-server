@@ -296,15 +296,28 @@ public final class PgOntologies {
      * With {@code principal}, only nodes that principal may see are counted or named (a count never includes a node it hides); null: all.
      */
     public Impact impact(CallNumber node, String ontologyIri, String principal) {
+        return impactSeenBy(node, ontologyIri, principal == null ? null : List.of(principal));
+    }
+
+    /** As {@link #impact(CallNumber, String, String)}, counting only nodes every one of {@code principals} may see (null: all of them). */
+    public Impact impactSeenBy(CallNumber node, String ontologyIri, List<String> principals) {
         String own = "SELECT x.ltree_path FROM ontology_bindings b JOIN library_nodes x ON x.node_id = b.node_id WHERE b.ontology_iri = ? "
                 + "AND b.tx_to IS NULL AND b.valid_from <= ? AND (b.valid_to IS NULL OR b.valid_to > ?) AND x.ltree_path <@ ?::ltree AND x.ltree_path <> ?::ltree";
         try (Connection c = ds.getConnection()) {
             nodeId(c, node);
             Instant t = clock(c);
-            java.sql.Array ids = principal == null ? null : PgStacks.ids(c, principal);
-            String seenN = principal == null ? "" : " AND " + PgStacks.REACH.formatted("n.ltree_path");
-            String seenM = principal == null ? "" : " AND " + PgStacks.REACH.formatted("m.ltree_path");
-            Object[] reach = principal == null ? new Object[0] : new Object[] {ids, ids, ids};
+            String seenN = principals == null ? "" : principals.isEmpty() ? " AND false" : "";
+            String seenM = seenN;
+            List<Object> reachArgs = new ArrayList<>();
+            if (principals != null) {
+                for (String principal : principals) {
+                    java.sql.Array ids = PgStacks.ids(c, principal);
+                    seenN += " AND " + PgStacks.REACH.formatted("n.ltree_path");
+                    seenM += " AND " + PgStacks.REACH.formatted("m.ltree_path");
+                    reachArgs.addAll(List.of(ids, ids, ids));
+                }
+            }
+            Object[] reach = reachArgs.toArray();
             List<CallNumber> shadowed = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement("SELECT n.call_number FROM library_nodes n WHERE n.ltree_path IN (" + own + ")" + seenN
                     + " ORDER BY nlevel(n.ltree_path), n.call_number")) {

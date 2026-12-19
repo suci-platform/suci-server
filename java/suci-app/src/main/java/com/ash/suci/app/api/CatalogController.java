@@ -5,8 +5,6 @@ import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.core.CallNumber;
-import com.ash.suci.core.access.AccessControl;
-import com.ash.suci.core.access.Permission;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgCatalog;
 import java.time.Instant;
@@ -28,14 +26,12 @@ public class CatalogController {
 
     private final PgCatalog catalog;
     private final PgAudit audit;
-    private final AccessControl access;
     private final Authority authority;
     private final Entitlements entitlements;
 
-    public CatalogController(PgCatalog catalog, PgAudit audit, AccessControl access, Authority authority, Entitlements entitlements) {
+    public CatalogController(PgCatalog catalog, PgAudit audit, Authority authority, Entitlements entitlements) {
         this.catalog = catalog;
         this.audit = audit;
-        this.access = access;
         this.authority = authority;
         this.entitlements = entitlements;
     }
@@ -67,14 +63,14 @@ public class CatalogController {
         if (node == null) {
             throw new SuciException(ErrorCode.BAD_REQUEST, "name the Volume");
         }
-        boolean dev = authority.profile(who).powers().contains("*");
-        if (!dev && !access.can(who, Permission.READ, node, Authority.now())) {
+        // through Authority, so an agent reads only where every person behind it may (its own card alone could be wider)
+        if (!authority.holds(who, "content.read", node)) {
             audit.record(who, "content.read", node.toString(), "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "your Library Card does not reach " + node);
         }
         boolean privileged = authority.rolesAt(who, node).contains("system-admin");
         audit.record(who, "content.read", node.toString(), "ALLOWED", privileged);
-        return catalog.editions(node, dev || access.can(who, Permission.CURATE, node, Authority.now()));
+        return catalog.editions(node, authority.holds(who, "content.curate", node));
     }
 
     /** The audit log, newest first: everything, or only the privileged reads. */
@@ -82,8 +78,7 @@ public class CatalogController {
     public Map<String, Object> audit(@RequestParam(name = "days", defaultValue = "7") int days,
             @RequestParam(name = "privileged", defaultValue = "false") boolean privileged, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        var powers = authority.profile(who).powers();
-        if (!powers.contains("audit.read") && !powers.contains("*")) {
+        if (!authority.power(who, "audit.read")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs audit.read");
         }
         Instant since = Instant.now().minusSeconds(86_400L * Math.max(1, Math.min(days, 3650)));
@@ -95,8 +90,7 @@ public class CatalogController {
     @GetMapping("/api/v1/admin/audit/privileged")
     public Map<String, Object> privileged(@RequestParam(name = "days", defaultValue = "30") int days, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        var powers = authority.profile(who).powers();
-        if (!powers.contains("audit.read") && !powers.contains("*")) {
+        if (!authority.power(who, "audit.read")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs audit.read");
         }
         return Map.of("since", Instant.now().minusSeconds(86_400L * Math.max(1, Math.min(days, 3650))),

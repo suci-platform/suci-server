@@ -160,21 +160,28 @@ public class GraphQueries {
             try (Permit p = permit(who, req.timeoutMs())) {
                 QueryLimits limits = new QueryLimits(req.limit(), Duration.ofMillis(req.timeoutMs()));
                 if (parsed.form() == SparqlParser.Form.ASK) {
-                    boolean yes = false, cut = false;
+                    boolean yes = false;
+                    String by = null;
                     try {
-                        yes = rule.isPresent() && stores.reader().ask(parsed.plan(), scope(rule.get(), who), limits);
+                        if (rule.isPresent()) {
+                            var asked = stores.reader().askBounded(parsed.plan(), scope(rule.get(), who), limits);
+                            yes = asked.yes();
+                            // a no reached with a repeated path stopped at its depth cap may be wrong: it says so, as a cut SELECT does
+                            by = asked.truncatedBy() == null ? null : asked.truncatedBy().name();
+                        }
                     } catch (GraphException e) {
                         if (!outOfTime(e)) {
                             throw e;
                         }
                         // no is all a cut ASK can say; it says so, as a cut SELECT does
                         LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
-                        cut = true;
+                        by = "TIME";
                     }
+                    boolean cut = by != null;
                     out.put("head", Map.of());
                     out.put("boolean", yes);
                     out.put("truncated", cut);
-                    out.put("truncatedBy", cut ? "TIME" : null);
+                    out.put("truncatedBy", by);
                     audit.rows = yes ? 1 : 0;
                     audit.truncated = cut;
                 } else {
@@ -432,7 +439,7 @@ public class GraphQueries {
         String sql = "WITH scope AS MATERIALIZED (" + ScopeSql.cte(scope, false) + "), mine AS (SELECT DISTINCT g.kg_id FROM rdf_graphs g "
                 + "WHERE g.graph_id IN (SELECT graph_id FROM scope) AND g.kg_id IS NOT NULL) "
                 + "SELECT k.slug, k.iri, k.display_name, n.call_number, ARRAY(SELECT r.ontology_iri FROM domain_routes r WHERE r.kg_id = k.kg_id "
-                + "AND r.tx_to IS NULL ORDER BY r.ontology_iri) FROM domain_kgs k JOIN mine m ON m.kg_id = k.kg_id "
+                + "AND r.tx_to IS NULL AND " + boundInScope(scope) + " ORDER BY r.ontology_iri) FROM domain_kgs k JOIN mine m ON m.kg_id = k.kg_id "
                 + "JOIN library_nodes n ON n.node_id = k.node_id WHERE k.tx_to IS NULL ORDER BY k.slug LIMIT " + (MAX_KGS_LISTED + 1);
         try (Connection c = ds.getConnection()) {
             boolean auto = c.getAutoCommit();
@@ -469,6 +476,29 @@ public class GraphQueries {
         } catch (SQLException e) {
             throw new IllegalStateException("the Domain KGs could not be read", e);
         }
+    }
+
+    /**
+     * Route {@code r} names an ontology bound now where the reader may read: at a node of an allowed subtree, or above one (bindings add
+     * up down the tree), and not inside a denied one. A route to an ontology bound only elsewhere is not listed: its IRI would say what is
+     * bound at nodes the reader cannot see.
+     */
+    private static String boundInScope(GraphScope scope) {
+        if (!(scope.rule() instanceof GraphScope.Rule.Subtrees s) || s.allowed().isEmpty()) {
+            return "false";
+        }
+        StringBuilder where = new StringBuilder("EXISTS (SELECT 1 FROM ontology_bindings ob JOIN library_nodes bn ON bn.node_id = ob.node_id "
+                + "WHERE ob.ontology_iri = r.ontology_iri AND ob.tx_to IS NULL AND ob.valid_from <= now() AND (ob.valid_to IS NULL OR ob.valid_to > now()) AND (");
+        List<String> allowed = new ArrayList<>();
+        for (CallNumber a : s.allowed()) {
+            String path = ScopeSql.quote(a.ltree()) + "::ltree";
+            allowed.add("bn.ltree_path <@ " + path + " OR bn.ltree_path @> " + path);
+        }
+        where.append(String.join(" OR ", allowed)).append(")");
+        for (CallNumber d : s.denied()) {
+            where.append(" AND NOT bn.ltree_path <@ ").append(ScopeSql.quote(d.ltree())).append("::ltree");
+        }
+        return where.append(")").toString();
     }
 
     /** The answer for a node whose existence was not settled in time: nothing about it, cut by time. */
@@ -580,7 +610,7 @@ public class GraphQueries {
     }
 
     private boolean visible(String who, CallNumber node) {
-        boolean exists = stacks.node(node).isPresent();
+        boolean exists = stacks.exists(node);                   // an index probe: no counts, so a hidden node costs what a missing one does
         boolean reached = stacks.reachable(who, List.of(node)).contains(node);
         return exists && (reached || authority.standIn(who));
     }

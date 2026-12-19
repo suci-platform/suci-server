@@ -60,6 +60,22 @@ public final class PgStacks {
         return one.isEmpty() ? Optional.empty() : Optional.of(one.getFirst());
     }
 
+    /**
+     * Whether a node has this Call Number, by one index probe and nothing else: {@link #node} also counts a node's children and Editions,
+     * which would make an existing hidden node measurably slower to refuse than one that does not exist.
+     */
+    public boolean exists(CallNumber cn) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM library_nodes WHERE call_number = ?)")) {
+            bind(ps, cn.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
     /** The children of a node in name order (null: the Libraries), after {@code after} (a Call Number) for paging. */
     public List<Node> children(CallNumber parent, String after, int limit) {
         if (parent == null) {
@@ -89,6 +105,53 @@ public final class PgStacks {
                 }
             }
             return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("cannot read roles: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Of {@code nodes}, those every one of {@code principals} may see (an agent and the people behind it: it sees a node only where they
+     * all do). Empty when no principal is named.
+     */
+    public Set<CallNumber> reachableByAll(List<String> principals, List<CallNumber> nodes) {
+        Set<CallNumber> out = new HashSet<>();
+        if (nodes.isEmpty() || principals.isEmpty()) {
+            return out;
+        }
+        out.addAll(nodes);
+        for (String p : principals) {
+            out.retainAll(reachable(p, List.copyOf(out)));
+            if (out.isEmpty()) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** How many children of a node every one of {@code principals} may see; none when no principal is named. */
+    public int reachableChildrenByAll(List<String> principals, CallNumber node) {
+        if (principals.isEmpty()) {
+            return 0;
+        }
+        StringBuilder sql = new StringBuilder("SELECT count(*) FROM library_nodes k WHERE k.ltree_path ~ (?::text || '.*{1}')::lquery");
+        for (int i = 0; i < principals.size(); i++) {
+            sql.append(" AND ").append(REACH.formatted("k.ltree_path"));
+        }
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+            List<Object> args = new ArrayList<>();
+            args.add(node.ltree());
+            for (String p : principals) {
+                Array ids = ids(c, p);
+                args.add(ids);
+                args.add(ids);
+                args.add(ids);
+            }
+            bind(ps, args.toArray());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("cannot read roles: " + e.getMessage(), e);
         }

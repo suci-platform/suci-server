@@ -355,7 +355,7 @@ class GraphQueryServerTest {
         assertEquals("urn:kg:risk", kg.path("iri").asText());
         assertEquals("Risk domain", kg.path("displayName").asText());
         assertEquals(RISK, kg.path("node").asText());
-        assertEquals("[\"https://ns.test.example/risk\"]", kg.path("routes").toString());
+        assertEquals("[]", kg.path("routes").toString(), "the ontology it routes is bound nowhere, so no route is named");
         JsonNode t = F.json.readTree(mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer("nobody"))).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString());
         assertEquals(0, t.path("kgs").size());
@@ -375,17 +375,24 @@ class GraphQueryServerTest {
         String slow = "SELECT * WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o . ?q ?r ?s } ORDER BY ?c ?f ?i ?l ?o ?s";
         ObjectNode body = F.body(slow).put("timeoutMs", 4000);
         List<CompletableFuture<JsonNode>> running = new ArrayList<>();
+        // two threads of its own, so both queries run at once even where the common pool has one thread (a small runner); the latch says
+        // both have been sent before the third is tried
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch sent = new java.util.concurrent.CountDownLatch(2);
         for (int i = 0; i < 2; i++) {
             running.add(CompletableFuture.supplyAsync(() -> {
                 try {
+                    sent.countDown();
                     return F.read(F.query(mvc, "sysadm", body));
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
-            }));
+            }, two));
         }
+        two.shutdown();
+        assertTrue(sent.await(60, TimeUnit.SECONDS), "both queries were sent");
         JsonNode third = null;
-        for (int i = 0; i < 40 && third == null; i++) {
+        for (int i = 0; i < 70 && third == null; i++) {
             Thread.sleep(50);
             var r = F.query(mvc, "sysadm", F.body("ASK { ?s ?p ?o }")).andReturn().getResponse();
             if (r.getStatus() == 429) {

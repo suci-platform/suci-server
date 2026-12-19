@@ -231,13 +231,9 @@ public class StacksController {
         return authority.rolesAt(who, at).contains("system-admin");
     }
 
-    /** Of these nodes, those the person may see: a role at, above or below each; or a power over the whole installation. */
+    /** Of these nodes, those the person may see: a role at, above or below each (an agent: where the people behind it may too). */
     private Set<CallNumber> visible(String who, List<PgStacks.Node> nodes) {
-        List<CallNumber> cns = nodes.stream().map(PgStacks.Node::callNumber).toList();
-        if (authority.profile(who).powers().contains("*")) {
-            return Set.copyOf(cns);
-        }
-        return stacks.reachable(who, cns);
+        return authority.reachable(who, nodes.stream().map(PgStacks.Node::callNumber).toList());
     }
 
     private Map<String, Object> view(String who, PgStacks.Node n) {
@@ -246,8 +242,7 @@ public class StacksController {
         m.put("name", n.name());
         m.put("type", n.type().name());
         m.put("createdAt", n.createdAt());
-        boolean all = authority.profile(who).powers().contains("*");
-        m.put("children", all ? n.children() : stacks.reachableChildren(who, n.callNumber()));          // never counts a hidden node
+        m.put("children", authority.reachableChildren(who, n.callNumber(), n.children()));          // never counts a hidden node
         m.put("mayHold", java.util.Arrays.stream(NodeType.values()).filter(t -> t.mayBeUnder(n.type())).map(Enum::name).toList());
         boolean read = authority.holds(who, "content.read", n.callNumber());
         boolean curate = authority.holds(who, "content.curate", n.callNumber());

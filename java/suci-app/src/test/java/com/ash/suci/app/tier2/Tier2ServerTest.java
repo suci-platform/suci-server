@@ -167,7 +167,8 @@ class Tier2ServerTest {
     }
 
     JsonNode await(String id) throws Exception {
-        for (int i = 0; i < 400; i++) {
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120);     // a loaded build machine is slow
+        while (System.nanoTime() < until) {
             JsonNode a = acquisition(id);
             if (!"RUNNING".equals(a.get("state").asText())) {
                 return a;

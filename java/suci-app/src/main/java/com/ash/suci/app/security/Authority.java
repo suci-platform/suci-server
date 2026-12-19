@@ -11,6 +11,7 @@ import com.ash.suci.core.identity.Identities;
 import com.ash.suci.core.identity.UserProfile;
 import com.ash.suci.core.access.CardScope;
 import com.ash.suci.core.access.Permission;
+import com.ash.suci.persistence.PgStacks;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -36,12 +37,14 @@ public class Authority {
     private final AccessControl access;
     private final Identities identities;
     private final DataSource ds;
+    private final PgStacks stacks;
     private final boolean signInOff;
 
-    public Authority(AccessControl access, Identities identities, DataSource ds, SuciConfig config) {
+    public Authority(AccessControl access, Identities identities, DataSource ds, PgStacks stacks, SuciConfig config) {
         this.access = access;
         this.identities = identities;
         this.ds = ds;
+        this.stacks = stacks;
         this.signInOff = !config.auth().enabled();
     }
 
@@ -81,6 +84,85 @@ public class Authority {
         }
         for (String person : behind.people()) {
             if (!own(person, permission, node)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Holds {@code permission} somewhere (a power: what the profile's powers say), met, for an agent, with every person behind it. For doors
+     * gated by a power rather than at a node: the audit log, the configuration, approving.
+     */
+    public boolean power(String user, String permission) {
+        UserProfile profile = profile(user);
+        if (profile.powers().contains("*")) {
+            return true;
+        }
+        if (!profile.powers().contains(permission)) {
+            return false;
+        }
+        return everyoneBehind(user, person -> identities.profile(person).map(x -> x.powers().contains(permission)).orElse(false));
+    }
+
+    /** An administrator (a permission of area ADMIN somewhere), met, for an agent, with every person behind it. */
+    public boolean admin(String user) {
+        UserProfile profile = profile(user);
+        if (profile.powers().contains("*")) {
+            return true;
+        }
+        if (!profile.admin()) {
+            return false;
+        }
+        return everyoneBehind(user, person -> identities.profile(person).map(UserProfile::admin).orElse(false));
+    }
+
+    /**
+     * Of {@code nodes}, those the principal may see in the Stacks (a role at, above or below each), met, for an agent, with every person
+     * behind it; nothing for an agent that holds nothing.
+     */
+    public Set<CallNumber> reachable(String user, List<CallNumber> nodes) {
+        List<String> seers = seers(user);
+        return seers == null ? Set.copyOf(nodes) : stacks.reachableByAll(seers, nodes);
+    }
+
+    /** How many children of a node the principal may see, by the rule of {@link #reachable}: a count never includes a node it hides. */
+    public int reachableChildren(String user, CallNumber node, int all) {
+        List<String> seers = seers(user);
+        return seers == null ? all : stacks.reachableChildrenByAll(seers, node);
+    }
+
+    /**
+     * The principals whose Stacks views are met for {@code user}: the principal, and for an agent everyone behind it; none for an agent
+     * holding nothing; null for the development stand-in, who sees everything.
+     */
+    public List<String> seers(String user) {
+        if (profile(user).powers().contains("*")) {
+            return null;
+        }
+        Behind behind = behind(user);
+        if (!behind.agent()) {
+            return List.of(user);
+        }
+        if (behind.holdsNothing()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        out.add(user);
+        out.addAll(behind.people());
+        return out;
+    }
+
+    private boolean everyoneBehind(String user, java.util.function.Predicate<String> test) {
+        Behind behind = behind(user);
+        if (!behind.agent()) {
+            return true;
+        }
+        if (behind.holdsNothing()) {
+            return false;
+        }
+        for (String person : behind.people()) {
+            if (!test.test(person)) {
                 return false;
             }
         }

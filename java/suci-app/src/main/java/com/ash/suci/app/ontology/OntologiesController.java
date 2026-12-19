@@ -184,7 +184,7 @@ public class OntologiesController {
             changes = !own.versionIri().equals(becomes);
         }
         // a count never includes a node the caller cannot see, nor is one named (all: a power over the whole installation)
-        PgOntologies.Impact impact = ontologies.impact(node, iri, authority.profile(who).powers().contains("*") ? null : who);
+        PgOntologies.Impact impact = ontologies.impactSeenBy(node, iri, authority.seers(who));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("at", node.toString());
         out.put("action", action);
@@ -271,8 +271,7 @@ public class OntologiesController {
 
     /** ontology.publish anywhere (a power), as publishing needs. */
     private boolean publishes(String who) {
-        var powers = authority.profile(who).powers();
-        return powers.contains("*") || powers.contains(PUBLISH);
+        return authority.power(who, PUBLISH);
     }
 
     /** The node exists and the caller may see it, as browsing the Stacks decides. */
@@ -280,7 +279,7 @@ public class OntologiesController {
         if (stacks.node(node).isEmpty()) {
             return false;
         }
-        return authority.profile(who).powers().contains("*") || stacks.reachable(who, List.of(node)).contains(node);
+        return authority.reachable(who, List.of(node)).contains(node);
     }
 
     private boolean privileged(String who, CallNumber at) {

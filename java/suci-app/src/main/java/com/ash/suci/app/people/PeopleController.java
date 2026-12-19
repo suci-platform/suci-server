@@ -9,14 +9,20 @@ import com.ash.suci.app.security.Principal;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.PrincipalKind;
+import com.ash.suci.app.changes.AdminChangesController;
+import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgPeople;
 import com.ash.suci.persistence.PgStacks;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import javax.sql.DataSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -44,8 +50,13 @@ public class PeopleController {
     private final Authority authority;
     private final Entitlements entitlements;
     private final PgAudit audit;
+    private final PgAdminChanges changes;
+    private final DataSource ds;
 
-    public PeopleController(PgPeople people, AccessControl access, PgStacks stacks, Authority authority, Entitlements entitlements, PgAudit audit) {
+    public PeopleController(PgPeople people, AccessControl access, PgStacks stacks, Authority authority, Entitlements entitlements, PgAudit audit,
+            PgAdminChanges changes, DataSource ds) {
+        this.changes = changes;
+        this.ds = ds;
         this.people = people;
         this.access = access;
         this.stacks = stacks;
@@ -146,8 +157,14 @@ public class PeopleController {
     public record Member(String member) {
     }
 
+    /**
+     * Adds a member at once (200) to a group that reaches no role. Into a group that holds a role, itself or through a group it is in,
+     * membership is a grant: it is proposed as a {@code group.member.add} change (202) that a second person approves, so nobody gains a
+     * role alone by joining a group, themselves or anyone else.
+     */
     @PostMapping("/api/v1/admin/people/{group}/members")
-    public Map<String, Object> addMember(@PathVariable("group") String group, @RequestBody Member req, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public ResponseEntity<Map<String, Object>> addMember(@PathVariable("group") String group, @RequestBody Member req,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         PgPeople.Person g = group(group);
         requireManager(who, g);
@@ -155,9 +172,29 @@ public class PeopleController {
         if (people.members(group).contains(m.id())) {
             throw new SuciException(ErrorCode.CONFLICT, m.id() + " is in " + group + " already");
         }
+        CallNumber scope;
+        try (Connection c = ds.getConnection()) {
+            if (GroupMemberAddChange.rolesReached(c, group).isEmpty()) {
+                scope = null;
+            } else {
+                CallNumber library = g.library() == null ? null : CallNumber.parse(g.library());
+                scope = library != null && GroupMemberAddChange.allWithin(c, group, library) ? library : null;
+                String payload = GroupMemberAddChange.payload(group, m.id(), scope);
+                UUID id = AdminChangesController.call(() -> changes.propose(GroupMemberAddChange.KIND, payload,
+                        "membership of a group that holds a role", who));
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("changeId", id);
+                out.put("kind", GroupMemberAddChange.KIND);
+                out.put("state", "PROPOSED");
+                out.put("note", group + " holds a role, so a second person approves this membership");
+                return ResponseEntity.status(HttpStatus.ACCEPTED).body(out);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("the group's roles could not be read", e);
+        }
         access.addMember(group, m.id(), Instant.now());
         audit.record(who, "group.add", m.id() + " to " + group, "ALLOWED", false);
-        return one(group, p);
+        return ResponseEntity.ok(one(group, p));
     }
 
     @DeleteMapping("/api/v1/admin/people/{group}/members/{member}")
@@ -225,8 +262,7 @@ public class PeopleController {
 
     /** May see the list of people: role.assign somewhere (to find whom to grant), or audit.read. */
     private void requireSeer(String who) {
-        var powers = authority.profile(who).powers();
-        if (!powers.contains("*") && !powers.contains("role.assign") && !powers.contains("audit.read")) {
+        if (!authority.power(who, "role.assign") && !authority.power(who, "audit.read")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs role.assign or audit.read");
         }
     }

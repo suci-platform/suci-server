@@ -51,6 +51,10 @@ and its keys, secrets masked.
 to start when sign-in is off, the token secret is short, the console's cookie is not HTTPS-only, the console names no server, or the
 development administrator still signs in with its published password.
 
+**Temporary space.** At start the server reads `temp_file_limit` for its database role. When it is `-1` (no ceiling) it logs a warning,
+and under the production profile `GET /api/v1/health/ready` lists it under `warnings` (the node stays UP). Set a ceiling at deployment,
+as a superuser: `ALTER ROLE <suci_app_role> SET temp_file_limit = '2GB';` (see LIMITS).
+
 ## The development administrator
 
 On the first start with no account that has a password, the server creates **`suci-dev-admin`** with the password
@@ -170,6 +174,27 @@ extract step's detail). Measured: about 3,700 pages a second on one thread and 3
 | `suci.dock.max-attempts` | `5` | Tries before an acquisition fails (an Edition failing its checks fails at once) |
 | `suci.dock.control-ids` | `\b(?:CTRL\|CTL\|KC)-\d{2,6}\b` | The bank's control-id pattern |
 | `suci.dock.terms-file` | | More Tier 1 terms: `term<TAB>concept` lines |
+
+### Tier 2: entity mentions (Sprint 9)
+
+The Dock's `extract2` step reads entity mentions through the ML worker (GLiNER) over gRPC. It is off unless `enabled-under` names a
+subtree. Every `suci.extract.tier2.*` key is a launch setting (a settings file, the environment or an argument): an Admin override row
+may not set one, since they decide whose answers the Dock trusts.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `suci.extract.tier2.enabled-under` | | Call Numbers, `;` between them; empty: off everywhere |
+| `suci.extract.tier2.endpoint` | | `host:port` of the worker; required when on |
+| `suci.extract.tier2.labels` | | `person,organisation,location`, in this order (part of the fingerprint); required when on |
+| `suci.extract.tier2.threshold` | `0.5` | Score a mention needs, in (0, 1) |
+| `suci.extract.tier2.model-sha256` | | The model the worker must run (64 lower-case hex); a worker running another fails the acquisition. The production profile refuses to start with Tier 2 on and this empty |
+| `suci.extract.tier2.allow-plaintext-remote` | `false` | The connection is plaintext gRPC. The production profile refuses to start when the endpoint is not on this host (`localhost`, `127.x.x.x`, `::1`) unless this is `true`, which says the network between them is trusted |
+| `suci.extract.tier2.window-words` | `384` | Words in one window (16 to 384) |
+| `suci.extract.tier2.concurrency` | `2` | Calls in flight to the worker from this node (1 to 64) |
+| `suci.extract.tier2.deadline-seconds` | `30` | Each call's deadline |
+| `suci.extract.tier2.attempts` | `3` | Tries for a call (1 to 10) |
+| `suci.extract.tier2.backoff-millis` | `200` | First wait between tries |
+| `suci.extract.tier2.batch` | `8` | Windows in one call (1 to 64) |
 
 ## Write protection of the lake
 
@@ -298,6 +323,19 @@ through `/api/v1/admin/roles` (with four eyes for platform roles).
 - The key (`suci_ak_<id>_<secret>`) is shown once; only a SHA-256 of the secret is kept. Send it as `Authorization: Bearer <key>`.
 - A key carries no rights of its own: its principal's roles decide. It stops at expiry, at revocation, or when its principal is
   deactivated. Issue and revoke are audited; `lastUsedAt` shows use (to the minute).
+
+**Group membership is a grant when the group holds a role.** Adding a member to a group that holds a role, itself or through a group
+it is in, is proposed as a `group.member.add` change (`202` with its `changeId`) that a second person holding `change.approve` approves
+(over the group's Library when every role the group reaches is inside it, otherwise over the installation). The member may not approve
+it, nor the proposer. Into a group that reaches no role, a member is added at once (`200`).
+
+### Maker-checker
+
+`suci.admin.maker-checker.enabled` (`SUCI_ADMIN_MAKER_CHECKER_ENABLED`, default `true`): whatever grants or widens access (roles, Admin
+setting rows, SCIM membership of a group with a platform role, membership of a group holding a role, Domain KGs) waits for a second person
+who holds `change.approve` over its scope (Admin > Approvals, `/api/v1/admin/changes`). `false` is for development only: a grant to
+someone else then applies at once, and `change.approve` held anywhere approves. The production profile refuses to start with `false`, and
+no Admin override row may set it. At every start the server writes an audit line `admin.maker-checker` saying whether it is on.
 
 ## suci-admin
 

@@ -118,6 +118,15 @@ public final class PgGraphReader implements GraphReader {
 
     @Override
     public boolean ask(QueryPlan plan, GraphScope scope, QueryLimits limits) {
+        return askBounded(plan, scope, limits).yes();
+    }
+
+    /**
+     * A no found with a repeated path stopped at its depth cap may be wrong (the pair may lie further away), so the same depth checks a
+     * SELECT runs say so: DEPTH. A yes needs no check. A depth check that runs out of time says TIME.
+     */
+    @Override
+    public Asked askBounded(QueryPlan plan, GraphScope scope, QueryLimits limits) {
         GraphScope.require(scope);
         SqlCompiler.check(plan);
         QueryLimits l = limits == null ? QueryLimits.DEFAULT : limits;
@@ -125,7 +134,20 @@ public final class PgGraphReader implements GraphReader {
             SqlCompiler.Compiled q = SqlCompiler.compile(c, plan, scope, true, 1);
             checkSeeds(c, q);
             try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(q.sql())) {
-                return rs.next();
+                if (rs.next()) {
+                    return new Asked(true, null);
+                }
+            }
+            if (q.depthChecks().isEmpty()) {
+                return new Asked(false, null);
+            }
+            try {
+                return new Asked(false, anyTrue(c, q.depthChecks()) ? Solutions.Truncation.DEPTH : null);
+            } catch (SQLException e) {
+                if (!stopped(e)) {
+                    throw e;
+                }
+                return new Asked(false, Solutions.Truncation.TIME);
             }
         });
     }

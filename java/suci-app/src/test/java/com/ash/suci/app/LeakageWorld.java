@@ -10,6 +10,7 @@ import com.ash.suci.core.directory.NodeType;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.access.CardScope;
+import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.eval.leakage.LeakageSuite;
 import com.ash.suci.eval.leakage.World;
 import com.ash.suci.graph.model.Term;
@@ -42,6 +43,8 @@ final class LeakageWorld {
     final String run = HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
     final List<World.Node> nodes = new ArrayList<>();
     final Map<String, String> cn = new LinkedHashMap<>();
+    /** The agents made with a sponsor, and their sponsors. */
+    final Map<String, String> sponsors = Map.of("lk-wide", "lk-rhea", "lk-orphan", "lk-gone");
 
     String lib, retail, cards, mortgages, treasury, desk, terms, fees, rates, limits;
 
@@ -76,6 +79,10 @@ final class LeakageWorld {
                 {"lk-steward", "USER"}}) {
             ac.addPrincipal(p[0], PrincipalKind.valueOf(p[1]), p[0]);
         }
+        // two agents whose own cards are wider than the people behind them: lk-wide reads the whole Library, its sponsor Rhea only Retail;
+        // lk-orphan reads Retail, and its sponsor (lk-gone) is deactivated before the probes, so it may read nothing at all
+        com.ash.suci.persistence.PgPeople people = new com.ash.suci.persistence.PgPeople(ds);
+        sponsors.forEach((agent, sponsor) -> people.add(agent, "AGENT", agent, null, sponsor));
         ac.assignRole("lk-pub", "curator", CallNumber.parse(lib), before, "setup");
         ac.assignRole("lk-rhea", "reader", CallNumber.parse(retail), before, "setup");
         ac.assignRole("lk-cass", "curator", CallNumber.parse(cards), before, "setup");
@@ -93,6 +100,8 @@ final class LeakageWorld {
         ac.assignRole("lk-bot", "reader", CallNumber.parse(terms), before, "setup");
         ac.assignRole("lk-bot-off", "reader", CallNumber.parse(terms), before, "setup");
         ac.assignRole("lk-scim", "provisioner", null, before, "setup");
+        ac.assignRole("lk-wide", "reader", CallNumber.parse(lib), before, "setup");
+        ac.assignRole("lk-orphan", "reader", CallNumber.parse(retail), before, "setup");
         ac.assignRole("lk-steward", "admin", CallNumber.parse(fees), before, "setup");   // binds the ontology that holds an Edition; not probed           // the IdP's SCIM client: people and groups, no content
     }
 
@@ -107,7 +116,17 @@ final class LeakageWorld {
             @Override
             public Map<String, String> graphs(World.Actor a) {
                 Instant now = Instant.now();
-                CardScope card = ac.scope(a.name(), Permission.READ, AsOf.now());
+                CardScope own = ac.scope(a.name(), Permission.READ, AsOf.now());
+                SubtreeScope card = new SubtreeScope(own.allowed(), own.denied());
+                String sponsor = sponsors.get(a.name());
+                if (sponsor != null) {
+                    // an agent reads where its sponsor may too, and nothing once its sponsor is gone
+                    if (!new com.ash.suci.persistence.PgPeople(ds).person(sponsor).map(x -> x.active()).orElse(false)) {
+                        return Map.of();
+                    }
+                    CardScope theirs = ac.scope(sponsor, Permission.READ, AsOf.now());
+                    card = SubtreeScope.intersect(card, new SubtreeScope(theirs.allowed(), theirs.denied()));
+                }
                 if (card.allowed().isEmpty()) {
                     return Map.of();                                  // no scope: the server refuses an unscoped read (UNSCOPED)
                 }
@@ -166,6 +185,10 @@ final class LeakageWorld {
                 new World.Actor("lk-audra", auth.get("lk-audra"), true, set(""), none, none, none, none, true),
                 new World.Actor("lk-gina", auth.get("lk-gina"), true, set(mortgages), none, set(rates), none, none, false),
                 new World.Actor("lk-bot", auth.get("lk-bot"), true, set(terms), none, set(terms), none, none, false),
-                new World.Actor("lk-bot-off", auth.get("lk-bot-off"), false, none, none, none, none, none, false));
+                new World.Actor("lk-bot-off", auth.get("lk-bot-off"), false, none, none, none, none, none, false),
+                // its own card is the whole Library; its sponsor's, Retail: it is Rhea, wherever it asks
+                new World.Actor("lk-wide", auth.get("lk-wide"), true, set(retail), none, retailVolumes, none, none, false),
+                // its own card is Retail and its key still works, but its sponsor has gone: it sees and reads nothing
+                new World.Actor("lk-orphan", auth.get("lk-orphan"), true, none, none, none, none, none, false));
     }
 }

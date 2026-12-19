@@ -18,6 +18,7 @@ import com.ash.suci.graph.plan.Expr;
 import com.ash.suci.graph.plan.QueryPlan;
 import com.ash.suci.graph.spi.GraphChange;
 import com.ash.suci.graph.spi.GraphException;
+import com.ash.suci.graph.spi.GraphReader;
 import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.graph.spi.QueryLimits;
 import com.ash.suci.graph.spi.Solutions;
@@ -130,6 +131,22 @@ class PgGraphBoundsTest {
             assertEquals(2, Oracle.rows(s).size());
             assertEquals(Solutions.Truncation.ROWS, s.truncatedBy(), "the row limit is the first reason given");
         }
+    }
+
+    @Test
+    void anAskWhoseNoMayLieBeyondTheDepthCapSaysSo() {
+        java.util.function.Function<String, GraphReader.Asked> ask = q -> reader.askBounded(SparqlParser.parse(P + q).plan(), scope,
+                new QueryLimits(1, Duration.ofSeconds(30)));
+        GraphReader.Asked far = ask.apply("ASK { ex:c0 ex:next+ ex:c12 }");
+        assertFalse(far.yes(), "c12 is twelve steps away: beyond the cap");
+        assertEquals(Solutions.Truncation.DEPTH, far.truncatedBy(), "a no that may be wrong says so");
+        GraphReader.Asked near = ask.apply("ASK { ex:c0 ex:next+ ex:c3 }");
+        assertTrue(near.yes());
+        assertNull(near.truncatedBy(), "a yes is never cut");
+        GraphReader.Asked whole = ask.apply("ASK { ex:s0 ex:short+ ex:nowhere }");
+        assertFalse(whole.yes());
+        assertNull(whole.truncatedBy(), "nothing lies beyond the cap: the no is complete");
+        assertFalse(reader.ask(SparqlParser.parse(P + "ASK { ex:c0 ex:next+ ex:c12 }").plan(), scope, QueryLimits.DEFAULT));
     }
 
     @Test

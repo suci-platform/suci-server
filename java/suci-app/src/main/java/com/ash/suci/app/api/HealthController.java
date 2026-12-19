@@ -2,6 +2,7 @@
 package com.ash.suci.app.api;
 
 import com.ash.suci.app.NodeLifecycle;
+import com.ash.suci.app.profile.StartChecks;
 import com.ash.suci.core.config.SuciConfig;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
@@ -16,10 +17,12 @@ public class HealthController {
 
     private final NodeLifecycle node;
     private final SuciConfig config;
+    private final StartChecks checks;
 
-    public HealthController(NodeLifecycle node, SuciConfig config) {
+    public HealthController(NodeLifecycle node, SuciConfig config, StartChecks checks) {
         this.node = node;
         this.config = config;
+        this.checks = checks;
     }
 
     @GetMapping("/live")
@@ -37,6 +40,10 @@ public class HealthController {
         body.put("node", config.node().id());
         body.put("schema", schema ? "ok" : "mismatch or unreachable");
         body.put("keys", keys.isEmpty() ? "ok" : keys);
+        java.util.List<String> warnings = checks.productionProblems();
+        if (!warnings.isEmpty()) {
+            body.put("warnings", warnings);          // reported, not DOWN: the node serves, but production should not run so
+        }
         return ResponseEntity.status(ok ? 200 : 503).body(body);
     }
 }

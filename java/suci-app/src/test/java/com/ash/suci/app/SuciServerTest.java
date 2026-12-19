@@ -1352,7 +1352,7 @@ class SuciServerTest {
         for (String u : List.of("lk-pub", "lk-rhea", "lk-cass", "lk-will", "lk-ada", "lk-dina", "lk-noah", "lk-ex", "lk-gone", "lk-audra", "lk-gina")) {
             auth.put(u, longBearer(u));
         }
-        for (String bot : List.of("lk-bot", "lk-bot-off")) {
+        for (String bot : List.of("lk-bot", "lk-bot-off", "lk-wide", "lk-orphan")) {
             auth.put(bot, "Bearer " + json.readTree(mvc.perform(post("/api/v1/admin/people/" + bot + "/keys").header("Authorization", bearer("sys"))
                     .contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"leak\"}")).andExpect(status().isCreated()).andReturn().getResponse()
                     .getContentAsString()).path("token").asText());

@@ -101,7 +101,8 @@ public class DomainCreateHandler implements ChangeHandler {
             throw new IllegalArgumentException("There is no node " + p.node() + ".");
         }
         if (DomainChanges.slugTaken(c, p.slug())) {
-            throw new IllegalStateException("The Domain KG slug " + p.slug() + " has been given already.");
+            // slugs are one namespace for the whole installation: the sentence says nothing of where, or whether, the slug is in use
+            throw new IllegalStateException("The Domain KG slug " + p.slug() + " cannot be used; choose another.");
         }
         DomainChanges.ontologiesExist(c, p.routes());
         return p;

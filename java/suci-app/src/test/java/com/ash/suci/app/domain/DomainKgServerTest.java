@@ -122,10 +122,16 @@ class DomainKgServerTest {
             PgAccessControl ac = new PgAccessControl(seed);
             Instant before = Instant.now().minusSeconds(60);
             for (String[] p : List.of(new String[] {"root", "admin", "o=Bank"}, new String[] {"ana", "admin", "o=Bank"},
-                    new String[] {"wes", "writer", "o=Bank"}, new String[] {"priya", "reader", "o=Bank"})) {
+                    new String[] {"wes", "writer", "o=Bank"}, new String[] {"priya", "reader", "o=Bank"}, new String[] {"cleo", "compliance-officer", null},
+                    new String[] {"eli", "admin", ELSEWHERE}, new String[] {"nobody", null, null})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
-                ac.assignRole(p[0], p[1], CallNumber.parse(p[2]), before, "setup");
+                if (p[1] != null) {
+                    ac.assignRole(p[0], p[1], p[2] == null ? null : CallNumber.parse(p[2]), before, "setup");
+                }
             }
+            // an agent administering the whole Bank for Priya, who only reads it: it proposes no more than she could
+            new com.ash.suci.persistence.PgPeople(seed).add("kg-bot", "AGENT", "Priya's assistant", null, "priya");
+            ac.assignRole("kg-bot", "admin", CallNumber.parse("o=Bank"), before, "setup");
         }
         registry.add("suci.node.id", () -> "dkg-1");
         registry.add("suci.node.address", () -> "http://localhost:19496");
@@ -188,54 +194,32 @@ class DomainKgServerTest {
         ready = true;
     }
 
-    /** Proposes a change as root and applies it as the engine does: the change row held FOR UPDATE, the basis checked, in one transaction. */
+    /**
+     * Proposes a change as root through the door ({@code POST /api/v1/graph/kgs}, {@code PUT /api/v1/graph/kgs/{slug}/routes}: 202 with
+     * the change's id) and has Cleo, who holds change.approve over the installation, approve it; returns the change id.
+     */
     String approve(ChangeHandler h, Map<String, ?> payload) throws Exception {
-        String p = json.writeValueAsString(payload);
-        String id;
-        String basis;
-        try (Connection c = ds.getConnection()) {
-            basis = h.basis(c, p);
-            ChangeHandler.Description d = h.describe(c, p);
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO admin_changes (kind, payload, proposed_by, reason, scope_path, summary, diff, "
-                    + "basis_sha256) VALUES (?, ?::jsonb, 'root', 'test', ?::ltree, ?, ?::jsonb, ?) RETURNING change_id::text")) {
-                ps.setString(1, h.kind());
-                ps.setString(2, p);
-                ps.setString(3, h.scope(p).ltree());
-                ps.setString(4, d.summary());
-                ps.setString(5, d.diffJson());
-                ps.setString(6, basis);
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    id = rs.getString(1);
-                }
-            }
-        }
-        try (Connection c = ds.getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM admin_changes WHERE change_id = ?::uuid FOR UPDATE")) {
-                    ps.setString(1, id);
-                    ps.executeQuery().close();
-                }
-                // as PgAdminChanges does just before apply: the change being applied, transaction-local
-                try (PreparedStatement ps = c.prepareStatement("SELECT set_config('suci.change_id', ?, true), set_config('suci.change_proposer', 'root', true)")) {
-                    ps.setString(1, id);
-                    ps.executeQuery().close();
-                }
-                assertEquals(basis, h.basis(c, p), "nothing moved since the proposal");
-                h.apply(c, p, "ana");
-                try (PreparedStatement ps = c.prepareStatement("UPDATE admin_changes SET state = 'APPLIED', decided_by = 'ana', decided_at = now(), "
-                        + "applied_at = now() WHERE change_id = ?::uuid")) {
-                    ps.setString(1, id);
-                    ps.executeUpdate();
-                }
-                c.commit();
-            } catch (Exception e) {
-                c.rollback();
-                throw e;
-            }
-        }
+        String id = propose("root", h, payload).andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        id = json.readTree(id).path("changeId").asText();
+        JsonNode done = json.readTree(mvc.perform(post("/api/v1/admin/changes/" + id + "/approve").header("Authorization", bearer("cleo"))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"approved in the test\"}")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        assertEquals("APPLIED", done.path("state").asText(), done.toString());
         return id;
+    }
+
+    /** Proposes a Domain KG change as {@code who} through the door for its kind. */
+    org.springframework.test.web.servlet.ResultActions propose(String who, ChangeHandler h, Map<String, ?> payload) throws Exception {
+        Map<String, Object> body = new java.util.LinkedHashMap<>(payload);
+        body.put("reason", "a Domain KG for the test");
+        if (h.kind().equals(DomainCreateHandler.KIND)) {
+            return mvc.perform(post("/api/v1/graph/kgs").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(body)));
+        }
+        String slug = (String) body.remove("slug");
+        body.remove("node");
+        return mvc.perform(put("/api/v1/graph/kgs/" + slug + "/routes").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(body)));
     }
 
     static String policy(String title, String owner, String body) {
@@ -248,7 +232,8 @@ class DomainKgServerTest {
                 .contentType(MediaType.parseMediaType("text/markdown")).content(text.getBytes(StandardCharsets.UTF_8)))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String acquisition = up.get("acquisition").get("acquisitionId").asText();
-        for (int i = 0; i < 300; i++) {
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120);     // a loaded build machine is slow
+        while (System.nanoTime() < until) {
             ObjectNode a = (ObjectNode) json.readTree(mvc.perform(get("/api/v1/acquisitions/" + acquisition).header("Authorization", bearer("wes")))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
             if (!"RUNNING".equals(a.get("state").asText())) {
@@ -323,7 +308,7 @@ class DomainKgServerTest {
                 + "USING (kg_id) WHERE k.slug = 'ledger' AND r.tx_to IS NULL"));
         try (Connection c = ds.getConnection()) {
             assertNotEquals(basisBefore, create.basis(c, ledger), "a slug given since the proposal makes the proposal stale");
-            assertEquals("The Domain KG slug ledger has been given already.", assertThrows(IllegalStateException.class,
+            assertEquals("The Domain KG slug ledger cannot be used; choose another.", assertThrows(IllegalStateException.class,
                     () -> create.describe(c, ledger)).getMessage());
         }
 
@@ -421,6 +406,45 @@ class DomainKgServerTest {
         JsonNode od = routeDetail(other);
         assertEquals(1, od.get("slices").size(), od.toString());
         assertEquals("urn:kg:elsewhere", od.get("slices").get(0).get("kg").asText());
+    }
+
+    @Autowired
+    com.ash.suci.persistence.PgAdminChanges changes;
+
+    @Test
+    void theDoorProposesOnlyForThoseWhoManageTheNodeAndAnswersAHiddenOneAsMissing() throws Exception {
+        world();
+        Map<String, Object> at = Map.of("slug", "doorway", "displayName", "Doorway KG", "node", RISK, "routes", List.of(ONT));
+        // a reader sees Risk but may not manage its graph: 403. Eli manages only Elsewhere: Risk is a node he does not see, so 404, as one
+        // that does not exist; and nobody sees nothing
+        assertEquals(403, propose("priya", create, at).andReturn().getResponse().getStatus());
+        JsonNode hidden = json.readTree(propose("eli", create, at).andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString());
+        JsonNode ghost = json.readTree(propose("eli", create, Map.of("slug", "doorway", "displayName", "Doorway KG", "node", "ou=Nowhere,o=Bank"))
+                .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString());
+        assertEquals(hidden.path("detail").asText().replace(RISK, "X"), ghost.path("detail").asText().replace("ou=Nowhere,o=Bank", "X"));
+        assertEquals(404, propose("nobody", create, at).andReturn().getResponse().getStatus());
+        // a KG at a node the caller cannot see is a KG that does not exist
+        JsonNode kgHidden = json.readTree(propose("eli", route, Map.of("slug", "risk", "routes", List.of())).andExpect(status().isNotFound())
+                .andReturn().getResponse().getContentAsString());
+        JsonNode kgGhost = json.readTree(propose("eli", route, Map.of("slug", "nope", "routes", List.of())).andExpect(status().isNotFound())
+                .andReturn().getResponse().getContentAsString());
+        assertEquals(kgHidden.path("detail").asText().replace("risk", "X"), kgGhost.path("detail").asText().replace("nope", "X"));
+        // the agent's own card administers the Bank; Priya, behind it, does not: refused at the door and at the store
+        assertEquals(403, propose("kg-bot", create, at).andReturn().getResponse().getStatus());
+        var refusal = assertThrows(com.ash.suci.persistence.PgAdminChanges.Refusal.class,
+                () -> changes.propose(DomainCreateHandler.KIND, json.writeValueAsString(at), "an agent tries", "kg-bot"));
+        assertEquals(403, refusal.status());
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.admin_changes WHERE payload->>'slug' = 'doorway'"), "nothing was proposed");
+        // an accepted proposal waits: 202 with its id, and nothing is defined until a second person approves
+        JsonNode accepted = json.readTree(propose("ana", create, at).andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        assertEquals("PROPOSED", accepted.path("state").asText());
+        assertEquals(List.of("PROPOSED ana"), sql("SELECT state || ' ' || proposed_by FROM suci.admin_changes WHERE change_id = ?::uuid",
+                accepted.path("changeId").asText()));
+        assertTrue(sql("SELECT slug FROM suci.domain_kgs WHERE slug = 'doorway'").isEmpty());
+        // a slug taken anywhere gets one neutral sentence, whoever asks
+        JsonNode taken = json.readTree(propose("ana", create, Map.of("slug", "elsewhere", "displayName", "Again", "node", RISK))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString());
+        assertEquals("The Domain KG slug elsewhere cannot be used; choose another.", taken.path("detail").asText());
     }
 
     @Test

@@ -305,6 +305,6 @@ public class HoldShelfController {
         if (stacks.node(node).isEmpty()) {
             return false;
         }
-        return authority.profile(who).powers().contains("*") || stacks.reachable(who, List.of(node)).contains(node);
+        return authority.reachable(who, List.of(node)).contains(node);
     }
 }

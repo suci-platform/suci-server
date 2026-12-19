@@ -84,6 +84,22 @@ suci:
     max-attempts: ${SUCI_DOCK_MAX_ATTEMPTS:5}            # tries before an acquisition fails
     control-ids: ${SUCI_DOCK_CONTROL_IDS:}               # the bank's control-id pattern (blank: \b(?:CTRL|CTL|KC)-\d{2,6}\b)
     terms-file: ${SUCI_DOCK_TERMS_FILE:}                 # more Tier 1 terms: a file of "term<TAB>concept" lines
+  # extract:
+  #   tier2:
+  #     # Tier 2 (entity mentions from the ML worker over gRPC). Off unless enabled-under names a subtree. Launch settings only: an Admin
+  #     # override row may not set any suci.extract.tier2.* key.
+  #     enabled-under:                                   # ';' between Call Numbers (ou=Risk,o=Bank;ou=Legal,o=Bank); empty: off everywhere
+  #     endpoint:                                        # host:port of the worker; required when enabled
+  #     labels:                                          # person,organisation,location (the order is part of the fingerprint); required when enabled
+  #     threshold: 0.5                                   # in (0, 1)
+  #     model-sha256:                                    # the model the worker must run (64 hex); production refuses to start without it
+  #     allow-plaintext-remote: false                    # production refuses plaintext gRPC to a worker off this host unless true
+  #     window-words: 384                                # 16 to 384 words a window
+  #     concurrency: 2                                   # calls in flight to the worker from this node (1 to 64)
+  #     deadline-seconds: 30                             # each call's deadline
+  #     attempts: 3                                      # tries a call (1 to 10)
+  #     backoff-millis: 200                              # first wait between tries
+  #     batch: 8                                         # windows a call (1 to 64)
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

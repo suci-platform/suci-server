@@ -1,6 +1,35 @@
 <!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
 # Changelog
 
+## Sprint 9 gate fixes
+
+- **Agents at every door.** An agent holds a permission, sees a node or counts a child only where its own roles and every person behind
+  it (its sponsor, or for older agents everyone who issued it a key) agree; with anyone behind it inactive, or nobody, it holds nothing.
+  `Authority` gains `power`, `admin`, `reachable`, `reachableChildren` and `seers`; the catalog (`/api/v1/catalog/editions`, which served
+  extracted metadata on the agent's own card), the Stacks (nodes and child counts), the Hold Shelf and ontology node checks, ontology
+  binding impact counts, the audit log, Admin > Configuration, the people list, the Roles page and approval gates now go through it.
+  Proposing a maker-checker change checks the proposer the same way (`PgAdminChanges`).
+- **Joining a group that holds a role is a grant.** `POST /api/v1/admin/people/{group}/members` into a group that holds a role, itself or
+  through a group it is in, proposes a `group.member.add` change (202) for a second person; the joiner and proposer may not approve it.
+  A group that reaches no role takes a member at once (200), as before.
+- **Proposing Domain KGs over REST.** `POST /api/v1/graph/kgs` and `PUT /api/v1/graph/kgs/{slug}/routes` answer 202 with the change id,
+  after graph.manage at the node; a node or KG the caller cannot see answers 404. A slug in use gets one neutral sentence.
+- **ASK and the depth cap.** An ASK answered no while a repeated path stopped at its 8-step cap says `truncated: true`,
+  `truncatedBy: DEPTH` (REST and MCP), from `GraphReader.askBounded`.
+- **`GET /api/v1/graph/kgs`** lists only routes to ontologies bound where the reader may read.
+- **A hidden `under` costs what a missing one does.** The graph door checks a node's existence with one index probe (`PgStacks.exists`);
+  it used to load the node with its child and Edition counts, which made a hidden node about 0.1 ms slower to refuse (seen by the
+  pooled timing test for an agent, which checks once per person behind it).
+- **Tier 2 trust.** No Admin override row may set `suci.extract.tier2.*`. The production profile refuses to start with Tier 2 on and no
+  `model-sha256`, or with plaintext gRPC to a worker off this host unless `suci.extract.tier2.allow-plaintext-remote=true` (default false).
+  Every Tier 2 key is documented in `application.yaml` and CONFIGURATION.md.
+- **At start:** an audit line `admin.maker-checker` states whether maker-checker is on; a database role with no `temp_file_limit` is
+  warned of, and reported under `warnings` by the readiness check in production.
+- **Tests.** The leakage suite's full run now probes a wider-than-sponsor agent and an orphaned agent; new `AgentDoorsServerTest`,
+  `GroupMembershipServerTest`, `Tier2TrustTest`; Domain KG tests go through the new endpoints. Flakes fixed: the 429 test has its own
+  two threads and a latch; the timing tests take one pooled sample of 600 a side and fail only on p ≤ 0.01 with K-S D ≥ 0.1 (`@Tag("timing")`);
+  acquisition waits are 120 s; a time boundary comes from the database's clock. `PgGraphTimingTest` records its p until Sprint 10.
+
 ## Unreleased: sign-in on the server (Drishti's thin-console design)
 
 - Schema 0.4.0: `principal_passwords` (development and break-glass accounts; production uses the bank's OIDC provider) and

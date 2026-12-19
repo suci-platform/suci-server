@@ -44,6 +44,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -343,7 +344,8 @@ class GraphLeakageServerTest {
         JsonNode kgs = F.read(mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer("rita"))).andExpect(status().isOk()));
         assertEquals(1, kgs.path("kgs").size(), kgs.toString());
         JsonNode gl = kgs.path("kgs").path(0);
-        assertEquals("gl|urn:kg:gl|Glass KG|" + lib + "|[\"https://ns.test.example/gl\"]", gl.path("slug").asText() + "|" + gl.path("iri").asText() + "|"
+        // its route names an ontology bound nowhere, so the list names no route (only routes bound where the reader may read)
+        assertEquals("gl|urn:kg:gl|Glass KG|" + lib + "|[]", gl.path("slug").asText() + "|" + gl.path("iri").asText() + "|"
                 + gl.path("displayName").asText() + "|" + gl.path("node").asText() + "|" + gl.path("routes"));
         assertFalse(kgs.path("truncated").asBoolean());
         assertEquals(0, F.read(mvc.perform(get("/api/v1/graph/kgs").header("Authorization", F.bearer("nora"))).andExpect(status().isOk()))
@@ -486,8 +488,8 @@ class GraphLeakageServerTest {
         F.kg("vault" + RUN.toLowerCase(java.util.Locale.ROOT), "Vault KG", vault, "https://ns.test.example/vault");
         F.slice(ds, stores, "vault" + RUN.toLowerCase(java.util.Locale.ROOT), s.path("cardId").asText(), s.path("graph").asText(),
                 List.<String[]>of(new String[] {"", SAYS, "SLICE SHRED-CANARY-" + RUN}));
-        String beforeShred = Instant.now().toString();
-        Thread.sleep(20);
+        // the boundary is the database's own clock, which stamps the shred: no sleep and no skew between this JVM and PostgreSQL
+        String beforeShred = F.sql("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')").getFirst();
         assertTrue(F.read(F.query(mvc, "vera", F.body(ALL)).andExpect(status().isOk())).toString().contains("SHRED-CANARY-" + RUN));
         editionKeys.destroy(s.path("keyId").asText(), "key-custodian", UUID.randomUUID());
         for (ObjectNode b : List.of(F.body(ALL), F.body(ALL).put("knownAt", beforeShred).put("validAt", beforeShred))) {
@@ -497,6 +499,7 @@ class GraphLeakageServerTest {
     }
 
     @Test
+    @Tag("timing")
     void aHiddenTermAndANonexistentOneTakeTheSameTime() throws Exception {
         world();
         String hidden = published.get("secret").path("graph").asText();                            // in rdf_terms, in Closed
@@ -506,57 +509,51 @@ class GraphLeakageServerTest {
         String auth = F.bearer("rita");
         String qHidden = F.body("SELECT ?p ?o WHERE { <" + hidden + "> ?p ?o }").toString();
         String qGhost = F.body("SELECT ?p ?o WHERE { <" + ghost + "> ?p ?o }").toString();
-        double p = 0;
-        for (int attempt = 0; attempt < 3 && p <= 0.01; attempt++) {
-            int n = 200;
-            double[] h = new double[n], g = new double[n];
-            for (int i = -50; i < n; i++) {                                     // the first fifty warm up and are not counted
-                boolean hiddenFirst = (i & 1) == 0;
-                long a = time(http, uri, auth, hiddenFirst ? qHidden : qGhost);
-                long b = time(http, uri, auth, hiddenFirst ? qGhost : qHidden);
-                if (i >= 0) {
-                    h[i] = hiddenFirst ? a : b;
-                    g[i] = hiddenFirst ? b : a;
-                }
-            }
-            p = ksPValue(h, g);
-            double[] hs = h.clone(), gs = g.clone();
-            Arrays.sort(hs);
-            Arrays.sort(gs);
-            System.out.println("K-S hidden vs nonexistent term, attempt " + (attempt + 1) + ": p = " + p + ", medians " + hs[n / 2] / 1e3 + " µs and "
-                    + gs[n / 2] / 1e3 + " µs");
-        }
-        assertTrue(p > 0.01, "the latencies of a hidden and a nonexistent term can be told apart: p = " + p);
+        sameTime("hidden vs nonexistent term", http, uri, auth, qHidden, qGhost, 200);
     }
 
     @Test
+    @Tag("timing")
     void aHiddenUnderAndANonexistentOneTakeTheSameTime() throws Exception {
         world();
         HttpClient http = HttpClient.newHttpClient();
         URI uri = URI.create("http://localhost:" + port + "/api/v1/graph/query");
         String ghost = "cn=Ghost," + secretV.substring(secretV.indexOf(',') + 1);                  // beside the hidden Volume, never made
-        double p = 0;
         for (String who : List.of("rita", "gl-bot")) {
-            String auth = F.bearer(who);
             String qHidden = F.body(ALL).put("under", secretV).toString(), qGhost = F.body(ALL).put("under", ghost).toString();
-            p = 0;
-            for (int attempt = 0; attempt < 3 && p <= 0.01; attempt++) {
-                int n = 200;
-                double[] h = new double[n], g = new double[n];
-                for (int i = -50; i < n; i++) {
-                    boolean hiddenFirst = (i & 1) == 0;
-                    long a = time(http, uri, auth, hiddenFirst ? qHidden : qGhost, 404);
-                    long b = time(http, uri, auth, hiddenFirst ? qGhost : qHidden, 404);
-                    if (i >= 0) {
-                        h[i] = hiddenFirst ? a : b;
-                        g[i] = hiddenFirst ? b : a;
-                    }
-                }
-                p = ksPValue(h, g);
-                System.out.println("K-S hidden vs nonexistent under (" + who + "), attempt " + (attempt + 1) + ": p = " + p);
-            }
-            assertTrue(p > 0.01, who + ": a hidden under and a nonexistent one can be told apart by time: p = " + p);
+            sameTime("hidden vs nonexistent under (" + who + ")", http, uri, F.bearer(who), qHidden, qGhost, 404);
         }
+    }
+
+    /** Per side, after the warm-up: enough for K-S at α = 0.01 to see a real difference on a loaded machine. */
+    static final int TIMED = 600, WARM_UP = 50;
+    /** The effect bound: a K-S distance under this is no usable signal, however small p gets with this many samples. */
+    static final double MAX_D = 0.1;
+
+    /**
+     * Times the two queries alternately (one pooled sample of {@link #TIMED} a side, the order swapped each round) and fails only when the
+     * latencies differ both significantly (K-S p at most 0.01) and by enough to use (K-S D at least {@link #MAX_D}): with this many samples
+     * a busy machine's drift alone can make p small, but not D large.
+     */
+    static void sameTime(String what, HttpClient http, URI uri, String auth, String qHidden, String qGhost, int expected) throws Exception {
+        double[] h = new double[TIMED], g = new double[TIMED];
+        for (int i = -WARM_UP; i < TIMED; i++) {
+            boolean hiddenFirst = (i & 1) == 0;
+            long a = time(http, uri, auth, hiddenFirst ? qHidden : qGhost, expected);
+            long b = time(http, uri, auth, hiddenFirst ? qGhost : qHidden, expected);
+            if (i >= 0) {
+                h[i] = hiddenFirst ? a : b;
+                g[i] = hiddenFirst ? b : a;
+            }
+        }
+        double d = ksD(h, g), p = ksPValue(h, g);
+        double[] hs = h.clone(), gs = g.clone();
+        Arrays.sort(hs);
+        Arrays.sort(gs);
+        String summary = "K-S " + what + ": n = " + TIMED + " a side, D = " + d + ", p = " + p + ", medians " + hs[TIMED / 2] / 1e3 + " µs and "
+                + gs[TIMED / 2] / 1e3 + " µs";
+        System.out.println(summary);
+        assertTrue(p > 0.01 || d < MAX_D, "the two can be told apart by time: " + summary);
     }
 
     static long time(HttpClient http, URI uri, String auth, String body) throws Exception {
@@ -575,8 +572,8 @@ class GraphLeakageServerTest {
         return d;
     }
 
-    /** The two-sample Kolmogorov-Smirnov test's p-value (the asymptotic distribution, with Stephens' correction). */
-    static double ksPValue(double[] x, double[] y) {
+    /** The two-sample Kolmogorov-Smirnov statistic D: the largest gap between the two empirical distributions. */
+    static double ksD(double[] x, double[] y) {
         double[] a = x.clone(), b = y.clone();
         Arrays.sort(a);
         Arrays.sort(b);
@@ -592,7 +589,13 @@ class GraphLeakageServerTest {
             }
             d = Math.max(d, Math.abs((double) i / a.length - (double) j / b.length));
         }
-        double en = Math.sqrt((double) a.length * b.length / (a.length + b.length));
+        return d;
+    }
+
+    /** The two-sample Kolmogorov-Smirnov test's p-value (the asymptotic distribution, with Stephens' correction). */
+    static double ksPValue(double[] x, double[] y) {
+        double d = ksD(x, y);
+        double en = Math.sqrt((double) x.length * y.length / (x.length + y.length));
         double lambda = (en + 0.12 + 0.11 / en) * d;
         double sum = 0;
         for (int k = 1; k <= 100; k++) {

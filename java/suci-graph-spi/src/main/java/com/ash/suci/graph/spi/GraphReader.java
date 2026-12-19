@@ -18,6 +18,18 @@ public interface GraphReader {
     /** True when the plan has at least one solution. */
     boolean ask(QueryPlan plan, GraphScope scope, QueryLimits limits);
 
+    /**
+     * An ASK's answer and, for a no, whether it may be incomplete: {@code truncatedBy} is set when the search stopped short (a repeated
+     * path at the provider's depth cap with pairs further away not followed), null when the no is complete. A yes is never cut.
+     */
+    record Asked(boolean yes, Solutions.Truncation truncatedBy) {
+    }
+
+    /** {@link #ask}, saying whether a no may be incomplete. A provider with no caps of its own answers complete. */
+    default Asked askBounded(QueryPlan plan, GraphScope scope, QueryLimits limits) {
+        return new Asked(ask(plan, scope, limits), null);
+    }
+
     /** Every quad of one named graph, if the scope allows it (export, the lake copy, rebuilds, SHACL validation). */
     Stream<Quad> graph(com.ash.suci.graph.model.Term.Iri graph, GraphScope scope);
 }

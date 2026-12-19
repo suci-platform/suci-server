@@ -103,7 +103,7 @@ public class AdminSettingsController {
     @PostMapping("/api/v1/admin/settings/changes/{id}/approve")
     public Map<String, Object> approve(@PathVariable("id") UUID id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         UserProfile u = admin(p);
-        if (!u.powers().contains("change.approve") && !u.powers().contains("*")) {
+        if (!authority.power(u.username(), "change.approve")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "approving a change needs change.approve");
         }
         var done = AdminChangesController.call(() -> changes.approve(id, u.username(), null, SettingChange.KIND));
@@ -118,8 +118,9 @@ public class AdminSettingsController {
     }
 
     private UserProfile admin(Principal p) {
-        UserProfile u = authority.profile(entitlements.requireUser(p));
-        if (!u.admin()) {
+        String who = entitlements.requireUser(p);
+        UserProfile u = authority.profile(who);
+        if (!authority.admin(who)) {
             throw new SuciException(ErrorCode.FORBIDDEN, "only an administrator may see or change the configuration");
         }
         return u;

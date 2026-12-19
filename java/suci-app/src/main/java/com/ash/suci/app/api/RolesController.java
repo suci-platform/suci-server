@@ -71,13 +71,13 @@ public class RolesController {
         if (node == null ? !platform : !authority.holds(who, "role.assign", node)) {
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs role.assign over " + (node == null ? "the installation (role.manage)" : node));
         }
-        var powers = authority.profile(who).powers();
+
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("at", node == null ? null : node.toString());
         out.put("holders", views.holders(node == null ? "" : node.ltree()));
         out.put("roles", views.roles());
         out.put("requests", views.requests(node == null ? "" : node.ltree()));
-        out.put("you", Map.of("user", who, "grantPlatform", platform, "approve", powers.contains("change.approve") || powers.contains("*")));
+        out.put("you", Map.of("user", who, "grantPlatform", platform, "approve", authority.power(who, "change.approve")));
         return out;
     }
 
@@ -131,7 +131,7 @@ public class RolesController {
     @PostMapping("/api/v1/admin/roles/changes/{id}/approve")
     public Map<String, Object> approve(@PathVariable("id") UUID id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        if (!authority.profile(who).powers().contains("change.approve") && !authority.profile(who).powers().contains("*")) {
+        if (!authority.power(who, "change.approve")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "approving a change needs change.approve");
         }
         var done = AdminChangesController.call(() -> changes.approve(id, who, null, RoleAssignChange.KIND));

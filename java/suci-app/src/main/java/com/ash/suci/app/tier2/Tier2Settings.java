@@ -61,6 +61,47 @@ public record Tier2Settings(List<CallNumber> enabledUnder, String endpoint, List
                 Duration.ofMillis(integer(get, "backoff-millis", 200)), integer(get, "batch", 8));
     }
 
+    /** Whether a plaintext connection may go to a worker off this host ({@code allow-plaintext-remote}, default false). */
+    public static final String ALLOW_PLAINTEXT_REMOTE = PREFIX + "allow-plaintext-remote";
+
+    /**
+     * What makes the worker untrusted, each one sentence, for the production profile to refuse: Tier 2 on with no pinned model (a swapped
+     * model would write mentions unchecked), and plaintext gRPC to a worker that is not on this host unless {@code allowPlaintextRemote}
+     * says the network between them is trusted. Empty when Tier 2 is off.
+     */
+    public List<String> trustRefusals(boolean allowPlaintextRemote) {
+        List<String> out = new ArrayList<>();
+        if (enabledUnder.isEmpty()) {
+            return out;
+        }
+        if (modelSha256 == null || modelSha256.isBlank()) {
+            out.add(PREFIX + "model-sha256 is empty: with Tier 2 on, production pins the model the worker runs");
+        }
+        if (!loopback(endpoint) && !allowPlaintextRemote) {
+            out.add(PREFIX + "endpoint " + endpoint + " is not on this host and the connection is plaintext; set " + ALLOW_PLAINTEXT_REMOTE
+                    + "=true only if the network between them is trusted");
+        }
+        return out;
+    }
+
+    /** Whether {@code host:port} (optionally {@code dns:///host:port}) names this host by a loopback address or {@code localhost}. */
+    static boolean loopback(String endpoint) {
+        String e = endpoint == null ? "" : endpoint.strip();
+        if (e.startsWith("dns:///")) {
+            e = e.substring("dns:///".length());
+        }
+        String host;
+        if (e.startsWith("[")) {
+            int end = e.indexOf(']');
+            host = end < 0 ? e : e.substring(1, end);
+        } else {
+            int colon = e.lastIndexOf(':');
+            host = colon < 0 ? e : e.substring(0, colon);
+        }
+        host = host.toLowerCase(java.util.Locale.ROOT);
+        return host.equals("localhost") || host.equals("::1") || host.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+    }
+
     /** Whether Tier 2 runs for a Volume: it lies in a named subtree. */
     public boolean enabledFor(CallNumber volume) {
         for (CallNumber root : enabledUnder) {

@@ -139,7 +139,7 @@ public final class PgAdminChanges {
         try {
             if (h.proposePermission() != null) {
                 CallNumber scope = h.scope(canonical(c, payloadJson));
-                if (!holds(c, by, h.proposePermission(), scope == null ? "" : scope.ltree())) {
+                if (!holdsWithPeopleBehind(c, by, h.proposePermission(), scope == null ? "" : scope.ltree())) {
                     throw new Refusal(403, "proposing this change needs " + h.proposePermission() + " over "
                             + (scope == null ? "the whole installation" : scope.toString()));
                 }
@@ -187,6 +187,49 @@ public final class PgAdminChanges {
                 return rs.getObject(1, UUID.class);
             }
         }
+    }
+
+    /**
+     * {@link #holds}, and for an agent, held by every person behind it too (its sponsor, or for an agent made before sponsors were
+     * recorded, everyone who issued it a key): an agent proposes no more than the people answerable for it could. An agent with nobody
+     * behind it, or with anyone behind it inactive, holds nothing.
+     */
+    static boolean holdsWithPeopleBehind(Connection c, String principal, String permission, String path) throws SQLException {
+        if (!holds(c, principal, permission, path)) {
+            return false;
+        }
+        String sponsor;
+        try (PreparedStatement ps = c.prepareStatement("SELECT kind, sponsor FROM principals WHERE principal_id = ?")) {
+            bind(ps, principal);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || !"AGENT".equals(rs.getString(1))) {
+                    return true;
+                }
+                sponsor = rs.getString(2);
+            }
+        }
+        List<String> people = new ArrayList<>();
+        if (sponsor != null) {
+            people.add(sponsor);
+        } else {
+            try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT created_by FROM access_keys WHERE principal_id = ? AND created_by <> ?")) {
+                bind(ps, principal, principal);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        people.add(rs.getString(1));
+                    }
+                }
+            }
+        }
+        if (people.isEmpty()) {
+            return false;
+        }
+        for (String person : people) {
+            if (!holds(c, person, permission, path)) {             // holds() admits only an active principal
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether an active principal holds the permission, through its roles or its groups' roles now, over the node at {@code path}. */
