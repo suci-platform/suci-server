@@ -83,6 +83,22 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Scoped property paths (Sprint 9, lane B):**
+  - **Compiler.** The PostgreSQL compiler answers SPARQL property paths (`/ | ^ * + ?`) as recursive SQL that applies the reader's scope and the statements' known time at every step, so a path never passes through a graph the reader cannot see.
+    - A repeated path follows at most 8 steps and cycles end. When stopping at 8 leaves a further pair unreached, the answer is cut with `truncatedBy: DEPTH`, decided from rows in scope only.
+    - A path seeded from a join starts from at most 10,000 nodes.
+  - **Refused before anything runs:** negated property sets, a path that can match zero steps with neither end a constant or already bound, a repeat whose body can match zero steps, and `p{0}`.
+  - **Timing.** A constant graph is resolved through the scope inside the statement, so a hidden graph and a nonexistent one run the same plan at the same cost. An unknown term runs the same statement as a hidden one.
+    - Known residual: a term used heavily but only in hidden graphs is still measurably slower (`docs/LIMITS.md`). Sprint 10 reads scope-first.
+  - **Limits.** The statement time limit is never unlimited, and running out of temporary space (53400) is answered like a timeout. `temp_file_limit` for the server's role is set at deployment.
+  - **Other graph stores.** `PgGraphScopes.expand` turns a subtree scope into its graphs, up to the store's `maxScopeGraphs`. `ValuesScopeRewriter` writes the scope into a plan for stores that cannot apply it themselves.
+  - **Reserved IRIs.** Graph IRIs under `urn:suci:graph:` are reserved: schema CHECK `rdf_graphs_reserved`, also refused by the writer and the bulk loader.
+  - **Parser.** `SparqlParser` reads groups that mix triples and paths.
+  - **Proofs.**
+    - The conformance kit has 210 cases, 76 of them paths.
+    - A Jena reference provider runs rewritten plans and equals the oracle.
+    - The random-scope property test covers paths and Domain KG slices.
+    - EXPLAIN checks show a hidden graph and a missing one with identical plans and no buffers read.
 - **Graph query surface (Sprint 9, lane A):**
   - **Endpoints.** `POST /api/v1/graph/query` takes SPARQL SELECT and ASK and answers W3C JSON results. It accepts `validAt`, `knownAt`, `under`, `graphs` and `kg`; `limit` is at most 10,000 and `timeoutMs` at most 30 s. When `kg` is given without `graphs`, only Domain KGs are read.
   - `GET /api/v1/graph/node` (labels, types and paged edges), `GET /api/v1/graph/kgs` (the KGs with a slice in scope, from the scope itself) and the MCP tool `query_graph`.

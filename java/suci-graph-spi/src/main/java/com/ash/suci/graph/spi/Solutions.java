@@ -17,6 +17,21 @@ public interface Solutions extends Iterator<Map<String, Term>>, AutoCloseable {
     /** True when the provider stopped at the caller's row or time limit; the answer is then partial and is marked so. */
     boolean truncated();
 
+    /** Why an answer is partial. */
+    enum Truncation {
+        /** The caller's row limit. */
+        ROWS,
+        /** The caller's time limit (or the store's limit on temporary space, which a long query reaches the same way). */
+        TIME,
+        /** A repeated property path stopped at the provider's depth cap with pairs further away not followed. */
+        DEPTH
+    }
+
+    /** Why the answer is partial, or null when it is not; a provider that cannot tell says ROWS. */
+    default Truncation truncatedBy() {
+        return truncated() ? Truncation.ROWS : null;
+    }
+
     @Override
     void close();
 }

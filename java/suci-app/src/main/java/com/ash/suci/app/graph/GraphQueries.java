@@ -181,16 +181,20 @@ public class GraphQueries {
                     List<String> vars = projected(parsed.plan());
                     List<Map<String, Object>> bindings = new ArrayList<>();
                     boolean truncated = false;
+                    Solutions.Truncation reason = null;
                     if (rule.isPresent()) {
                         try (Solutions s = stores.reader().select(parsed.plan(), scope(rule.get(), who), limits)) {
                             while (s.hasNext()) {
                                 bindings.add(binding(vars, s.next()));
                             }
                             truncated = s.truncated();
+                            reason = s.truncatedBy();
                         }
                     }
-                    // the reader stops at the row limit or at the time limit; fewer rows than the limit means it was the time
-                    String by = truncated ? (bindings.size() >= req.limit() ? "ROWS" : "TIME") : null;
+                    // the store names why it stopped (rows, time, or a repeated path's depth cap, computed from rows in scope only); a store that
+                    // does not say is judged by the count: fewer rows than the limit means it was the time
+                    String by = !truncated ? null : reason == Solutions.Truncation.DEPTH || reason == Solutions.Truncation.TIME ? reason.name()
+                            : bindings.size() >= req.limit() ? "ROWS" : "TIME";
                     if (req.maxChars() > 0) {
                         int fits = fitting(vars, bindings, by, validAt, knownAt, queryId, req.maxChars());
                         if (fits < bindings.size()) {

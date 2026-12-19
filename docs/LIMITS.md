@@ -83,7 +83,7 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | A query's plan | **48** triple patterns and **1,000** VALUES rows | No | Bounds the SQL one query compiles to |
 | Rows, and time | 1,000 rows and 10 s by default; at most **10,000** rows and **30 s** (MCP: 100 rows by default, at most **500**) | Per query | A cut answer says so (`truncatedBy`) |
 | Queries at once | **2** per caller (429 beyond); **16** per node, shared by everyone | `suci.graph.query.node-concurrency` | One caller cannot take a node's graph |
-| Query forms | SELECT and ASK; GROUP BY, aggregates, MINUS, EXISTS and (until the compiler has them) property paths are refused by name | No | |
+| Query forms | SELECT and ASK, with property paths (`/ | ^ * + ?`); GROUP BY, aggregates, MINUS, EXISTS and negated property sets are refused by name | No | |
 
 ## Audit and the lake
 
@@ -135,3 +135,8 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **Window size.** A window is counted in words (the worker's own word pattern), not model tokens, because the protocol gives no token count. A paragraph longer than 384 words is cut after its 384th word.
 - **Transport.** The worker is reached over plain gRPC on a local or private network. Mutual TLS between server and worker is planned. Until then, run the worker on the same host or on an isolated network segment.
 - **When the worker is down.** With Tier 2 enabled for a subtree, an Edition there waits (it is not published) until the worker answers.
+
+## Graph property paths (S9)
+- **Depth and seed limits.** A repeated path (`*`, `+`) follows at most 8 steps. When stopping there leaves a further pair unreached, the answer is marked `truncated` with reason `DEPTH`; the flag is computed from rows in the reader's scope only. A path seeded from a join starts from at most 10,000 distinct nodes; beyond that the query is refused before it runs. A path that can match zero steps needs a constant, or a variable bound by the preceding patterns, at one end.
+- **Temporary space.** A recursive path can need a lot of temporary space. Give the server's database role a ceiling at deployment, as a superuser: `ALTER ROLE <suci_app_role> SET temp_file_limit = '2GB';`. A query that reaches it is answered like one that ran out of time. The statement time limit is never unlimited.
+- **Timing of predicates used only in hidden graphs (known residual, fixed in Sprint 10).** A hidden graph and a nonexistent one cost the same. But a predicate or other term that appears in many statements, all in graphs the reader cannot see, still makes a query measurably slower than a term that does not exist. The index finds those statements before the reader's scope discards them. Measured: 50,000 hidden uses against none, K-S p = 6.8e-147 (`PgGraphTimingTest`, opt-in). A reader can therefore estimate whether a vocabulary term is in heavy use somewhere they cannot see, but never which documents use it or what they say. Sprint 10 reads statements scope-first (graph before predicate) to close this.

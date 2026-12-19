@@ -33,6 +33,7 @@ import org.apache.jena.sparql.algebra.op.OpMinus;
 import org.apache.jena.sparql.algebra.op.OpOrder;
 import org.apache.jena.sparql.algebra.op.OpPath;
 import org.apache.jena.sparql.algebra.op.OpProject;
+import org.apache.jena.sparql.algebra.op.OpSequence;
 import org.apache.jena.sparql.algebra.op.OpSlice;
 import org.apache.jena.sparql.algebra.op.OpTable;
 import org.apache.jena.sparql.algebra.op.OpTriple;
@@ -151,6 +152,15 @@ public final class SparqlParser {
             case OpLeftJoin l -> new QueryPlan.LeftJoin(op(l.getLeft(), graph), op(l.getRight(), graph),
                     l.getExprs() == null || l.getExprs().isEmpty() ? null : and(l.getExprs(), graph));
             case OpUnion u -> new QueryPlan.Union(op(u.getLeft(), graph), op(u.getRight(), graph));
+            // a group holding triples and property paths compiles to a sequence: a join of its parts, left to right
+            case OpSequence s -> {
+                QueryPlan out = null;
+                for (Op e : s.getElements()) {
+                    QueryPlan p = op(e, graph);
+                    out = out == null ? p : new QueryPlan.Join(out, p);
+                }
+                yield out == null ? new QueryPlan.Values(List.of(), List.of(List.of())) : out;
+            }
             case OpMinus m -> new QueryPlan.Minus(op(m.getLeft(), graph), op(m.getRight(), graph));
             case OpFilter f -> new QueryPlan.Filter(and(f.getExprs(), graph), op(f.getSubOp(), graph));
             case OpGraph g -> op(g.getSubOp(), position(g.getNode()));

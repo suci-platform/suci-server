@@ -22,8 +22,12 @@ import javax.sql.DataSource;
  */
 public final class PgGraphStore implements GraphStore {
 
-    /** Subtree scopes are applied inside the query, so no scope is ever expanded into a list of graphs for this store. */
-    public static final GraphCapabilities CAPABILITIES = new GraphCapabilities(true, true, false, 0, false, Integer.MAX_VALUE, SqlCompiler.FUNCTIONS);
+    /**
+     * Subtree scopes are applied inside the query, so no scope is ever expanded into a list of graphs for this store. Property paths are
+     * compiled to recursive SQL that applies the scope at every step, repeating at most {@code SqlCompiler.MAX_PATH_DEPTH} steps.
+     */
+    public static final GraphCapabilities CAPABILITIES = new GraphCapabilities(true, true, true, SqlCompiler.MAX_PATH_DEPTH, false, Integer.MAX_VALUE,
+            SqlCompiler.FUNCTIONS);
 
     private final DataSource ds;
     private final PgGraphReader reader;

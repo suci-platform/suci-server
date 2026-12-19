@@ -44,7 +44,6 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -331,9 +330,10 @@ class GraphLeakageServerTest {
         }
         String secretGraph = published.get("secret").path("graph").asText();
         asks.add(F.body("SELECT ?s ?p ?o WHERE { GRAPH <" + secretGraph + "> { ?s ?p ?o } }"));
+        asks.add(F.body("SELECT ?s WHERE { ?s <" + SAYS + ">+ ?o }"));          // a path, answered since lane B: hidden statements never extend it
         asks.add(F.body("ASK { GRAPH <urn:kg:gl/" + published.get("secret").path("cardId").asText() + "> { ?s ?p ?o } }"));
         List<ObjectNode> errors = List.of(F.body("SELECT ?s WHERE { ?s ?p }"), F.body("SELECT ?s WHERE { GRAPH <" + secretGraph + "> { ?s ?p ?o } MINUS { ?s ?p 1 } }"),
-                F.body("SELECT ?s WHERE { ?s <" + SAYS + ">+ ?o }"), F.body(ALL).put("under", secretV), F.body(ALL).put("under", "cn=Nothing," + closed),
+                F.body(ALL).put("under", secretV), F.body(ALL).put("under", "cn=Nothing," + closed),
                 F.body("SELECT ?s WHERE { ?s ?p ?o FILTER(regex(?o, \"CANARY\")) }"));
         for (ObjectNode b : asks) {
             b.put("validAt", at).put("knownAt", at);
@@ -470,7 +470,6 @@ class GraphLeakageServerTest {
     }
 
     @Test
-    @Disabled("needs lane B: property paths in the compiler, scoped at every step")
     void aPathNeverHopsThroughAHiddenGraph() throws Exception {
         world();
         String a = published.get("visible").path("graph").asText() + "#a";
@@ -498,8 +497,6 @@ class GraphLeakageServerTest {
     }
 
     @Test
-    @Disabled("needs lane B: an unknown constant resolves to a sentinel id and the query still runs (on main it short-circuits to WHERE false, "
-            + "skipping the scope: medians about 13 ms and 8.5 ms, p < 1e-40)")
     void aHiddenTermAndANonexistentOneTakeTheSameTime() throws Exception {
         world();
         String hidden = published.get("secret").path("graph").asText();                            // in rdf_terms, in Closed

@@ -32,8 +32,9 @@ import javax.sql.DataSource;
 public final class PgGraphReader implements GraphReader {
 
     private static final String TIMEOUT = "57014";
-    /** A resource limit (temp_file_limit and the like): the statement is stopped as the time limit stops it, and answers the same way. */
-    private static final String LIMIT = "53400";
+    /** temp_file_limit and the like: a statement that outgrows the temporary space the role is given stops as a timed-out query does. */
+    private static final String TEMP_LIMIT = "53400";
+    private static final String TOO_MANY_SEEDS = "This path starts from too many nodes; narrow the query.";
     private static final System.Logger LOG = System.getLogger(PgGraphReader.class.getName());
 
     private final DataSource ds;
@@ -50,15 +51,16 @@ public final class PgGraphReader implements GraphReader {
         long cap = Math.max(0, l.maxRows());
         return inTransaction(l, c -> {
             SqlCompiler.Compiled q = SqlCompiler.compile(c, plan, scope, false, cap + 1);
+            checkSeeds(c, q);
             List<Long[]> rows = new ArrayList<>();
-            boolean truncated = false;
+            Solutions.Truncation by = null;
             try (Statement st = c.createStatement()) {
                 st.setFetchSize(1000);
                 try (ResultSet rs = st.executeQuery(q.sql())) {
                     int n = q.vars().size();
                     while (rs.next()) {
                         if (rows.size() == cap) {
-                            truncated = true;
+                            by = Solutions.Truncation.ROWS;
                             break;
                         }
                         Long[] row = new Long[n];
@@ -73,9 +75,23 @@ public final class PgGraphReader implements GraphReader {
                 if (!stopped(e)) {
                     throw e;
                 }
-                truncated = true;                 // stopped at the time limit: what was read is the partial answer
+                by = Solutions.Truncation.TIME;   // stopped at the time limit: what was read is the partial answer
                 c.rollback();
                 begin(c, l);                      // the decoding transaction is as read-only as the one the timeout ended
+            }
+            if (by == null && !q.depthChecks().isEmpty()) {
+                try {
+                    if (anyTrue(c, q.depthChecks())) {
+                        by = Solutions.Truncation.DEPTH;
+                    }
+                } catch (SQLException e) {
+                    if (!stopped(e)) {
+                        throw e;
+                    }
+                    by = Solutions.Truncation.TIME;
+                    c.rollback();
+                    begin(c, l);
+                }
             }
             Set<Long> ids = new HashSet<>();
             for (Long[] r : rows) {
@@ -96,7 +112,7 @@ public final class PgGraphReader implements GraphReader {
                 }
                 out.add(m);
             }
-            return new ListSolutions(q.vars(), out, truncated);
+            return new ListSolutions(q.vars(), out, by);
         });
     }
 
@@ -107,6 +123,7 @@ public final class PgGraphReader implements GraphReader {
         QueryLimits l = limits == null ? QueryLimits.DEFAULT : limits;
         return inTransaction(l, c -> {
             SqlCompiler.Compiled q = SqlCompiler.compile(c, plan, scope, true, 1);
+            checkSeeds(c, q);
             try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(q.sql())) {
                 return rs.next();
             }
@@ -140,6 +157,34 @@ public final class PgGraphReader implements GraphReader {
         });
     }
 
+    /** Refuses a query whose join gives a path more starting nodes than {@link SqlCompiler#MAX_PATH_SEEDS}, before the query runs. */
+    private static void checkSeeds(Connection c, SqlCompiler.Compiled q) throws SQLException {
+        for (String check : q.seedChecks()) {
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(check)) {
+                rs.next();
+                if (rs.getLong(1) > SqlCompiler.MAX_PATH_SEEDS) {
+                    throw new GraphException(GraphException.Kind.UNSUPPORTED, TOO_MANY_SEEDS);
+                }
+            }
+        }
+    }
+
+    private static boolean anyTrue(Connection c, List<String> checks) throws SQLException {
+        for (String check : checks) {
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(check)) {
+                if (rs.next() && rs.getBoolean(1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The statement stopped at a limit: the time limit, or the role's temporary space. */
+    static boolean stopped(SQLException e) {
+        return TIMEOUT.equals(e.getSQLState()) || TEMP_LIMIT.equals(e.getSQLState());
+    }
+
     private interface Work<T> {
         T run(Connection c) throws SQLException;
     }
@@ -168,9 +213,6 @@ public final class PgGraphReader implements GraphReader {
         }
     }
 
-    private static boolean stopped(SQLException e) {
-        return TIMEOUT.equals(e.getSQLState()) || LIMIT.equals(e.getSQLState());
-    }
 
     /** Starts a reader's transaction: read only, with the caller's limits. */
     private static void begin(Connection c, QueryLimits limits) throws SQLException {
@@ -181,7 +223,10 @@ public final class PgGraphReader implements GraphReader {
     }
 
     private static void setLimits(Connection c, QueryLimits limits) throws SQLException {
-        long ms = limits.timeout() == null ? 0 : Math.max(1, limits.timeout().toMillis());
+        // never 0, which PostgreSQL reads as no limit at all: a recursive path must always stop
+        java.time.Duration t = limits.timeout() == null || limits.timeout().isZero() || limits.timeout().isNegative()
+                ? QueryLimits.DEFAULT.timeout() : limits.timeout();
+        long ms = Math.max(1, t.toMillis());
         try (Statement st = c.createStatement()) {
             st.execute("SET LOCAL statement_timeout = " + ms);
             st.execute("SET LOCAL standard_conforming_strings = on");
@@ -192,12 +237,12 @@ public final class PgGraphReader implements GraphReader {
     static final class ListSolutions implements Solutions {
         private final List<String> vars;
         private final Iterator<Map<String, Term>> rows;
-        private final boolean truncated;
+        private final Truncation by;
 
-        ListSolutions(List<String> vars, List<Map<String, Term>> rows, boolean truncated) {
+        ListSolutions(List<String> vars, List<Map<String, Term>> rows, Truncation by) {
             this.vars = List.copyOf(vars);
             this.rows = rows.iterator();
-            this.truncated = truncated;
+            this.by = by;
         }
 
         @Override
@@ -207,7 +252,12 @@ public final class PgGraphReader implements GraphReader {
 
         @Override
         public boolean truncated() {
-            return truncated;
+            return by != null;
+        }
+
+        @Override
+        public Truncation truncatedBy() {
+            return by;
         }
 
         @Override

@@ -499,6 +499,10 @@ public final class BulkLoader {
             if (known != null) {
                 return known;
             }
+            if (iri.startsWith(com.ash.suci.graph.pg.write.PgTransactionalWriter.RESERVED_PREFIX)) {
+                throw new IllegalArgumentException("graph IRIs that start with " + com.ash.suci.graph.pg.write.PgTransactionalWriter.RESERVED_PREFIX
+                        + " are reserved");
+            }
             if (EDITION_SLICE.matcher(iri).matches()) {
                 // the database would make it that Edition's slice; only the Dock writes an Edition's slices, from the Edition itself
                 throw new IllegalArgumentException("the graph " + iri + " is an Edition's slice; the bulk loader writes reference data only");

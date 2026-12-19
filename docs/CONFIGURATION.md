@@ -231,7 +231,7 @@ names Domain KGs.
 
 | Call | What it does |
 |---|---|
-| `POST /api/v1/graph/query` `{query, validAt?, knownAt?, under?, graphs?: editions\|domain\|all, kg?: [slug], limit? (1–10000, default 1000), timeoutMs? (1–30000, default 10000)}` | W3C SPARQL JSON results (`head.vars`, `results.bindings`; ASK gives `boolean`), with `truncated`, `truncatedBy` (`ROWS` or `TIME`), `validAt`, `knownAt` and `queryId`. Never the time it took. A query stopped by its time limit (or a PostgreSQL resource limit) is an answer cut by `TIME`, an ASK so cut answering `false` |
+| `POST /api/v1/graph/query` `{query, validAt?, knownAt?, under?, graphs?: editions\|domain\|all, kg?: [slug], limit? (1–10000, default 1000), timeoutMs? (1–30000, default 10000)}` | W3C SPARQL JSON results (`head.vars`, `results.bindings`; ASK gives `boolean`), with `truncated`, `truncatedBy` (`ROWS`, `TIME`, or `DEPTH` when a repeated property path stopped at its 8-step cap with pairs still unreached), `validAt`, `knownAt` and `queryId`. Never the time it took. A query stopped by its time limit (or a PostgreSQL resource limit) is an answer cut by `TIME`, an ASK so cut answering `false` |
 | `GET /api/v1/graph/node?iri=&dir=out\|in\|both&validAt=&under=&limit=(1–100, default 50)&cursor=` | `{node:{iri, labels, types}, edges:[{dir, predicate, other, graph}], next, truncated, truncatedBy}`: out-edges first, then in-edges |
 | `GET /api/v1/graph/kgs` | `{kgs:[{slug, iri, displayName, node, routes}], truncated, truncatedBy}`: only the Domain KGs with a slice the caller may read (at most 1,000) |
 

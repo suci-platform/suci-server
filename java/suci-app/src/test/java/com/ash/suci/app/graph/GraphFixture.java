@@ -99,7 +99,8 @@ final class GraphFixture {
     }
 
     String bearer(String sub) {
-        return "Bearer " + Tokens.mint(sub, List.of(), Instant.now().plusSeconds(600), secret.getBytes(StandardCharsets.UTF_8));
+        // two hours: a leakage run on a loaded build machine outlasts ten minutes, and an expired token reads as a miss, not a leak
+        return "Bearer " + Tokens.mint(sub, List.of(), Instant.now().plusSeconds(7200), secret.getBytes(StandardCharsets.UTF_8));
     }
 
     static String text(String title, String canary) {

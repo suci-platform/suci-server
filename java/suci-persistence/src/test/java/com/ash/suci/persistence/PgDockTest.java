@@ -98,9 +98,12 @@ class PgDockTest {
     @Test
     void aClaimLeftByAStoppedNodeIsTakenOverAndOnlyTheNewOwnerFinishes() throws Exception {
         UUID[] a = acquisition();
-        var first = dock.claim("n1", Duration.ofSeconds(1)).orElseThrow();
+        var first = dock.claim("n1", Duration.ofSeconds(60)).orElseThrow();
         assertTrue(dock.claim("n2", Duration.ofSeconds(60)).isEmpty(), "claimed work is not handed out twice");
-        Thread.sleep(1_500);                                            // n1 stops; its claim runs out
+        // n1 stops and its claim runs out: expired here, not slept for, so a slow machine cannot let it lapse before the check above
+        try (var c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.executeUpdate("UPDATE work_queue SET claim_expires = now() - interval '1 second' WHERE work_id = " + first.id());
+        }
         var again = dock.claim("n2", Duration.ofSeconds(60)).orElseThrow();
         assertEquals(first.id(), again.id());
         assertEquals(2, again.attempts());
