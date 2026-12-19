@@ -32,7 +32,8 @@ public class OverrideRows implements EnvironmentPostProcessor, Ordered {
     public static final String SOURCE = "suciOverrideRows";
 
     /** Keys a row may never set: where the node and its database are, who may sign in, the profile, and any secret. */
-    static final List<String> PROTECTED = List.of("suci.home", "suci.profile", "suci.node.", "suci.database.", "suci.identity.", "suci.auth.", "suci.keys.", "suci.lake.s3.");
+    static final List<String> PROTECTED = List.of("suci.home", "suci.profile", "suci.node.", "suci.database.", "suci.identity.", "suci.auth.", "suci.keys.", "suci.lake.s3.",
+            "suci.admin.maker-checker.");                     // turning off the second person is never itself an override row
 
     private final Log log;
 

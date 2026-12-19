@@ -146,15 +146,7 @@ public final class PgAccessControl implements AccessControl {
             if (scope != null) {
                 nodeId(c, scope);
             }
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('role.assign', "
-                    + "jsonb_build_object('principal', ?::text, 'role', ?::text, 'scope', ?::text), ?, ?) RETURNING change_id")) {
-                bind(ps, principalId, roleId, scope == null ? null : scope.toString(), proposedBy,
-                        reason == null || reason.isBlank() ? "(no reason given)" : reason);
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    return (UUID) rs.getObject(1);
-                }
-            }
+            return PgAdminChanges.record(c, new RoleAssignChange(), RoleAssignChange.payload(principalId, roleId, scope), reason, proposedBy);
         });
     }
 
@@ -175,8 +167,9 @@ public final class PgAccessControl implements AccessControl {
                     proposer = rs.getString(4);
                 }
             }
-            if (approvedBy.equals(proposer) || approvedBy.equals(principal)) {
-                throw new AccessException("four eyes: " + approvedBy + (approvedBy.equals(proposer) ? " proposed" : " would receive") + " this role and may not approve it");
+            if (PgPeople.samePerson(c, approvedBy, proposer) || PgPeople.samePerson(c, approvedBy, principal)) {
+                throw new AccessException("four eyes: " + approvedBy + (PgPeople.samePerson(c, approvedBy, proposer) ? " proposed" : " would receive")
+                        + " this role and may not approve it");
             }
             RoleAssignment r = assign(c, principal, role, scope == null ? null : CallNumber.parse(scope), Instant.now(), approvedBy, changeId);
             run(c, "UPDATE admin_changes SET state = 'APPLIED', decided_by = ?, decided_at = now(), applied_at = now() WHERE change_id = ?", approvedBy, changeId);
@@ -257,7 +250,8 @@ public final class PgAccessControl implements AccessControl {
         }
     }
 
-    private static RoleAssignment assign(Connection c, String principalId, String roleId, CallNumber scope, Instant validFrom, String grantedBy,
+    /** Assigns in {@code c}'s transaction (also the role.assign change's apply). */
+    static RoleAssignment assign(Connection c, String principalId, String roleId, CallNumber scope, Instant validFrom, String grantedBy,
             UUID changeId) throws SQLException {
         kind(c, principalId, true);                         // locks the principal: concurrent assignments to it are serialised
         roleLevel(c, roleId);

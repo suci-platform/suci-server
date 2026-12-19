@@ -230,7 +230,7 @@ public final class SuciAdmin {
                 done(call("POST", "/api/v1/admin/roles/assignments", body), null);
             }
             case "end-role" -> done(call("POST", "/api/v1/admin/roles/assignments/" + seg(a.required("ASSIGNMENT_ID")) + "/end", JSON.createObjectNode()), null);
-            case "approve" -> done(call("POST", "/api/v1/admin/roles/changes/" + seg(a.required("CHANGE_ID")) + "/approve", JSON.createObjectNode()), null);
+            case "approve" -> done(call("POST", "/api/v1/admin/changes/" + seg(a.required("CHANGE_ID")) + "/approve", JSON.createObjectNode()), null);
             case "stacks" -> {
                 JsonNode s = call("GET", "/api/v1/stacks" + query("under", a.optionalPositional()), null);
                 show(s, () -> {
