@@ -75,6 +75,16 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Results per search | 10 by default, at most **50** | No | An agent reads a few Editions, not hundreds |
 | Text of an Edition returned to an agent | **20,000 characters** by default, at most **200,000** (`maxChars`); a longer text is marked truncated | No | Fits a model's context; the full Edition is always on the API |
 
+## Graph queries (S9)
+
+| What | Limit | Change it? | Why |
+|---|---|---|---|
+| A query's request body, and its text | **64 KiB**, and **32 KiB** of SPARQL | No | |
+| A query's plan | **48** triple patterns and **1,000** VALUES rows | No | Bounds the SQL one query compiles to |
+| Rows, and time | 1,000 rows and 10 s by default; at most **10,000** rows and **30 s** (MCP: 100 rows by default, at most **500**) | Per query | A cut answer says so (`truncatedBy`) |
+| Queries at once | **2** per caller (429 beyond); **16** per node, shared by everyone | `suci.graph.query.node-concurrency` | One caller cannot take a node's graph |
+| Query forms | SELECT and ASK; GROUP BY, aggregates, MINUS, EXISTS and (until the compiler has them) property paths are refused by name | No | |
+
 ## Audit and the lake
 
 | What | Limit | Change it? | Why |

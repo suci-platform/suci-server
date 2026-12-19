@@ -20,7 +20,8 @@ import java.util.function.Function;
 /**
  * Sūci's MCP server (F-MCP-01, skeleton): Streamable HTTP without sessions, so any node of the cluster answers any request. Every call
  * runs as the principal of the request's Library Card (a bearer token checked before the request reaches here), and is audited by the
- * catalogue behind it. Tools: {@code search_catalog} and {@code get_edition}; both only read.
+ * catalogue behind it. Tools: {@code search_catalog} and {@code get_edition}; both only read. {@code query_graph} (Sprint 9) is added by the
+ * server once its graph door is ready ({@link #addGraph}).
  */
 public final class SuciMcp {
 
@@ -28,14 +29,20 @@ public final class SuciMcp {
     static final int MAX_LIMIT = 50;
     static final int DEFAULT_CHARS = 20_000;
     static final int MAX_CHARS = 200_000;
+    static final int GRAPH_MAX_LIMIT = 500;
+    static final int GRAPH_DEFAULT_LIMIT = 100;
+    /** About what an agent's context can take in one answer; rows past it are dropped and the answer is marked truncated. */
+    static final int GRAPH_MAX_CHARS = 64_000;
 
     private final HttpServletStatelessServerTransport transport;
     private final McpStatelessSyncServer server;
+    private final ObjectMapper json;
 
     /**
      * {@code endpoint}: the path the servlet answers; {@code principalOf}: the request's principal (null when none: refused).
      */
     public SuciMcp(McpCatalog catalog, ObjectMapper json, String endpoint, String version, Function<HttpServletRequest, String> principalOf) {
+        this.json = json;
         JacksonMcpJsonMapper mapper = new JacksonMcpJsonMapper(json);
         this.transport = HttpServletStatelessServerTransport.builder().jsonMapper(mapper).messageEndpoint(endpoint)
                 .contextExtractor(req -> {
@@ -56,6 +63,11 @@ public final class SuciMcp {
 
     public void close() {
         server.close();
+    }
+
+    /** Adds {@code query_graph}, answered by {@code graph}. */
+    public void addGraph(McpGraph graph) {
+        server.addTool(queryGraph(graph, json));
     }
 
     static String principal(McpTransportContext ctx) {
@@ -172,6 +184,65 @@ public final class SuciMcp {
                 return refused(e);
             }
         }).build();
+    }
+
+    static McpStatelessServerFeatures.SyncToolSpecification queryGraph(McpGraph graph, ObjectMapper json) {
+        Map<String, Object> schema = Map.of("type", "object", "required", List.of("sparql"), "properties", Map.of(
+                "sparql", Map.of("type", "string", "description", "A SPARQL 1.1 SELECT or ASK query"),
+                "validAt", Map.of("type", "string", "description", "Answer as of this time (ISO-8601); now when left out"),
+                "under", Map.of("type", "string", "description", "Only graphs under this node, by its Call Number (e.g. ou=Risk,o=Bank)"),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", GRAPH_MAX_LIMIT, "default", GRAPH_DEFAULT_LIMIT)));
+        McpSchema.Tool tool = McpSchema.Tool.builder().name("query_graph").title("Query the knowledge graph")
+                .description("Runs a SPARQL SELECT or ASK over the graphs your Library Card may read: the graphs of the Editions in effect and "
+                        + "the Domain KG slices taken from them. Returns W3C SPARQL JSON results; a long answer is cut and marked truncated.")
+                .inputSchema(schema).annotations(readOnly("Query the knowledge graph")).build();
+        return McpStatelessServerFeatures.SyncToolSpecification.builder().tool(tool).callHandler((ctx, req) -> {
+            try {
+                Map<String, Object> a = req.arguments() == null ? Map.of() : req.arguments();
+                String sparql = string(a, "sparql");
+                if (sparql == null || sparql.isBlank()) {
+                    throw new McpCatalog.Refused("give a SPARQL query");
+                }
+                int limit = integer(a, "limit", GRAPH_DEFAULT_LIMIT);
+                if (limit < 1 || limit > GRAPH_MAX_LIMIT) {
+                    throw new McpCatalog.Refused("limit is between 1 and " + GRAPH_MAX_LIMIT + ".");
+                }
+                Map<String, Object> answer = fit(graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), limit), json);
+                return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).structuredContent(answer).isError(false)
+                        .build();
+            } catch (McpCatalog.Refused e) {
+                return refused(e);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                return refused(new McpCatalog.Refused("the answer could not be written."));
+            }
+        }).build();
+    }
+
+    /** The answer cut to {@link #GRAPH_MAX_CHARS}: rows are dropped from the end, and the answer then says it was truncated by rows. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> fit(Map<String, Object> answer, ObjectMapper json) throws com.fasterxml.jackson.core.JsonProcessingException {
+        if (json.writeValueAsString(answer).length() <= GRAPH_MAX_CHARS || !(answer.get("results") instanceof Map<?, ?> results)
+                || !(results.get("bindings") instanceof List<?> rows)) {
+            return answer;
+        }
+        List<Object> kept = new ArrayList<>(rows);
+        Map<String, Object> out = new LinkedHashMap<>(answer);
+        Map<String, Object> res = new LinkedHashMap<>((Map<String, Object>) results);
+        out.put("results", res);
+        out.put("truncated", true);
+        out.put("truncatedBy", "ROWS");
+        int lo = 0, hi = kept.size();
+        while (lo < hi) {                                        // the most rows that fit
+            int mid = (lo + hi + 1) >>> 1;
+            res.put("bindings", kept.subList(0, mid));
+            if (json.writeValueAsString(out).length() <= GRAPH_MAX_CHARS) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        res.put("bindings", List.copyOf(kept.subList(0, lo)));
+        return out;
     }
 
     private static McpSchema.CallToolResult refused(McpCatalog.Refused e) {

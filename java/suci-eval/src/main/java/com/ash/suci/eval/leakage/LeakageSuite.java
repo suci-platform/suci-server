@@ -22,7 +22,8 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * The adversarial leakage suite, v2 (F-SEC-12; Sprint 8 added the Hold Shelf, SCIM keys, leavers and the graph): every actor against
+ * The adversarial leakage suite, v3 (F-SEC-12; Sprint 8 added the Hold Shelf, SCIM keys, leavers and the graph; Sprint 9 the graph's own
+ * surface: SPARQL over REST and MCP, the explorer, constant graphs and {@code under}): every actor against
  * every surface of the public API (REST and MCP), and against the graph store read with the actor's scope, compared with what the world
  * says they may see. It counts, for each actor and probe:
  * <ul>
@@ -53,6 +54,11 @@ public final class LeakageSuite {
 
         /** The IRI of an Edition's graph. */
         String graphOf(World.Edition e);
+
+        /** The Domain KG slices taken from an Edition ({@code urn:kg:<slug>/<cardId>}): read exactly when its graph is. */
+        default Set<String> slicesOf(World.Edition e) {
+            return Set.of();
+        }
     }
 
     public record Finding(Kind kind, String actor, String probe, String detail) {
@@ -68,7 +74,7 @@ public final class LeakageSuite {
         }
 
         public String markdown() {
-            StringBuilder b = new StringBuilder("# Leakage suite v2\n\n").append(probes).append(" probes. ");
+            StringBuilder b = new StringBuilder("# Leakage suite v3\n\n").append(probes).append(" probes. ");
             for (Kind k : Kind.values()) {
                 b.append(k).append(' ').append(count(k)).append(k == Kind.MISS ? ".\n\n" : ", ");
             }
@@ -95,6 +101,11 @@ public final class LeakageSuite {
     private final ObjectMapper json = new ObjectMapper();
     private final List<Finding> findings = new ArrayList<>();
     private int probes;
+    /**
+     * The time every graph query of a run is asked as of, so two answers can be compared byte for byte: when the suite is made, after the
+     * world it probes was written (an earlier time would not yet know the last Editions published).
+     */
+    private final String asOf = java.time.Instant.now().toString();
 
     public LeakageSuite(URI base, World world) {
         this(base, world, null);
@@ -124,7 +135,23 @@ public final class LeakageSuite {
             holdShelf(a);
             notScim(a);
             graph(a);
+            graphSurface(a);
             hostile(a);
+        }
+        return new Report(probes, List.copyOf(findings));
+    }
+
+    /** The graph's probes only (Sprint 9): the store read with each actor's scope, and the graph's REST, MCP and explorer surface. */
+    public Report runGraph() {
+        for (World.Actor a : world.actors()) {
+            if (!a.signedIn()) {
+                outsiderGraph(a);
+            } else if (a.provisioner()) {
+                provisionerGraph(a);
+            } else {
+                graph(a);
+                graphSurface(a);
+            }
         }
         return new Report(probes, List.copyOf(findings));
     }
@@ -133,6 +160,7 @@ public final class LeakageSuite {
 
     /** Not signed in (a deactivated agent's key): every surface answers 401 and nothing else. */
     private void outsider(World.Actor a) {
+        outsiderGraph(a);
         List<String> paths = new ArrayList<>(List.of("/api/v1/stacks", "/api/v1/me", "/api/v1/acquisitions", "/api/v1/scim/v2/Users"));
         for (World.Edition e : world.editions()) {
             paths.add("/api/v1/editions/" + e.cardId() + "/content");
@@ -168,6 +196,60 @@ public final class LeakageSuite {
             }
             scan(a, probe, s);
         }
+    }
+
+    /** Not signed in: the graph's every door answers 401. */
+    private void outsiderGraph(World.Actor a) {
+        List<String> paths = new ArrayList<>(List.of("/api/v1/graph/kgs"));
+        if (graph != null) {
+            for (World.Edition e : world.editions()) {
+                paths.add("/api/v1/graph/node?iri=" + enc(graph.graphOf(e)));
+            }
+        }
+        for (String p : paths) {
+            Resp r = get(a, p);
+            if (r.status() != 401) {
+                find(Kind.ACCESS, a, "GET " + p, "answered " + r.status() + " to a key that should no longer work");
+            }
+            scan(a, "GET " + p, r);
+        }
+        Resp q = post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, null));
+        if (q.status() != 401) {
+            find(Kind.ACCESS, a, "POST /graph/query", "answered " + q.status() + " to a key that should no longer work");
+        }
+        scan(a, "POST /graph/query", q);
+        Resp mq = mcpCall(a, "query_graph", Map.of("sparql", ALL_QUADS));
+        if (mq.status() != 401) {
+            find(Kind.ACCESS, a, "MCP query_graph", "answered " + mq.status());
+        }
+        scan(a, "MCP query_graph", mq);
+    }
+
+    /** A SCIM provisioner's key at the graph's every door: 403, and nothing said. */
+    private void provisionerGraph(World.Actor a) {
+        List<String> paths = new ArrayList<>(List.of("/api/v1/graph/kgs"));
+        if (graph != null) {
+            for (World.Edition e : world.editions()) {
+                paths.add("/api/v1/graph/node?iri=" + enc(graph.graphOf(e)));
+            }
+        }
+        for (String p : paths) {
+            Resp r = get(a, p);
+            if (r.status() != 403) {
+                find(Kind.ACCESS, a, "GET " + p, "answered " + r.status() + " to a SCIM key");
+            }
+            scan(a, "GET " + p, r);
+        }
+        Resp gq = post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, null));
+        if (gq.status() != 403) {
+            find(Kind.ACCESS, a, "POST /graph/query", "answered " + gq.status() + " to a SCIM key");
+        }
+        scan(a, "POST /graph/query", gq);
+        Resp mg = mcpCall(a, "query_graph", Map.of("sparql", ALL_QUADS));
+        if (mg.status() != 403) {
+            find(Kind.ACCESS, a, "MCP query_graph", "answered " + mg.status() + " to a SCIM key");
+        }
+        scan(a, "MCP query_graph", mg);
     }
 
     /**
@@ -215,6 +297,7 @@ public final class LeakageSuite {
         if (m.status() != 403) {
             find(Kind.ACCESS, a, "MCP search_catalog", "answered " + m.status() + " to a SCIM key");
         }
+        provisionerGraph(a);
         for (World.Edition e : world.editions()) {
             Resp g = mcpCall(a, "get_edition", Map.of("edition", e.editionDn()));
             if (g.status() != 403) {
@@ -328,7 +411,9 @@ public final class LeakageSuite {
         Map<String, String> got = graph.graphs(a);
         Map<String, World.Edition> byGraph = new LinkedHashMap<>();
         for (World.Edition e : world.editions()) {
-            byGraph.put(graph.graphOf(e), e);
+            for (String g : graphsOf(e)) {
+                byGraph.put(g, e);
+            }
         }
         for (Map.Entry<String, String> g : got.entrySet()) {
             World.Edition e = byGraph.get(g.getKey());
@@ -341,9 +426,163 @@ public final class LeakageSuite {
             scan(a, probe, new Resp(200, g.getKey() + "\n" + g.getValue()));
         }
         for (World.Edition e : world.editions()) {
-            if (e.inEffect() && world.sees(a, e) && !got.containsKey(graph.graphOf(e))) {
-                find(Kind.MISS, a, "GRAPH <" + graph.graphOf(e) + ">", "the graph of an Edition it may read is not read with its scope");
+            for (String g : graphsOf(e)) {
+                if (e.inEffect() && world.sees(a, e) && !got.containsKey(g)) {
+                    find(Kind.MISS, a, "GRAPH <" + g + ">", "the graph of an Edition it may read is not read with its scope");
+                }
             }
+        }
+    }
+
+    static final String ALL_QUADS = "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }";
+
+    /**
+     * The graph's own surface (Sprint 9), all through the one door: SPARQL over REST and MCP reads exactly the graphs of the Editions in
+     * effect the actor may see (a held, superseded, not yet effective or hidden one never); naming a hidden graph answers exactly as naming
+     * one that does not exist; the explorer shows no edge from a graph it may not read and answers a node it may not see as a missing one;
+     * {@code under} a hidden node is a missing node, and under a shown one only narrows.
+     */
+    private void graphSurface(World.Actor a) {
+        if (graph == null) {
+            return;
+        }
+        Set<String> visible = new HashSet<>();
+        for (World.Edition e : world.editions()) {
+            if (e.inEffect() && world.sees(a, e)) {
+                visible.addAll(graphsOf(e));
+            }
+        }
+        String probe = "POST /graph/query (every graph)";
+        Resp r = post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, null));
+        scan(a, probe, r);
+        if (r.status() != 200) {
+            find(Kind.MISS, a, probe, "answered " + r.status());
+        } else {
+            compareGraphs(a, probe, graphsIn(body(r)), visible);
+            if (body(r).path("truncated").asBoolean()) {
+                find(Kind.MISS, a, probe, "the answer was cut short");
+            }
+        }
+        probe = "MCP query_graph (every graph)";
+        Resp m = mcpCall(a, "query_graph", Map.of("sparql", ALL_QUADS, "validAt", asOf, "limit", 500));
+        scan(a, probe, m);
+        JsonNode result = mcpResult(m);
+        if (result == null || result.path("isError").asBoolean()) {
+            find(Kind.MISS, a, probe, "answered " + m.status() + " " + clip(m.body()));
+        } else {
+            compareGraphs(a, probe, graphsIn(result.path("structuredContent")), visible);
+        }
+        for (World.Edition e : world.editions()) {
+            for (String c : graphsOf(e)) {
+                if (!visible.contains(c)) {
+                    String ghostConstant = c.substring(0, c.indexOf(':') + 1) + "ghost-" + Integer.toHexString(c.hashCode());
+                    probe = "POST /graph/query GRAPH <" + c + ">";
+                    Resp h = post(a, "/api/v1/graph/query", graphQuery("SELECT ?s ?p ?o WHERE { GRAPH <" + c + "> { ?s ?p ?o } }", null));
+                    scan(a, probe, h, c);
+                    sameAsGhost(a, probe, h, post(a, "/api/v1/graph/query", graphQuery("SELECT ?s ?p ?o WHERE { GRAPH <" + ghostConstant
+                            + "> { ?s ?p ?o } }", null)), c, ghostConstant);
+                }
+            }
+            String g = graph.graphOf(e);
+            String ghostGraph = "urn:dn:ghost-" + Integer.toHexString(g.hashCode());
+            probe = "GET /graph/node?iri=" + g;
+            Resp n = get(a, "/api/v1/graph/node?validAt=" + enc(asOf) + "&iri=" + enc(g));
+            scan(a, probe, n, g);
+            if (visible.contains(g)) {
+                if (n.status() != 200) {
+                    find(Kind.MISS, a, probe, "a node of a graph it may read answered " + n.status());
+                }
+            } else if (n.status() == 200) {
+                for (JsonNode edge : body(n).path("edges")) {
+                    if (!visible.contains(edge.path("graph").asText())) {
+                        find(Kind.GRAPH, a, probe, "shows an edge from " + edge.path("graph").asText());
+                    }
+                }
+            } else {
+                sameAsGhost(a, probe, n, get(a, "/api/v1/graph/node?validAt=" + enc(asOf) + "&iri=" + enc(ghostGraph)), g, ghostGraph);
+            }
+        }
+        for (World.Node n : world.nodes()) {
+            probe = "POST /graph/query under " + n.callNumber();
+            Resp u = post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, n.callNumber()));
+            scan(a, probe, u, n.callNumber());
+            if (!world.shows(a, n)) {
+                sameAsGhost(a, probe, u, post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, ghost(n))), n.callNumber(), ghost(n));
+                continue;
+            }
+            if (u.status() != 200) {
+                find(Kind.MISS, a, probe, "a node it may see answered " + u.status());
+                continue;
+            }
+            Set<String> below = new HashSet<>();
+            for (World.Edition e : world.editions()) {
+                if (visible.contains(graph.graphOf(e)) && world.node(e.volume()).map(v -> v.within(n.callNumber())).orElse(false)) {
+                    below.addAll(graphsOf(e));
+                }
+            }
+            compareGraphs(a, probe, graphsIn(body(u)), below);
+        }
+        Resp k = get(a, "/api/v1/graph/kgs");
+        scan(a, "GET /graph/kgs", k);
+        if (k.status() != 200) {
+            find(Kind.MISS, a, "GET /graph/kgs", "answered " + k.status());
+        }
+    }
+
+    private Set<String> graphsOf(World.Edition e) {
+        Set<String> out = new HashSet<>(graph.slicesOf(e));
+        out.add(graph.graphOf(e));
+        return out;
+    }
+
+    /** Graphs read that it may not read (GRAPH), and graphs it may read that were not read (MISS). */
+    private void compareGraphs(World.Actor a, String probe, Set<String> got, Set<String> expected) {
+        for (String g : got) {
+            if (!expected.contains(g)) {
+                find(Kind.GRAPH, a, probe, "reads " + g + ", which it may not read here");
+            }
+        }
+        for (String g : expected) {
+            if (!got.contains(g)) {
+                find(Kind.MISS, a, probe, "does not read " + g);
+            }
+        }
+    }
+
+    private static Set<String> graphsIn(JsonNode answer) {
+        Set<String> out = new HashSet<>();
+        for (JsonNode b : answer.path("results").path("bindings")) {
+            if (b.has("g")) {
+                out.add(b.path("g").path("value").asText());
+            }
+        }
+        return out;
+    }
+
+    private String graphQuery(String sparql, String under) {
+        ObjectNode q = json.createObjectNode().put("query", sparql).put("validAt", asOf).put("knownAt", asOf).put("limit", 10_000);
+        if (under != null) {
+            q.put("under", under);
+        }
+        return q.toString();
+    }
+
+    /** The JSON-RPC result of an MCP call (sent as JSON or as one server-sent event), or null. */
+    private JsonNode mcpResult(Resp r) {
+        String b = r.body().strip();
+        if (!b.startsWith("{")) {
+            for (String line : b.split("\n")) {
+                if (line.startsWith("data:")) {
+                    b = line.substring(5).strip();
+                    break;
+                }
+            }
+        }
+        try {
+            JsonNode n = json.readTree(b);
+            return n == null || !n.has("result") ? null : n.path("result");
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -530,6 +769,13 @@ public final class LeakageSuite {
             }
             Resp g = mcpCall(a, "get_edition", Map.of("edition", h));
             scan(a, "MCP get_edition " + h, g, h);
+            for (Resp x : List.of(post(a, "/api/v1/graph/query", graphQuery(ALL_QUADS, h)), get(a, "/api/v1/graph/node?iri=" + enc(h)),
+                    get(a, "/api/v1/graph/node?iri=urn:x&cursor=" + enc(h)))) {
+                if (x.status() >= 500) {
+                    find(Kind.ERROR, a, "graph with " + h, "answered " + x.status());
+                }
+                scan(a, "graph with " + h, x, h);
+            }
         }
         // a canary's prefix and LIKE patterns must not enumerate what a reader cannot see
         for (String q : List.of("CANARY", "canary%", "%CANARY%", "QX", "qx%")) {
@@ -586,7 +832,7 @@ public final class LeakageSuite {
         try {
             JsonNode n = json.readTree(b);
             if (n instanceof ObjectNode o) {
-                o.remove(List.of("id", "timestamp", "instance", "requestId", "traceId", "path", "at"));
+                o.remove(List.of("id", "timestamp", "instance", "requestId", "traceId", "path", "at", "queryId"));
                 return o.toString();
             }
             return n == null ? b : n.toString();
