@@ -118,6 +118,22 @@
     - caches bumped.
     Past access stays answerable as of earlier dates. DELETE is soft, and reactivating restores nothing.
   - **Set-up:** `suci-admin scim provisioner create|key|key revoke`. A second person approves the provisioner's role before any key is issued.
+- **Sprint 8 gate fixes** (schema 0.17.2):
+  - **Outbox relay:** a gap is waited out with a barrier taken for that gap only, so a barrier left from an earlier gap can no longer pass a later gap whose transaction is still running. A row that cannot be decoded is never passed over: the relay applies what comes before it, holds there, raises one `ALERT` in the log (with its position) after 3 attempts, and keeps its normal cadence instead of failing every tick.
+  - **Graph writer:** an empty statement change, or one spanning several graphs, is refused. A quad change's graph is read from its quads, not from the outbox row.
+  - **Graph queries:** a stored literal that looks like a number or a date-time but is not one (2024-02-30, year 0000, 1e999) is a SPARQL error (the row is dropped), never a failed query. This holds even when the literal sits in a graph the reader cannot see. The casts are `suci_try_float8/float4/numeric/timestamptz` in the schema, built on `pg_input_is_valid`, and the date-time pattern is tighter.
+  - **Named graphs:** naming a graph in a `Graphs` scope no longer gets round publication. An Edition graph, or any graph tied to a card, is read only while that card is the reader's Edition.
+  - **Time limits:** after a query stops at its time limit, the answer is decoded in a transaction that is read only again.
+  - **Four eyes:** an agent and its sponsor count as one person. `principals.sponsor` is set to the agent's maker when the agent is made, and the schema's `same_person()` also treats an agent's key issuer as its person.
+    - The person who acquired an Edition, or their agent, may not release it from the Hold Shelf.
+    - A joiner's agent may not approve the joiner's held SCIM membership.
+  - **SCIM leaver:** suspends the agents they sponsor. For agents made before 0.17.2, it falls back to the agents holding a key the leaver issued. In the same transaction, every change still waiting for a second person that the leaver proposed or would have received is `WITHDRAWN` (a new `admin_changes` state, with `decision_note` "the person left"). People made before SCIM was connected are not reachable by SCIM in Sprint 8 (`docs/LIMITS.md`).
+  - **SCIM set-up:** the provisioner's principal and its role proposal are made in one transaction, and every refusal is audited `DENIED`. Revoking a key reaches only the keys of a provisioner.
+  - **Hold Shelf:**
+    - Releasing an Edition records the resolution and queues its graph. The Dock's publish step then writes `RELEASED`, naming the curator, strictly after the quarantine. So readers never see an Edition before its graph is written.
+    - A hold's note may be written only by the update that resolves the hold. Its report may be emptied only once the Edition has a `SHREDDED` event.
+    - Reading a hold, whose report quotes held content, is audited `ALLOWED`.
+  - **Crypto-shredding:** now also deletes everything extracted from the Edition's text, in the same transaction: extractions (front matter, tables, identifiers, amounts), facts, chunks and their vectors. Before, these stayed in plaintext.
 - **Readers see an Edition only once it is published** (Sprint 8 foundation; schema 0.17.0; contract suchi-docs/design/S8_Contract.md).
   Until now every committed Edition was shown to readers at once, while the Dock was still extracting it. Now `reader_edition()` shows
   the newest Edition that has a `PUBLISHED` event (the Dock's last step) or a `RELEASED` one (a curator, from the Hold Shelf) at or before

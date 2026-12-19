@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.17.1');
+INSERT INTO schema_info (version) VALUES ('0.17.2');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -70,7 +70,13 @@ CREATE TABLE principals (
   user_name     TEXT,                                 -- SCIM userName; unique ignoring case, as RFC 7643 makes it (index below)
   email         TEXT,                                 -- the primary of SCIM emails
   scim_version  BIGINT NOT NULL DEFAULT 0,            -- bumped on every SCIM change (the resource's meta.version)
-  provisioned_by TEXT);                               -- the SERVICE principal whose key made or last changed it through SCIM
+  provisioned_by TEXT,                                -- the SERVICE principal whose key made or last changed it through SCIM
+  -- The person answerable for an agent (Sprint 8 gate fixes): set when the agent is made, to its maker. Four-eyes checks treat an agent
+  -- and its sponsor as one person, and a sponsor who leaves takes their agents with them. Null for everyone but agents (and for agents made
+  -- before 0.17.2, whose key issuers stand in for it).
+  sponsor       TEXT REFERENCES principals(principal_id),
+  CHECK (sponsor IS NULL OR (kind = 'AGENT' AND sponsor <> principal_id)));
+CREATE INDEX principals_sponsor ON principals (sponsor) WHERE sponsor IS NOT NULL;
 CREATE UNIQUE INDEX principals_user_name ON principals (lower(user_name)) WHERE user_name IS NOT NULL;
 
 -- Sign-in (as Drishti's server keeps it): local passwords for development and break-glass accounts (production signs in through the
@@ -122,6 +128,18 @@ CREATE TABLE access_keys (
   CHECK (expires_at > created_at),
   CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)));
 CREATE INDEX access_keys_principal ON access_keys (principal_id);
+
+-- The people behind a principal (Sprint 8 gate fixes): the principal itself and, for an agent, its sponsor and whoever issued it a key.
+-- Two principals are the same person for four eyes when they share anyone behind them: an agent may not release what its sponsor uploaded,
+-- nor approve its sponsor's membership, and the other way round.
+CREATE FUNCTION people_behind(p TEXT) RETURNS SETOF TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT p
+  UNION SELECT a.sponsor FROM principals a WHERE a.principal_id = p AND a.kind = 'AGENT' AND a.sponsor IS NOT NULL
+  UNION SELECT k.created_by FROM principals a JOIN access_keys k ON k.principal_id = a.principal_id WHERE a.principal_id = p AND a.kind = 'AGENT'
+$$;
+CREATE FUNCTION same_person(a TEXT, b TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT a = b OR EXISTS (SELECT 1 FROM people_behind(a) x JOIN people_behind(b) y ON x = y)
+$$;
 
 -- Group membership, bitemporal (a leaver's memberships end at once, and the past stays answerable)
 CREATE TABLE group_members (
@@ -266,10 +284,13 @@ CREATE TABLE admin_changes (
   proposed_by   TEXT NOT NULL REFERENCES principals(principal_id),
   proposed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   reason        TEXT NOT NULL,
-  state         TEXT NOT NULL DEFAULT 'PROPOSED' CHECK (state IN ('PROPOSED','APPROVED','REJECTED','APPLIED','EXPIRED')),
+  -- WITHDRAWN (0.17.2): nobody decided it; the person who proposed it, or would have received it, left first (decision_note says so)
+  state         TEXT NOT NULL DEFAULT 'PROPOSED' CHECK (state IN ('PROPOSED','APPROVED','REJECTED','APPLIED','EXPIRED','WITHDRAWN')),
   decided_by    TEXT REFERENCES principals(principal_id),
   decided_at    TIMESTAMPTZ,
   applied_at    TIMESTAMPTZ,
+  decision_note TEXT,
+  CHECK (state <> 'WITHDRAWN' OR (decided_by IS NULL AND decided_at IS NOT NULL AND decision_note IS NOT NULL)),
   CHECK (decided_by IS NULL OR decided_by <> proposed_by));    -- four eyes
 
 -- The audit log: every admin action and access decision; append-only, sealed into the Merkle log like receipts
@@ -485,8 +506,8 @@ CREATE TABLE saga_steps (
 -- The Hold Shelf (Sprint 8): an Edition the Dock's validate step refused (SHACL violations, a class no bound ontology declares, front matter
 -- that cannot be read) waits here, unseen by readers (reader_edition needs PUBLISHED or RELEASED), until a curator validates it again,
 -- releases it or withdraws it. At most one open hold per card. A row is evidence: once written, only the resolution (resolved_at,
--- resolution, resolved_by, together) and the note may be filled in, each once; and shredding the Edition empties report_ttl (the report
--- quotes its content), keeping report_sha256 as the proof. Never deleted.
+-- resolution, resolved_by, together, with the note in the same change) may be filled in, once; and shredding the Edition (a SHREDDED event
+-- first) empties report_ttl (the report quotes its content), keeping report_sha256 as the proof. Never deleted.
 CREATE TABLE hold_shelf (
   hold_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   card_id        UUID NOT NULL REFERENCES catalog_cards(card_id),
@@ -501,7 +522,8 @@ CREATE TABLE hold_shelf (
   resolved_by    TEXT,
   note           TEXT,                                 -- the releaser's or withdrawer's reason
   CHECK ((resolved_at IS NULL) = (resolution IS NULL) AND (resolved_at IS NULL) = (resolved_by IS NULL)),
-  CHECK (resolved_at IS NULL OR resolved_at >= held_at));
+  CHECK (resolved_at IS NULL OR resolved_at >= held_at),
+  CHECK (note IS NULL OR resolved_at IS NOT NULL));
 CREATE UNIQUE INDEX hold_shelf_open ON hold_shelf (card_id) WHERE resolved_at IS NULL;
 CREATE INDEX hold_shelf_card ON hold_shelf (card_id, held_at);
 
@@ -513,8 +535,12 @@ BEGIN
   END IF;
   o := to_jsonb(OLD); n := to_jsonb(NEW);
   IF (OLD.resolved_at IS NOT NULL AND (n -> 'resolved_at', n -> 'resolution', n -> 'resolved_by') IS DISTINCT FROM (o -> 'resolved_at', o -> 'resolution', o -> 'resolved_by'))
-     OR (OLD.note IS NOT NULL AND NEW.note IS DISTINCT FROM OLD.note)
+     -- the note is the resolver's reason: written by the update that resolves, never before or after it
+     OR (NEW.note IS DISTINCT FROM OLD.note AND NOT (OLD.resolved_at IS NULL AND NEW.resolved_at IS NOT NULL))
      OR (OLD.report_ttl IS NULL AND NEW.report_ttl IS NOT NULL)
+     -- the report quotes the Edition: it is emptied only because the Edition was shredded, never to hide it
+     OR (OLD.report_ttl IS NOT NULL AND NEW.report_ttl IS NULL
+         AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = OLD.card_id AND e.kind = 'SHREDDED'))
      OR (NEW.report_ttl IS NOT NULL AND NEW.report_ttl <> OLD.report_ttl)
      OR (n - 'resolved_at' - 'resolution' - 'resolved_by' - 'note' - 'report_ttl') <> (o - 'resolved_at' - 'resolution' - 'resolved_by' - 'note' - 'report_ttl') THEN
     RAISE EXCEPTION 'suci: a hold is only resolved, noted or emptied by shredding, once' USING ERRCODE = 'insufficient_privilege';
@@ -758,6 +784,31 @@ CREATE TABLE graph_outbox (
   -- rows whose transaction is older than every one still running (tx_id < pg_snapshot_xmin(pg_current_snapshot())), and never skips one.
   tx_id        xid8 NOT NULL DEFAULT pg_current_xact_id(),
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- Non-throwing casts for the graph query compiler (Sprint 8 gate fixes). A stored literal whose lexical form passes the compiler's pattern
+-- but is not a value (2024-02-30T10:00:00Z, 1e999) reads as NULL, a SPARQL error, instead of failing the query: a query must never fail
+-- because of a value, least of all one in a graph the reader cannot see (the planner may test it before applying the scope). The float and
+-- numeric ones are IMMUTABLE so a constant folds safely at plan time; timestamptz input depends on settings, so STABLE.
+CREATE FUNCTION suci_try_float8(t TEXT) RETURNS FLOAT8 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  IF pg_input_is_valid(t, 'float8') THEN RETURN t::float8; END IF;
+  RETURN NULL;
+END $$;
+CREATE FUNCTION suci_try_float4(t TEXT) RETURNS FLOAT4 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  IF pg_input_is_valid(t, 'float4') THEN RETURN t::float4; END IF;
+  RETURN NULL;
+END $$;
+CREATE FUNCTION suci_try_numeric(t TEXT) RETURNS NUMERIC LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  IF pg_input_is_valid(t, 'numeric') THEN RETURN t::numeric; END IF;
+  RETURN NULL;
+END $$;
+CREATE FUNCTION suci_try_timestamptz(t TEXT) RETURNS TIMESTAMPTZ LANGUAGE plpgsql STABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  IF pg_input_is_valid(t, 'timestamptz') THEN RETURN t::timestamptz; END IF;
+  RETURN NULL;
+END $$;
 
 -- How far each graph store has applied the outbox (one row per provider in use)
 CREATE TABLE graph_positions (

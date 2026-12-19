@@ -73,7 +73,7 @@ public final class PgGraphReader implements GraphReader {
                 }
                 truncated = true;                 // stopped at the time limit: what was read is the partial answer
                 c.rollback();
-                setLimits(c, l);
+                begin(c, l);                      // the decoding transaction is as read-only as the one the timeout ended
             }
             Set<Long> ids = new HashSet<>();
             for (Long[] r : rows) {
@@ -148,10 +148,7 @@ public final class PgGraphReader implements GraphReader {
             c.setAutoCommit(false);
             c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             try {
-                try (Statement st = c.createStatement()) {
-                    st.execute("SET TRANSACTION READ ONLY");
-                }
-                setLimits(c, limits);
+                begin(c, limits);
                 return work.run(c);
             } finally {
                 c.rollback();
@@ -167,6 +164,14 @@ public final class PgGraphReader implements GraphReader {
             LOG.log(System.Logger.Level.ERROR, "Graph query " + id + " failed", e);
             throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph query failed; its id in the server log is " + id + ".");
         }
+    }
+
+    /** Starts a reader's transaction: read only, with the caller's limits. */
+    private static void begin(Connection c, QueryLimits limits) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET TRANSACTION READ ONLY");
+        }
+        setLimits(c, limits);
     }
 
     private static void setLimits(Connection c, QueryLimits limits) throws SQLException {

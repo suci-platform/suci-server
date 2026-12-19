@@ -111,11 +111,13 @@ public class PeopleController {
         if (people.person(req.id()).isPresent()) {
             throw new SuciException(ErrorCode.CONFLICT, "there is a principal " + req.id() + " already");
         }
-        access.addPrincipal(req.id(), kind, req.name().strip());
-        if (library != null) {
-            people.setLibrary(req.id(), library.toString());
+        // an agent is answerable to the person who made it: its sponsor, recorded with it
+        String sponsor = kind == PrincipalKind.AGENT ? who : null;
+        if (!people.add(req.id(), kind.name(), req.name().strip(), library == null ? null : library.toString(), sponsor)) {
+            throw new SuciException(ErrorCode.CONFLICT, "there is a principal " + req.id() + " already");
         }
-        audit.record(who, "principal.add", kind + " " + req.id() + (library == null ? "" : " in " + library), "ALLOWED", false);
+        audit.record(who, "principal.add", kind + " " + req.id() + (library == null ? "" : " in " + library)
+                + (sponsor == null ? "" : " sponsored by " + sponsor), "ALLOWED", false);
         return ResponseEntity.status(HttpStatus.CREATED).body(view(person(req.id())));
     }
 

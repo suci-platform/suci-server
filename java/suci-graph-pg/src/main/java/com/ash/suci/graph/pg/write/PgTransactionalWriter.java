@@ -156,12 +156,12 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
             case GraphChange.AddQuads a -> {
                 kind = "ADD_QUADS";
-                graphIri = a.quads().isEmpty() ? "" : a.quads().getFirst().graph().value();
+                graphIri = oneGraph(a.quads(), "add");
                 quads = a.quads();
             }
             case GraphChange.RemoveQuads r -> {
                 kind = "REMOVE_QUADS";
-                graphIri = r.quads().isEmpty() ? "" : r.quads().getFirst().graph().value();
+                graphIri = oneGraph(r.quads(), "remove");
                 quads = r.quads();
             }
             case GraphChange.DropGraph d -> {
@@ -190,6 +190,23 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             case GraphChange.DropGraph d -> drop(c, d.graph());
         }
         return position;
+    }
+
+    /**
+     * The one graph a quad change touches. An empty change has no graph to record, and a change across graphs would be recorded in the
+     * outbox under one graph only (its shredding and its relay are per graph), so both are refused.
+     */
+    private static String oneGraph(List<Quad> quads, String verb) {
+        if (quads == null || quads.isEmpty()) {
+            throw new GraphException(GraphException.Kind.INVALID, "A change to " + verb + " statements needs at least one statement.");
+        }
+        String graph = quads.getFirst().graph().value();
+        for (Quad q : quads) {
+            if (!q.graph().value().equals(graph)) {
+                throw new GraphException(GraphException.Kind.INVALID, "A change to " + verb + " statements touches one graph only.");
+            }
+        }
+        return graph;
     }
 
     private static Long claim(Connection c, String changeId, String kind, String graph, byte[] body) throws SQLException {

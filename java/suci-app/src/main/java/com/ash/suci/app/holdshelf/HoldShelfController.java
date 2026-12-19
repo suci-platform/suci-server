@@ -14,6 +14,7 @@ import com.ash.suci.core.CallNumber;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.persistence.PgHoldShelf;
+import com.ash.suci.persistence.PgPeople;
 import com.ash.suci.persistence.PgStacks;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * The Hold Shelf (Sprint 8): Editions the Dock's SHACL gate refused, with the report that says why. Reviewing (the list, a hold, validating
  * it again) needs holdshelf.review at the Edition's Volume; releasing it to readers or withdrawing it needs holdshelf.release there, and
- * the person releasing must not be the one who acquired it (four eyes). A hold the caller may not review answers 404, as a node they cannot
+ * the person releasing must not be the one who acquired it (four eyes: an agent and its sponsor count as one person). A hold the caller may not review answers 404, as a node they cannot
  * see does, so its existence does not leak; lists and counts include only holds the caller may review. Every change, and every refusal, is
  * audited ALLOWED, DENIED or FAILED. A resolved hold is evidence and still answers, with nothing left to do.
  */
@@ -53,9 +54,10 @@ public class HoldShelfController {
     private final Authority authority;
     private final Entitlements entitlements;
     private final PgAudit audit;
+    private final PgPeople people;
 
     public HoldShelfController(PgHoldShelf shelf, DockService dock, EditionService editions, PgStacks stacks, Authority authority,
-            Entitlements entitlements, PgAudit audit) {
+            Entitlements entitlements, PgAudit audit, PgPeople people) {
         this.shelf = shelf;
         this.dock = dock;
         this.editions = editions;
@@ -63,6 +65,7 @@ public class HoldShelfController {
         this.authority = authority;
         this.entitlements = entitlements;
         this.audit = audit;
+        this.people = people;
     }
 
     /** The open holds at or under a node that the caller may review, newest first. */
@@ -90,12 +93,18 @@ public class HoldShelfController {
         return out;
     }
 
-    /** One hold: its report, the bindings it was validated against, and how it was resolved (if it was). */
+    /**
+     * One hold: its report, the bindings it was validated against, and how it was resolved (if it was). The report quotes the held Edition's
+     * content, which no reader may see, so reading it is audited as reading the Edition would be.
+     */
     @GetMapping("/api/v1/holdshelf/{holdId}")
     public Map<String, Object> one(@PathVariable("holdId") String holdId, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         PgHoldShelf.Hold h = reviewable(who, holdId, null);
-        return full(h, who);
+        Map<String, Object> out = full(h, who);
+        audit.record(who, "holdshelf.read", h.editionDn() + " (hold " + h.holdId() + ")" + (h.reportTtl() == null ? "" : ": report read"), "ALLOWED",
+                false);
+        return out;
     }
 
     /** Validates the Edition again against the bindings in force now: a pass resolves the hold REVALIDATED and the Dock goes on. */
@@ -169,7 +178,7 @@ public class HoldShelfController {
             audit.record(who, action, target, "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs " + RELEASE + " over " + h.volume() + ".");
         }
-        if (resolution.equals("RELEASED") && who.equals(h.acquiredBy())) {
+        if (resolution.equals("RELEASED") && samePerson(who, h)) {
             audit.record(who, action, target + ": the acquirer may not release their own Edition", "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "the person who acquired an Edition may not release it; another curator must.");
         }
@@ -231,7 +240,12 @@ public class HoldShelfController {
     }
 
     private boolean mayRelease(String who, PgHoldShelf.Hold h) {
-        return h.open() && authority.holds(who, RELEASE, h.volume()) && !who.equals(h.acquiredBy());
+        return h.open() && authority.holds(who, RELEASE, h.volume()) && !samePerson(who, h);
+    }
+
+    /** Whether the caller is the Edition's acquirer, or one of them is an agent the other sponsors or issued a key to. */
+    private boolean samePerson(String who, PgHoldShelf.Hold h) {
+        return who.equals(h.acquiredBy()) || people.samePerson(who, h.acquiredBy());
     }
 
     private Map<String, Object> full(PgHoldShelf.Hold h, String who) {

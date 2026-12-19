@@ -115,6 +115,52 @@ public final class PgPeople {
         }
     }
 
+    /**
+     * Adds a principal in one statement: its Library (null: the platform) and, for an agent, its sponsor (the person who made it, answerable
+     * for it: four eyes treats them as one person, and the agent is suspended when they leave). False when the id is taken.
+     */
+    public boolean add(String id, String kind, String name, String library, String sponsor) {
+        if (sponsor != null && !"AGENT".equals(kind)) {
+            throw new Refused("only an agent has a sponsor");
+        }
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("INSERT INTO principals (principal_id, kind, display_name, library, "
+                + "sponsor) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
+            bind(ps, id, kind, name, library, sponsor);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Whether two principals are one person for four eyes: the same principal, or one is an agent that the other sponsors or issued a key to
+     * (or both are agents of one person). The rule is the schema's {@code same_person}.
+     */
+    public boolean samePerson(String a, String b) {
+        return samePerson(ds, a, b);
+    }
+
+    static boolean samePerson(DataSource ds, String a, String b) {
+        try (Connection c = ds.getConnection()) {
+            return samePerson(c, a, b);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    static boolean samePerson(Connection c, String a, String b) throws SQLException {
+        if (a == null || b == null) {
+            return false;
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT same_person(?, ?)")) {
+            bind(ps, a, b);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
     /** The Library a principal belongs to (its administrators manage it). */
     public void setLibrary(String id, String library) {
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("UPDATE principals SET library = ? WHERE principal_id = ?")) {

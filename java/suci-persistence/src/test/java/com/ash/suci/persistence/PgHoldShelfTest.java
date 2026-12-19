@@ -143,14 +143,24 @@ class PgHoldShelfTest {
     }
 
     @Test
-    void releaseEndsTheQuarantineStrictlyLaterAndOnlyOnce() throws Exception {
+    void releaseQueuesTheGraphAndThePublishStepEndsTheQuarantineStrictlyLaterOnlyOnce() throws Exception {
+        UUID[] first = acquisition(VOLUME);
+        publish(first[1]);
         UUID[] h = held(VOLUME);
         assertTrue(shelf.released(h[2], "cora", "reviewed: the owner is named in the body"));
         assertFalse(shelf.released(h[2], "cora", "again and again"), "resolved once");
         assertFalse(shelf.withdrawn(h[2], "cora", "too late for that"));
+        // the release is recorded, but the Edition has no graph yet: readers stay on the one before until the publish step
+        assertNull(one("SELECT kind FROM edition_events WHERE card_id = '" + h[1] + "' AND kind = 'RELEASED'"), "not readable before its graph");
+        assertEquals(first[1].toString(), readerSees(VOLUME), "released, not yet published: readers stay on @N-1");
+        assertEquals(PgDock.Publication.RELEASE, dock.publication(h[1]), "the publish step ends the quarantine");
+        assertEquals("cora", dock.releasedFromHold(h[1]).orElseThrow()[1], "and credits the curator");
+        try (var c = db.ds.getConnection()) {
+            PgDock.released(c, h[1], "cora", "{}");                     // what the publish step writes, once the graph is written
+        }
         assertEquals("t", one("SELECT (SELECT at FROM edition_events WHERE card_id = '" + h[1] + "' AND kind = 'RELEASED') > "
                 + "(SELECT at FROM edition_events WHERE card_id = '" + h[1] + "' AND kind = 'QUARANTINED')"));
-        assertEquals(h[1].toString(), readerSees(VOLUME), "released: readers see it");
+        assertEquals(h[1].toString(), readerSees(VOLUME), "published: readers see it");
         PgHoldShelf.Hold got = shelf.get(h[2]).orElseThrow();
         assertEquals("RELEASED", got.resolution());
         assertEquals("cora", got.resolvedBy());
@@ -158,11 +168,24 @@ class PgHoldShelfTest {
         assertEquals("RUNNING", dock.acquisition(h[0]).orElseThrow().state());
         assertTrue(dock.stepDetail(h[1], "validate").orElseThrow().contains("\"conforms\": false"), "released as it is");
         assertEquals("graph", one("SELECT payload->>'step' FROM work_queue WHERE payload->>'card' = '" + h[1] + "' AND state = 'READY'"));
-        assertEquals(PgDock.Publication.NONE, dock.publication(h[1]), "the publish step writes nothing more");
+        assertEquals(PgDock.Publication.NONE, dock.publication(h[1]), "a retried publish step writes nothing more");
         assertFalse(shelf.open(CallNumber.parse("o=Bank")).stream().anyMatch(x -> x.holdId().equals(h[2])), "resolved: off the open list");
         // the row is evidence: the resolution and the note are written once
         assertThrows(SQLException.class, () -> sql("UPDATE hold_shelf SET note = 'changed' WHERE hold_id = '" + h[2] + "'"));
         assertThrows(SQLException.class, () -> sql("DELETE FROM hold_shelf WHERE hold_id = '" + h[2] + "'"));
+    }
+
+    @Test
+    void theNoteIsWrittenOnlyByTheUpdateThatResolves() throws Exception {
+        UUID[] h = held(VOLUME);
+        assertThrows(SQLException.class, () -> sql("UPDATE hold_shelf SET note = 'early words' WHERE hold_id = '" + h[2] + "'"), "not before");
+        UUID other = acquisition(VOLUME)[1];
+        SQLException e = assertThrows(SQLException.class, () -> sql("INSERT INTO hold_shelf (card_id, reason, report_sha256, note) VALUES ('" + other
+                + "', 'SHACL', '" + SHA + "', 'a note on an open hold')"), "not on an open hold");
+        assertEquals("23514", e.getSQLState(), "refused by the check, not by anything else");
+        assertTrue(shelf.withdrawn(h[2], "cora", "the wrong document was uploaded"));
+        assertThrows(SQLException.class, () -> sql("UPDATE hold_shelf SET note = 'changed my mind' WHERE hold_id = '" + h[2] + "'"), "not after");
+        assertEquals("the wrong document was uploaded", shelf.get(h[2]).orElseThrow().note());
     }
 
     @Test
@@ -194,6 +217,13 @@ class PgHoldShelfTest {
     @Test
     void shreddingEmptiesTheReportAndKeepsItsHash() throws Exception {
         UUID[] h = held(VOLUME);
+        // the report is emptied only because the Edition was shredded: never to hide it
+        assertThrows(SQLException.class, () -> sql("UPDATE hold_shelf SET report_ttl = NULL WHERE hold_id = '" + h[2] + "'"));
+        try (var c = db.ds.getConnection()) {
+            assertThrows(SQLException.class, () -> PgHoldShelf.emptyReports(c, List.of(h[1])));
+        }
+        assertEquals("report quoting the content", shelf.get(h[2]).orElseThrow().reportTtl());
+        sql("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + h[1] + "', 'SHREDDED', 'key-custodian')");
         try (var c = db.ds.getConnection()) {
             assertEquals(1, PgHoldShelf.emptyReports(c, List.of(h[1])));
         }

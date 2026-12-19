@@ -309,6 +309,19 @@ public final class PgDock {
         });
     }
 
+    /** Who released the Edition from the Hold Shelf and from which hold ({@code [holdId, by]}), if a curator did; the publish step credits them. */
+    public Optional<String[]> releasedFromHold(UUID card) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT hold_id::text, resolved_by FROM hold_shelf WHERE card_id = ? AND resolution = 'RELEASED' "
+                    + "ORDER BY resolved_at DESC LIMIT 1")) {
+                bind(ps, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(new String[] {rs.getString(1), rs.getString(2)}) : Optional.empty();
+                }
+            }
+        });
+    }
+
     /**
      * The Edition's RELEASED event, strictly later than its newest quarantine (edition_readable lets a release end only a quarantine before
      * it, and a quarantine and a release at the same instant leave the Edition hidden).

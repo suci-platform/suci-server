@@ -171,4 +171,76 @@ class PgScimTest {
         scim.updateGroup("svc", g, Map.of(), List.of(PgScim.MemberOp.add(List.of(u)), PgScim.MemberOp.remove(List.of(u))));
         assertEquals("1", value("SELECT count(*) FROM group_members WHERE group_id = ? AND member_id = ? AND source = 'MANUAL' AND tx_to IS NULL AND valid_to IS NULL", g, u));
     }
+
+    @Test
+    void anAgentAndItsSponsorAreOnePersonForFourEyes() throws Exception {
+        var people = new PgPeople(db.ds);
+        ac.addPrincipal("sam", PrincipalKind.USER, "Sam");
+        ac.addPrincipal("tess", PrincipalKind.USER, "Tess");
+        assertTrue(people.add("sam-bot", "AGENT", "Sam's agent", null, "sam"));
+        assertFalse(people.add("sam-bot", "AGENT", "again", null, "sam"), "the id is taken");
+        assertThrows(PgPeople.Refused.class, () -> people.add("x-user", "USER", "X", null, "sam"), "only an agent has a sponsor");
+        ac.addPrincipal("old-bot", PrincipalKind.AGENT, "Made before sponsors were recorded");
+        people.issueKey("old-bot", "bot", 5, "tess");
+        assertTrue(people.samePerson("sam", "sam"));
+        assertTrue(people.samePerson("sam", "sam-bot") && people.samePerson("sam-bot", "sam"), "sponsor, both ways");
+        assertTrue(people.samePerson("old-bot", "tess") && people.samePerson("tess", "old-bot"), "the key issuer stands in for a sponsor");
+        assertFalse(people.samePerson("sam", "tess"));
+        assertFalse(people.samePerson("sam-bot", "old-bot"));
+        assertFalse(people.samePerson("sam-bot", "tess"));
+
+        // a held membership: the joiner's agent may not approve it, nor may the joiner
+        var u = scim.createUser("svc", null, "sponsored@bank.com", null, null, true).id();
+        assertTrue(people.add(u + "-bot", "AGENT", "Their agent", null, u));
+        String g = scim.createGroup("svc", null, "Custodians", List.of()).group().id();
+        ac.assignRole(g, "key-custodian", null, Instant.now().minusSeconds(5), "setup");
+        var r = scim.updateGroup("svc", g, Map.of(), List.of(PgScim.MemberOp.add(List.of(u))));
+        assertEquals(403, assertThrows(PgScim.Refusal.class, () -> scim.decide(r.pending().get(0), u + "-bot", true)).status());
+        assertEquals("DENIED", value("SELECT outcome FROM audit_log WHERE action = 'scim.member.approve' AND principal_id = ?", u + "-bot"));
+        assertEquals("PROPOSED", value("SELECT state FROM admin_changes WHERE change_id = ?", r.pending().get(0)));
+    }
+
+    @Test
+    void aLeaverTakesTheirSponsoredAgentsAndTheirPendingChangesWithThem() throws Exception {
+        var people = new PgPeople(db.ds);
+        var u = scim.createUser("svc", null, "goes@bank.com", null, null, true).id();
+        ac.addPrincipal("stays", PrincipalKind.USER, "Stays");
+        assertTrue(people.add("goes-bot", "AGENT", "Sponsored, no key", null, u));
+        assertTrue(people.add("other-bot", "AGENT", "Someone else's", null, "stays"));
+        people.issueKey("other-bot", "bot", 5, u);                    // a key the leaver issued does not make them its sponsor
+        // pending: one the leaver proposed, one that would give the leaver a role, a held membership, and one that is not theirs
+        var proposed = ac.proposeRole("stays", "reader", CREDIT, "the leaver proposed it", u);
+        var forThem = ac.proposeRole(u, "auditor", null, "for the leaver", "admin1");
+        String g = scim.createGroup("svc", null, "Leaver's auditors", List.of()).group().id();
+        ac.assignRole(g, "auditor", null, Instant.now().minusSeconds(5), "setup");
+        var held = scim.updateGroup("svc", g, Map.of(), List.of(PgScim.MemberOp.add(List.of(u)))).pending().get(0);
+        var unrelated = ac.proposeRole("stays", "writer", CREDIT, "nothing to do with the leaver", "admin1");
+
+        scim.updateUser("svc", u, Map.of("active", false));
+
+        assertEquals("false", value("SELECT active::text FROM principals WHERE principal_id = 'goes-bot'"), "sponsored: suspended");
+        assertEquals("true", value("SELECT active::text FROM principals WHERE principal_id = 'other-bot'"), "sponsored by someone who stays");
+        for (var change : List.of(proposed, forThem, held)) {
+            assertEquals("WITHDRAWN the person left", value("SELECT state || ' ' || decision_note FROM admin_changes WHERE change_id = ?", change));
+        }
+        assertEquals("PROPOSED", value("SELECT state FROM admin_changes WHERE change_id = ?", unrelated));
+        assertThrows(RuntimeException.class, () -> ac.approveRole(forThem, "approver"), "nobody approves a leaver into a role afterwards");
+        assertTrue(scim.pending().stream().noneMatch(p -> p.changeId().equals(held)));
+    }
+
+    @Test
+    void aProvisionerIsMadeWithItsProposalOrNotAtAll() throws Exception {
+        var change = scim.createProvisioner("admin1", "entra-a");
+        assertEquals("SERVICE", value("SELECT kind FROM principals WHERE principal_id = 'entra-a'"));
+        assertEquals("role.assign provisioner PROPOSED", value("SELECT kind || ' ' || (payload->>'role') || ' ' || state FROM admin_changes WHERE change_id = ?",
+                change));
+        assertTrue(scim.provisionerOrProposed("entra-a"));
+        assertFalse(scim.provisioner("entra-a"), "proposed is not approved");
+        String before = value("SELECT count(*) FROM admin_changes");
+        assertEquals(409, assertThrows(PgScim.Refusal.class, () -> scim.createProvisioner("admin1", "approver")).status());
+        assertEquals(before, value("SELECT count(*) FROM admin_changes"), "a refused name leaves no proposal behind");
+        assertEquals("USER", value("SELECT kind FROM principals WHERE principal_id = 'approver'"));
+        assertFalse(scim.provisionerOrProposed("approver"));
+        assertFalse(scim.provisionerOrProposed("nobody"));
+    }
 }

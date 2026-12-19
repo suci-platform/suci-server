@@ -62,10 +62,10 @@ public final class OutboxBodies {
         } catch (IOException e) {
             throw new IllegalStateException("the outbox change " + changeId + " cannot be read: " + e.getMessage(), e);
         }
-        Term.Iri graph = new Term.Iri(graphIri);
+        // Only a whole-graph change names its graph; a quad change's graph is in each quad, and its graph_iri column is a record only.
         if (kind.equals("DROP_GRAPH")) {
             String first = text.lines().findFirst().orElse("");
-            return new GraphChange.DropGraph(changeId, graph, first.startsWith(DROP) ? first.substring(DROP.length()) : "");
+            return new GraphChange.DropGraph(changeId, new Term.Iri(graphIri), first.startsWith(DROP) ? first.substring(DROP.length()) : "");
         }
         List<Quad> quads = new ArrayList<>();
         RDFParser.create().source(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8))).lang(Lang.NQUADS)
@@ -76,7 +76,7 @@ public final class OutboxBodies {
                     }
                 });
         return switch (kind) {
-            case "CREATE_GRAPH" -> new GraphChange.CreateGraph(changeId, graph, tier(graphIri), quads);
+            case "CREATE_GRAPH" -> new GraphChange.CreateGraph(changeId, new Term.Iri(graphIri), tier(graphIri), quads);
             case "ADD_QUADS" -> new GraphChange.AddQuads(changeId, quads);
             case "REMOVE_QUADS" -> new GraphChange.RemoveQuads(changeId, quads);
             default -> throw new IllegalStateException("the outbox change " + changeId + " has an unknown kind " + kind);

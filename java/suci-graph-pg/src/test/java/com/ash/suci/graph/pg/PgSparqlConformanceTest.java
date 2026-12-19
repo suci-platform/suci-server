@@ -65,6 +65,10 @@ class PgSparqlConformanceTest {
             GRAPH <urn:kg:g4> {
               ex:eve a ex:Person ; ex:name "Eve" ; ex:age 28 ; ex:knows ex:bob .
             }
+            GRAPH <urn:kg:g5> {
+              ex:m1 ex:when "2024-13-45T99:99:99Z"^^xsd:dateTime . ex:m2 ex:when "2024-02-30T10:00:00Z"^^xsd:dateTime .
+              ex:m3 ex:when "2020-06-01T00:00:00Z"^^xsd:dateTime .
+            }
             """;
 
     /** The cases: name, query. A name ending in "#size" compares only the number of rows (LIMIT without ORDER BY). */
@@ -199,6 +203,12 @@ class PgSparqlConformanceTest {
             {"nested optional", "SELECT ?s ?o ?w WHERE { ?s a ex:Person OPTIONAL { ?s ex:knows ?o OPTIONAL { ?o ex:worksFor ?w } } }"},
             {"union inside graph", "SELECT ?g ?x WHERE { GRAPH ?g { { ?x a ex:Org } UNION { ?x ex:age 41 } } }"},
             {"filter inside graph", "SELECT ?g ?s WHERE { GRAPH ?g { ?s ex:age ?a FILTER(?a < 30) } }"},
+            // a malformed date-time is not a value: comparing it is an error (the row is dropped), and the query still answers
+            {"malformed date-time compared", "SELECT ?s WHERE { ?s ex:when ?d FILTER(?d > \"2000-01-01T00:00:00Z\"^^xsd:dateTime) }"},
+            {"malformed date-time not less either", "SELECT ?s WHERE { ?s ex:when ?d FILTER(!(?d > \"2000-01-01T00:00:00Z\"^^xsd:dateTime)) }"},
+            {"malformed date-time equals itself as a term", "SELECT ?s WHERE { ?s ex:when ?d FILTER(?d = \"2024-13-45T99:99:99Z\"^^xsd:dateTime) }"},
+            {"impossible date-time equals itself as a term", "SELECT ?s WHERE { ?s ex:when ?d FILTER(?d = \"2024-02-30T10:00:00Z\"^^xsd:dateTime) }"},
+            {"malformed date-time selected", "SELECT ?s ?d WHERE { ?s ex:when ?d }"},
         };
         for (String[] x : c) {
             if (CASES.put(x[0], x[1]) != null) {

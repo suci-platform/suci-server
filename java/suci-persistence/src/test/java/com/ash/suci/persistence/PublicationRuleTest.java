@@ -144,6 +144,8 @@ class PublicationRuleTest {
             assertThrows(SQLException.class, () -> st.execute("UPDATE hold_shelf SET resolution = 'RELEASED'"), "resolved once");
             assertThrows(SQLException.class, () -> st.execute("UPDATE hold_shelf SET note = 'second thoughts'"), "noted once");
             assertThrows(SQLException.class, () -> st.execute("UPDATE hold_shelf SET report_ttl = 'other'"));
+            assertThrows(SQLException.class, () -> st.execute("UPDATE hold_shelf SET report_ttl = NULL"), "only shredding empties the report");
+            st.execute("INSERT INTO edition_events (card_id, kind, actor, at) VALUES (" + card + ", 'SHREDDED', 'custodian', '2099-01-01T00:00Z')");
             st.execute("UPDATE hold_shelf SET report_ttl = NULL");                       // shredding empties the report
             assertThrows(SQLException.class, () -> st.execute("DELETE FROM hold_shelf"));
         }

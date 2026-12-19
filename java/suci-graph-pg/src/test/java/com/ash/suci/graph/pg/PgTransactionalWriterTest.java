@@ -309,4 +309,23 @@ class PgTransactionalWriterTest {
         write(new GraphChange.DropGraph("drop-graph:" + g.value(), g, "shredded"));
         assertEquals("# drop: shredded\n", body("drop-graph:" + g.value()));
     }
+
+    @Test
+    void anEmptyOrMultiGraphQuadChangeIsRefusedAndRecordsNothing() throws Exception {
+        Term.Iri a = new Term.Iri("urn:kg:one");
+        Term.Iri b = new Term.Iri("urn:kg:two");
+        write(new GraphChange.CreateGraph("mk-one", a, GraphTier.DOMAIN, List.of()), new GraphChange.CreateGraph("mk-two", b, GraphTier.DOMAIN, List.of()));
+        long outbox = count("SELECT count(*) FROM graph_outbox");
+        Quad inA = new Quad(a, new Term.Iri(EX + "s"), new Term.Iri(EX + "p"), Term.Literal.of("a"));
+        Quad inB = new Quad(b, new Term.Iri(EX + "s"), new Term.Iri(EX + "p"), Term.Literal.of("b"));
+        for (GraphChange bad : List.of(new GraphChange.AddQuads("empty-add", List.of()), new GraphChange.RemoveQuads("empty-rm", List.of()),
+                new GraphChange.AddQuads("two-add", List.of(inA, inB)), new GraphChange.RemoveQuads("two-rm", List.of(inA, inB)))) {
+            GraphException e = assertThrows(GraphException.class, () -> write(bad), bad.changeId());
+            assertEquals(GraphException.Kind.INVALID, e.kind());
+            assertTrue(e.getMessage().matches("[A-Z][^.]*\\."), "one sentence: " + e.getMessage());
+        }
+        assertEquals(outbox, count("SELECT count(*) FROM graph_outbox"), "nothing reached the outbox");
+        write(new GraphChange.AddQuads("one-add", List.of(inA)));
+        assertEquals(1, count("SELECT count(*) FROM graph_outbox WHERE change_id = 'one-add' AND graph_iri = 'urn:kg:one'"));
+    }
 }

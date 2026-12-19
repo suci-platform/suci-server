@@ -190,6 +190,7 @@ public final class PgEditionKeys implements EditionKeys {
                 exec(c, "UPDATE graph_outbox SET body = ''::bytea WHERE kind <> 'DROP_GRAPH' AND octet_length(body) > 0 "
                         + "AND graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?)", keyId);
                 PgHoldShelf.emptyReports(c, cards);
+                eraseDerived(c, keyId);
                 c.commit();
             } catch (RuntimeException | SQLException e) {
                 c.rollback();
@@ -198,6 +199,18 @@ public final class PgEditionKeys implements EditionKeys {
         } catch (SQLException e) {
             throw new KeyException("key storage failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
+     * and their vectors (an embedding is a summary of the text). Only the counts and hashes in the saga's step details remain, as proof.
+     */
+    static void eraseDerived(Connection c, String keyId) throws SQLException {
+        String cards = "(SELECT card_id FROM catalog_cards WHERE key_id = ?)";
+        exec(c, "DELETE FROM extractions WHERE card_id IN " + cards, keyId);
+        exec(c, "DELETE FROM facts WHERE card_id IN " + cards, keyId);
+        exec(c, "DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT chunk_id FROM catalog_chunks WHERE card_id IN " + cards + ")", keyId);
+        exec(c, "DELETE FROM catalog_chunks WHERE card_id IN " + cards, keyId);
     }
 
     @Override

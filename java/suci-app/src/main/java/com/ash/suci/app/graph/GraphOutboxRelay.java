@@ -53,7 +53,15 @@ public final class GraphOutboxRelay {
     private final String nodeId;
     private final int batch;
     private final Duration ttl;
-    private Long gapBarrier;                 // transaction id: the gap seen is settled once every transaction below it has ended
+    // The gap being waited out: its position and the transaction id that settles it (every transaction below it has ended). They are
+    // kept together so that a barrier taken for one gap is never used to pass another.
+    private Long gapPosition;
+    private Long gapBarrier;
+    // A row that cannot be decoded is not passed over (the store would silently miss a change): the relay stops just before it, says so
+    // once as an alert, and keeps the normal cadence instead of failing every tick.
+    static final int UNREADABLE_ALERT_AFTER = 3;
+    private Long unreadablePosition;
+    private int unreadableAttempts;
 
     /** @param provider the configured graph provider's name; the PostgreSQL one is written in the catalogue's transaction, so the relay does nothing for it */
     public GraphOutboxRelay(DataSource ds, Cluster cluster, GraphWriter writer, String provider, String nodeId, int batch, Duration ttl) {
@@ -77,14 +85,14 @@ public final class GraphOutboxRelay {
         }
         Optional<Lease> lease = cluster.acquire(LEASE, nodeId, ttl);
         if (lease.isEmpty()) {
-            gapBarrier = null;
+            clearGap();
             return new Run(false, 0, 0);
         }
         try {
             return runOnce(lease.get());
         } catch (ClusterException e) {
             LOG.warn("graph relay: {}", e.getMessage());
-            gapBarrier = null;
+            clearGap();
             return new Run(false, 0, 0);
         }
     }
@@ -124,28 +132,48 @@ public final class GraphOutboxRelay {
                 List<Row> rows = read(c, last);
                 List<Row> send = new ArrayList<>();
                 long expected = last + 1;
+                boolean gapSeen = false;
                 for (Row r : rows) {
                     if (r.position != expected) {
-                        if (gapBarrier == null) {
+                        gapSeen = true;
+                        if (gapPosition == null || gapPosition != expected) {
+                            gapPosition = expected;
                             gapBarrier = snapshot(c)[1];
                             break;
                         }
                         if (before[0] < gapBarrier) {
                             break;
                         }
-                        gapBarrier = null;
+                        clearGap();
+                        gapSeen = false;
                     }
                     send.add(r);
                     expected = r.position + 1;
                 }
-                long upTo = send.isEmpty() ? last : send.getLast().position;
+                if (!gapSeen) {
+                    clearGap();
+                }
                 List<GraphChange> changes = new ArrayList<>();
+                List<Row> decoded = new ArrayList<>();
                 for (Row r : send) {
-                    GraphChange ch = OutboxBodies.decode(r.changeId, r.kind, r.graphIri, r.body);
+                    GraphChange ch;
+                    try {
+                        ch = OutboxBodies.decode(r.changeId, r.kind, r.graphIri, r.body);
+                    } catch (RuntimeException e) {
+                        unreadable(r, e);
+                        break;
+                    }
+                    decoded.add(r);
                     if (ch != null) {
                         changes.add(ch);
                     }
                 }
+                if (decoded.size() == send.size()) {
+                    unreadablePosition = null;
+                    unreadableAttempts = 0;
+                }
+                send = decoded;
+                long upTo = send.isEmpty() ? last : send.getLast().position;
                 if (!send.isEmpty()) {
                     try {
                         writer.apply(changes, new GraphPosition(upTo), lease.fencingToken());
@@ -174,6 +202,30 @@ public final class GraphOutboxRelay {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("graph relay storage failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** The position of an outbox row the relay cannot decode and is held before, or null. */
+    public synchronized Long unreadablePosition() {
+        return unreadablePosition;
+    }
+
+    private void clearGap() {
+        gapPosition = null;
+        gapBarrier = null;
+    }
+
+    private void unreadable(Row r, RuntimeException e) {
+        if (unreadablePosition == null || unreadablePosition != r.position) {
+            unreadablePosition = r.position;
+            unreadableAttempts = 0;
+        }
+        unreadableAttempts++;
+        if (unreadableAttempts == UNREADABLE_ALERT_AFTER) {
+            LOG.error("ALERT graph relay: the outbox change at position {} (change {}) cannot be read after {} attempts; the graph store is held "
+                    + "at position {} until it is repaired: {}", r.position, r.changeId, unreadableAttempts, r.position - 1, e.getMessage());
+        } else if (unreadableAttempts < UNREADABLE_ALERT_AFTER) {
+            LOG.warn("graph relay: the outbox change at position {} (change {}) cannot be read: {}", r.position, r.changeId, e.getMessage());
         }
     }
 

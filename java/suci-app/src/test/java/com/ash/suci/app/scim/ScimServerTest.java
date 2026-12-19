@@ -426,4 +426,40 @@ class ScimServerTest {
         mvc.perform(get("/api/v1/scim/v2/Users").header("Authorization", bearer)).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/v1/admin/scim/provisioners/entra-prod/keys/nope/revoke").header("Authorization", token("sys"))).andExpect(status().isNotFound());
     }
+
+    @Test
+    void provisionerSetUpRefusalsAreAuditedAndRevokeReachesOnlyAProvisionersKeys() throws Exception {
+        String create = "{\"name\":\"okta-test\"}";
+        mvc.perform(post("/api/v1/admin/scim/provisioners").header("Authorization", token("priya")).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/admin/scim/provisioners").header("Authorization", token("sys")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Not Lower\"}")).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/admin/scim/provisioners").header("Authorization", token("sys")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"priya\"}")).andExpect(status().isConflict());
+        assertEquals("0", sql("SELECT count(*) FROM admin_changes WHERE payload->>'principal' = 'priya' AND payload->>'role' = 'provisioner'"),
+                "a refused name leaves no proposal");
+        mvc.perform(post("/api/v1/admin/scim/provisioners/okta-test/keys").header("Authorization", token("sys")).contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isConflict());
+        for (String target : List.of("okta-test", "Not Lower:%", "priya:%")) {
+            assertEquals("1", sql("SELECT count(*) FROM audit_log WHERE action = 'scim.provisioner.create' AND outcome = 'DENIED' AND target LIKE ?", target),
+                    target);
+        }
+        assertEquals("1", sql("SELECT count(*) FROM audit_log WHERE action = 'scim.key.issue' AND outcome = 'DENIED' AND target LIKE 'okta-test%'"));
+
+        // a person's key is not this endpoint's to revoke: it answers as if there were none, and the key still works
+        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
+            st.execute("INSERT INTO principals (principal_id, kind, display_name) VALUES ('kai', 'USER', 'Kai')");
+        }
+        var issued = new com.ash.suci.persistence.PgPeople(ds).issueKey("kai", "cli", 5, "kai");
+        String kaiBearer = "Bearer " + issued.token();
+        String kaiKey = issued.key().keyId();
+        mvc.perform(post("/api/v1/admin/scim/provisioners/kai/keys/" + kaiKey + "/revoke").header("Authorization", token("sys")))
+                .andExpect(status().isNotFound());
+        assertEquals("0", sql("SELECT count(*) FROM access_keys WHERE key_id = ? AND revoked_at IS NOT NULL", kaiKey));
+        mvc.perform(get("/api/v1/me").header("Authorization", kaiBearer)).andExpect(status().isOk());
+        assertEquals("1", sql("SELECT count(*) FROM audit_log WHERE action = 'scim.key.revoke' AND outcome = 'DENIED' AND target LIKE ?", kaiKey + "%"));
+        mvc.perform(post("/api/v1/admin/scim/provisioners/kai/keys/" + kaiKey + "/revoke").header("Authorization", token("priya")))
+                .andExpect(status().isForbidden());
+        assertEquals("2", sql("SELECT count(*) FROM audit_log WHERE action = 'scim.key.revoke' AND outcome = 'DENIED' AND target LIKE ?", kaiKey + "%"));
+    }
 }

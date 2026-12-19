@@ -382,6 +382,17 @@ class PgGraphScopeTest {
         // the Graphs form names exactly what it admits
         GraphScope named = new GraphScope(Set.of(new Term.Iri(cards.get("sibling").graphIri)), later, "named", null);
         assertEquals(Set.of("urn:named:sibling"), seen(markers, named));
+        // naming a graph does not get round publication: a held, a never-published or a superseded Edition's graph stays invisible
+        for (String hidden : List.of("held2", "unpublished")) {
+            GraphScope byName = new GraphScope(Set.of(new Term.Iri(cards.get(hidden).graphIri)), later, "named", null);
+            assertEquals(Set.of(), seen(markers, byName), hidden + " named explicitly");
+            assertEquals(0, reader.graph(new Term.Iri(cards.get(hidden).graphIri), byName).count(), hidden + " named and read whole");
+        }
+        GraphScope bothOfPub = new GraphScope(Set.of(new Term.Iri(cards.get("pub1").graphIri), new Term.Iri(cards.get("held2").graphIri)), later,
+                "named", null);
+        assertEquals(Set.of("urn:named:pub1"), seen(markers, bothOfPub), "of a document's Editions named together, only the reader's is read");
+        assertEquals(Set.of(), seen(markers, new GraphScope(Set.of(new Term.Iri(cards.get("late").graphIri)), early, "named", null)),
+                "named, but not committed as of the scope's time");
     }
 
     static Set<String> seen(String query, GraphScope scope) {

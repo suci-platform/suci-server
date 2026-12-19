@@ -94,4 +94,40 @@ class PgGraphErrorTest {
         }
         assertNull(e.getCause(), "no PostgreSQL error rides along for a handler to print");
     }
+
+    /**
+     * A query stopped at its time limit answers what it read so far, decoded in a fresh transaction: that transaction is read only too. The
+     * pool's connection reports, before each rollback, whether the transaction it ends was read only.
+     */
+    @Test
+    void afterATimeoutTheDecodingTransactionIsStillReadOnly() throws Exception {
+        List<String> readOnly = new java.util.ArrayList<>();
+        DataSource slow = (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (p, m, a) -> {
+            Object r = call(db.ds, m, a);
+            if (!(r instanceof Connection c)) {
+                return r;
+            }
+            return Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (p2, m2, a2) -> {
+                if (m2.getName().equals("rollback") && (a2 == null || a2.length == 0)) {
+                    try (Statement st = c.createStatement(); java.sql.ResultSet rs = st.executeQuery("SHOW transaction_read_only")) {
+                        rs.next();
+                        readOnly.add(rs.getString(1));
+                    } catch (java.sql.SQLException e) {
+                        readOnly.add("aborted");             // the timeout ended the query's transaction; it is rolled back next
+                    }
+                }
+                Object r2 = call(c, m2, a2);
+                if (r2 instanceof Statement s && !(r2 instanceof java.sql.PreparedStatement)) {
+                    return Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[] {Statement.class}, (p3, m3, a3) ->
+                            m3.getName().equals("executeQuery") && a3 != null && String.valueOf(a3[0]).contains("rdf_quads")
+                                    ? s.executeQuery("SELECT 1::bigint FROM pg_sleep(2)") : call(s, m3, a3));
+                }
+                return r2;
+            });
+        });
+        PgGraphReader reader = new PgGraphReader(slow);
+        var answer = reader.select(SparqlParser.parse("SELECT ?s WHERE { ?s ?p ?o }").plan(), SCOPE, new QueryLimits(10, java.time.Duration.ofMillis(100)));
+        assertTrue(answer.truncated(), "stopped at the time limit");
+        assertEquals(List.of("aborted", "on"), readOnly, "the transaction the answer is decoded in, after the timeout, is read only");
+    }
 }

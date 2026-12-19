@@ -18,9 +18,10 @@ import javax.sql.DataSource;
 
 /**
  * The Hold Shelf's storage (Sprint 8): the Editions the Dock's validate step refused, and how each was resolved. A hold is evidence: once
- * written only its resolution and note are filled in, once (the schema's trigger), and shredding the Edition empties its report. Each
- * resolution is one transaction with everything it starts: revalidated or released, the Edition's saga goes on to its {@code graph} step;
- * withdrawn, the acquisition fails and the Edition is never shown.
+ * written only its resolution and note are filled in, once and together (the schema's trigger), and shredding the Edition empties its
+ * report. Each resolution is one transaction with everything it starts: revalidated or released, the Edition's saga goes on to its
+ * {@code graph} step, and its {@code publish} step ends the quarantine (RELEASED), so readers never see an Edition whose graph is not
+ * written yet; withdrawn, the acquisition fails and the Edition is never shown.
  */
 public final class PgHoldShelf {
 
@@ -71,10 +72,12 @@ public final class PgHoldShelf {
         return resolve(holdId, "REVALIDATED", by, null, (c, h) -> goOn(c, h, by, validateDetailJson, "REVALIDATED"));
     }
 
-    /** Released by a curator: the hold resolves RELEASED, the Edition gets its RELEASED event (readers see it now), graph is queued. */
+    /**
+     * Released by a curator: the hold resolves RELEASED and graph is queued. The Edition's RELEASED event is written by the publish step, once
+     * its graph is, as for a revalidated hold (see {@link PgDock#releasedFromHold}).
+     */
     public boolean released(UUID holdId, String by, String reason) {
         return resolve(holdId, "RELEASED", by, reason, (c, h) -> {
-            PgDock.released(c, h.cardId(), by, PgDock.json("holdId", holdId, "resolution", "RELEASED"));
             // released as it is: it conforms to nothing, but its graph is still built against the bindings it was held under
             String detail = PgDock.json("releasedBy", by, "holdId", holdId);
             goOn(c, h, by, detail.substring(0, detail.length() - 1) + ",\"conforms\":false,\"ontologies\":" + h.bindingsJson() + "}", "RELEASED");

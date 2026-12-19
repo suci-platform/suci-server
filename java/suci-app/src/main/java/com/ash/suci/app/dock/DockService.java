@@ -214,11 +214,21 @@ public final class DockService {
                 if (how == PgDock.Publication.NONE) {
                     detail.put("already", true);                          // a curator released it from the Hold Shelf
                 }
-                String ev = json(Map.of("acquisition", acquisition.toString()));
+                // a curator's release takes effect here, once the graph is written: the event names them and their hold
+                java.util.Optional<String[]> curator = how == PgDock.Publication.RELEASE ? dock.releasedFromHold(cardId) : java.util.Optional.empty();
+                Map<String, Object> evDetail = new TreeMap<>();
+                evDetail.put("acquisition", acquisition.toString());
+                curator.ifPresent(r -> {
+                    evDetail.put("holdId", r[0]);
+                    evDetail.put("resolution", "RELEASED");
+                    detail.put("releasedBy", r[1]);
+                });
+                String ev = json(evDetail);
+                String releaser = curator.map(r -> r[1]).orElse(acquiredBy);
                 yield dock.finish(work, nodeId, acquisition, cardId, "publish", json(detail), c -> {
                     switch (how) {
                         case PUBLISH -> PgDock.published(c, cardId, acquiredBy, ev);
-                        case RELEASE -> PgDock.released(c, cardId, acquiredBy, ev);
+                        case RELEASE -> PgDock.released(c, cardId, releaser, ev);
                         case NONE -> {
                         }
                     }

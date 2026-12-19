@@ -97,11 +97,12 @@ class HoldShelfServerTest {
             PgDirectory dir = new PgDirectory(ds);
             dir.add(CallNumber.parse("o=Bank"), NodeType.LIBRARY, "Bank");
             dir.add(CallNumber.parse(RISK), NodeType.WING, "Risk");
-            for (String s : List.of("Revalidate", "Release", "Shred", "Unknown", "Open")) {
+            for (String s : List.of("Revalidate", "Release", "Shred", "Unknown", "Open", "Agent")) {
                 dir.add(CallNumber.parse(stack(s)), NodeType.STACK, s);
             }
             for (String[] v : List.of(new String[] {"Revalidate", "Credit Policy"}, new String[] {"Release", "Limits Policy"},
-                    new String[] {"Shred", "Shred Policy"}, new String[] {"Unknown", "Odd Thing"}, new String[] {"Open", "Free Note"})) {
+                    new String[] {"Shred", "Shred Policy"}, new String[] {"Unknown", "Odd Thing"}, new String[] {"Open", "Free Note"},
+                    new String[] {"Agent", "Bot Policy"})) {
                 dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
             }
             dir.add(CallNumber.parse("o=Vault"), NodeType.LIBRARY, "Vault");
@@ -116,6 +117,8 @@ class HoldShelfServerTest {
             }
             ac.addPrincipal("risk-bot", PrincipalKind.AGENT, "Risk assistant");
             ac.assignRole("risk-bot", "reader", CallNumber.parse(RISK), before, "setup");
+            new com.ash.suci.persistence.PgPeople(ds).add("carl-bot", "AGENT", "Carl's drafting agent", null, "carl");
+            ac.assignRole("carl-bot", "writer", CallNumber.parse(stack("Agent")), before, "setup");
         }
         registry.add("suci.node.id", () -> "hold-1");
         registry.add("suci.node.address", () -> "http://localhost:19497");
@@ -329,6 +332,8 @@ class HoldShelfServerTest {
         assertTrue(h.get("resolution").isNull());
         assertTrue(h.get("you").get("revalidate").asBoolean() && h.get("you").get("release").asBoolean());
         String reportSha = h.get("reportSha256").asText();
+        assertTrue(sql("SELECT outcome || ' ' || target FROM suci.audit_log WHERE action = 'holdshelf.read' AND principal_id = 'cora'")
+                .contains("ALLOWED " + v + "@2 (hold " + hold + "): report read"), "reading a report that quotes held content is audited");
 
         // validated again against the same binding: the same report, still held
         act("cora", hold, "revalidate", null).andExpect(status().isOk()).andExpect(jsonPath("$.resolution").isEmpty())
@@ -382,14 +387,18 @@ class HoldShelfServerTest {
         assertTrue(readerSees("priya", v).isEmpty());
         act("carl", hold, "release", "Owner is named in section 2; the template omitted the key.").andExpect(status().isOk())
                 .andExpect(jsonPath("$.resolution").value("RELEASED")).andExpect(jsonPath("$.you.release").value(false));
-        assertEquals(List.of(card), readerSees("priya", v), "released: readers see it at once");
         JsonNode done = await("cora", held.get("acquisitionId").asText());
         assertEquals("DONE", done.get("state").asText(), done.toString());
         assertEquals("DONE", step(done, "graph").get("state").asText());
-        assertTrue(step(done, "publish").get("detail").get("already").asBoolean());
+        // the release takes effect at the publish step, once the graph is written, and names the curator who released it
+        assertEquals("RELEASED", step(done, "publish").get("detail").get("event").asText());
+        assertEquals("carl", step(done, "publish").get("detail").get("releasedBy").asText());
+        assertEquals(List.of(card), readerSees("priya", v), "released and published: readers see it");
         assertEquals(List.of("CREATE_GRAPH"), sql("SELECT kind FROM suci.graph_outbox WHERE graph_iri = '" + graphOf(card) + "'"));
-        List<String> events = sql("SELECT kind FROM suci.edition_events WHERE card_id = '" + card + "' ORDER BY at");
-        assertEquals(List.of("QUARANTINED", "RELEASED"), events);
+        List<String> events = sql("SELECT kind || ' ' || actor FROM suci.edition_events WHERE card_id = '" + card + "' ORDER BY at");
+        assertEquals(List.of("QUARANTINED dock", "RELEASED carl"), events);
+        assertEquals(List.of("t"), sql("SELECT (SELECT max(at) FROM suci.edition_events WHERE card_id = '" + card + "' AND kind = 'RELEASED') > "
+                + "(SELECT max(at) FROM suci.edition_events WHERE card_id = '" + card + "' AND kind = 'QUARANTINED')"));
         act("carl", hold, "release", "once more, with feeling").andExpect(status().isConflict());
 
         // withdrawn: never shown, the acquisition fails, readers stay on @1
@@ -482,6 +491,17 @@ class HoldShelfServerTest {
         String hold = holdOf(bad.get("upload").get("cardId").asText());
         assertTrue(get200("cora", "/api/v1/holdshelf/" + hold).get("report").asText().length() > 0);
         assertTrue(sql("SELECT octet_length(body) FROM suci.graph_outbox WHERE graph_iri = '" + okGraph + "'").stream().allMatch(n -> Integer.parseInt(n) > 0));
+        String okCard = ok.get("upload").get("cardId").asText();
+        String badCard = bad.get("upload").get("cardId").asText();
+        String cards = "('" + okCard + "', '" + badCard + "')";
+        assertTrue(Integer.parseInt(sql("SELECT count(*) FROM suci.extractions WHERE card_id IN " + cards).getFirst()) > 0, "the Dock extracted both");
+        // what later tiers and the index write, so the shred is shown to reach them too
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO suci.facts (card_id, predicate, value, currency, span_ref) VALUES ('" + okCard + "', 'limit', 5000000, 'EUR', 'char=0,9')");
+            st.execute("INSERT INTO suci.catalog_chunks (chunk_id, card_id, ltree_path, edition_graph, heading, content) SELECT 'ch-" + okCard + "', '" + okCard
+                    + "', ltree_path, '" + okGraph + "', 'Credit Policy', 'A secret that conforms.' FROM suci.library_nodes WHERE call_number = '" + v + "'");
+            st.execute("INSERT INTO suci.chunk_vectors (chunk_id, model_id, embedding) VALUES ('ch-" + okCard + "', 'emb-test', '[0.1,0.2,0.3]')");
+        }
 
         for (String key : new java.util.TreeSet<>(List.of(ok.get("upload").get("keyId").asText(), bad.get("upload").get("keyId").asText()))) {
             editionKeys.destroy(key, "key-custodian", UUID.randomUUID());
@@ -492,8 +512,41 @@ class HoldShelfServerTest {
         assertEquals(List.of("CREATE_GRAPH 0", "DROP_GRAPH"), sql("SELECT kind || CASE WHEN kind = 'DROP_GRAPH' THEN '' ELSE ' ' || octet_length(body) END "
                 + "FROM suci.graph_outbox WHERE graph_iri = '" + okGraph + "' ORDER BY position"));
         assertTrue(sql("SELECT 1 FROM suci.rdf_graphs WHERE iri = '" + okGraph + "' AND dropped_at IS NULL").isEmpty(), "no live graph remains");
+        // no table holds text taken from either Edition: extractions, facts, chunks and their vectors, graph change bodies, hold reports
+        assertEquals(List.of("0"), sql("SELECT (SELECT count(*) FROM suci.extractions WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.facts "
+                + "WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.catalog_chunks WHERE card_id IN " + cards + ") + (SELECT count(*) FROM "
+                + "suci.chunk_vectors WHERE chunk_id = 'ch-" + okCard + "') + (SELECT count(*) FROM suci.graph_outbox o JOIN suci.catalog_cards cc ON "
+                + "cc.edition_graph_uri = o.graph_iri WHERE cc.card_id IN " + cards + " AND o.kind <> 'DROP_GRAPH' AND octet_length(o.body) > 0) + "
+                + "(SELECT count(*) FROM suci.hold_shelf WHERE card_id IN " + cards + " AND report_ttl IS NOT NULL)"));
+        assertTrue(sql("SELECT 1 FROM suci.extractions WHERE value::text LIKE '%secret%' UNION ALL SELECT 1 FROM suci.catalog_chunks WHERE content LIKE "
+                + "'%secret%' UNION ALL SELECT 1 FROM suci.hold_shelf WHERE report_ttl LIKE '%secret%'").isEmpty(), "the secret is nowhere in the catalogue");
         if (StubGraphWriter.GRAPHS.containsKey(okGraph) || !StubGraphWriter.GRAPHS.isEmpty()) {
             assertFalse(StubGraphWriter.GRAPHS.containsKey(okGraph));
         }
+    }
+
+    @Test
+    void anAgentAndItsSponsorAreOnePersonAtTheHoldShelf() throws Exception {
+        // an agent made through the API is sponsored by the person who made it
+        mvc.perform(post("/api/v1/admin/people").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"id\":\"root-bot\",\"kind\":\"AGENT\",\"name\":\"Root's agent\",\"library\":\"o=Bank\"}")).andExpect(status().isCreated());
+        assertEquals(List.of("root"), sql("SELECT sponsor FROM suci.principals WHERE principal_id = 'root-bot'"));
+        mvc.perform(post("/api/v1/admin/people").header("Authorization", bearer("root")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"id\":\"root-person\",\"kind\":\"USER\",\"name\":\"Not an agent\",\"library\":\"o=Bank\"}")).andExpect(status().isCreated());
+        assertEquals(java.util.Collections.singletonList(null), sql("SELECT sponsor FROM suci.principals WHERE principal_id = 'root-person'"));
+
+        // carl's agent uploads; carl may not release it, another curator may
+        String v = volume("Agent", "Bot Policy");
+        bind(stack("Agent"), STRICT);
+        JsonNode held = upload("carl-bot", v, policy("Drafted by an agent.", false));
+        assertEquals("HELD", held.get("state").asText(), held.toString());
+        String hold = holdOf(held.get("upload").get("cardId").asText());
+        assertFalse(get200("carl", "/api/v1/holdshelf/" + hold).get("you").get("release").asBoolean(), "the sponsor is the acquirer, for four eyes");
+        act("carl", hold, "release", "My agent drafted it and it reads fine.").andExpect(status().isForbidden());
+        assertTrue(sql("SELECT outcome FROM suci.audit_log WHERE action = 'holdshelf.release' AND principal_id = 'carl' AND target LIKE '%"
+                + hold + "%'").contains("DENIED"));
+        assertTrue(get200("cora", "/api/v1/holdshelf/" + hold).get("you").get("release").asBoolean());
+        act("cora", hold, "release", "Reviewed by a second curator; the owner is in the text.").andExpect(status().isOk());
+        assertEquals("DONE", await("carl-bot", held.get("acquisitionId").asText()).get("state").asText());
     }
 }

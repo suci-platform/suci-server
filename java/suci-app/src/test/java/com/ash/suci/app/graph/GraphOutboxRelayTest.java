@@ -344,4 +344,98 @@ class GraphOutboxRelayTest {
         GraphChange.CreateGraph create = new GraphChange.CreateGraph("n", new Term.Iri("urn:dn:x"), com.ash.suci.graph.model.GraphTier.EDITION, List.of());
         assertEquals(create, OutboxBodies.decode("n", "CREATE_GRAPH", "urn:dn:x", OutboxBodies.encode(create)));
     }
+
+    /** Leaves a gap at the next position: {@code holder} takes it and stays open, while a transaction with an older id commits the next one. */
+    static Connection gap(String held, String after) throws SQLException {
+        Connection older = open();
+        Connection holder = open();
+        try (Statement st = older.createStatement()) {
+            st.execute("SELECT pg_current_xact_id()");          // older's id is taken first
+        }
+        insert(holder, held);                                   // the lower position, a newer transaction, still running
+        insert(older, after);
+        older.commit();
+        older.close();
+        return holder;
+    }
+
+    @Test
+    void aBarrierTakenForOneGapIsNeverUsedToPassAnother() throws Exception {
+        Stub stub = new Stub();
+        GraphOutboxRelay relay = relay(stub, "n1", 100);
+        try (Connection c = open()) {
+            for (int i = 1; i <= 4; i++) {
+                insert(c, "c" + i);
+            }
+            c.commit();
+        }
+        try (Connection five = gap("c5", "c6")) {
+            assertEquals(4, relay.runOnce().applied(), "up to the gap at 5");
+            five.commit();                                       // the gap fills by itself
+        }
+        assertEquals(2, relay.runOnce().applied());
+        try (Connection c = open()) {
+            insert(c, "c7");
+            insert(c, "c8");
+            c.commit();
+        }
+        try (Connection nine = gap("c9", "c10")) {
+            assertEquals(2, relay.runOnce().applied(), "7 and 8, then the new gap at 9");
+            assertEquals(8, position());
+            for (int k = 0; k < 3; k++) {
+                assertEquals(0, relay.runOnce().applied(), "9 is still on its way: the old barrier does not pass it");
+            }
+            assertEquals(8, position());
+            nine.commit();
+        }
+        assertEquals(2, relay.runOnce().applied());
+        List<String> all = new ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            all.add("c" + i);
+        }
+        assertEquals(all, stub.applied, "nothing skipped, in order");
+    }
+
+    @Test
+    void anUnreadableRowHoldsTheRelayBeforeItRaisesOneAlertAndDoesNotFail() throws Exception {
+        Stub stub = new Stub();
+        try (Connection c = open()) {
+            insert(c, "u1");
+            insert(c, "u2");
+            insert(c, "u3");
+            c.commit();
+            try (Statement st = c.createStatement()) {
+                st.execute("UPDATE graph_outbox SET body = '\\x1f8b00ff'::bytea WHERE change_id = 'u2'");     // not a gzip stream
+            }
+            c.commit();
+        }
+        GraphOutboxRelay relay = relay(stub, "n1", 10);
+        GraphOutboxRelay.Run first = relay.runOnce();
+        assertEquals(1, first.applied(), "what comes before it is applied");
+        assertEquals(1, first.position());
+        assertEquals(2L, relay.unreadablePosition());
+        for (int k = 0; k < GraphOutboxRelay.UNREADABLE_ALERT_AFTER + 2; k++) {
+            GraphOutboxRelay.Run r = relay.runOnce();                 // no exception: the ticker is not made to fail every second
+            assertTrue(r.holder());
+            assertEquals(0, r.applied());
+        }
+        assertEquals(1, position(), "never passed over: the store would miss a change");
+        assertEquals(List.of("u1"), stub.applied);
+        try (Connection c = open()) {                                  // repaired
+            try (Statement st = c.createStatement()) {
+                st.execute("UPDATE graph_outbox SET body = ''::bytea WHERE change_id = 'u2'");
+            }
+            c.commit();
+        }
+        assertEquals(1, relay.runOnce().applied());
+        assertEquals(3, position());
+        assertEquals(null, relay.unreadablePosition());
+    }
+
+    @Test
+    void aQuadChangeDecodesWithoutItsGraphColumn() {
+        Quad q = new Quad(new Term.Iri("urn:kg:t"), new Term.Iri("http://e/s"), new Term.Iri("http://e/p"), Term.Literal.of("x"));
+        GraphChange.AddQuads add = new GraphChange.AddQuads("q", List.of(q));
+        assertEquals(add, OutboxBodies.decode("q", "ADD_QUADS", "", OutboxBodies.encode(add)), "the graph is in each quad");
+    }
 }

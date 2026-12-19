@@ -64,7 +64,10 @@ public final class SqlCompiler {
     private static final String INT_RE = "'^[+-]?[0-9]+$'";
     private static final String DEC_RE = "'^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)$'";
     private static final String DBL_RE = "'^([+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[+-]?INF|NaN)$'";
-    private static final String DT_RE = "'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'";
+    // The patterns say which lexical forms may be a value; whether one is (2024-02-30, 1e999) is decided by the non-throwing casts
+    // (suci_try_*), so a stored literal can never make a query fail, even one in a graph outside the reader's scope.
+    private static final String DT_RE = "'^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T(([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]+)?"
+            + "|24:00:00(\\.0+)?)(Z|[+-](0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)$'";
     private static final String BOOL_RE = "'^(true|false|1|0)$'";
 
     /** A compiled query: the statement, the answer's variables (in order), the synthetic terms the answer may hold. */
@@ -731,22 +734,24 @@ public final class SqlCompiler {
 
     /**
      * A number's value as a double; a float is read at its own precision, so it compares as Jena and XSD compare it. Every cast is guarded
-     * by its own operand's check, so a constant that is not a number is never cast (PostgreSQL may evaluate a constant arm early).
+     * by its own operand's check, so a constant that is not a number is never cast (PostgreSQL may evaluate a constant arm early), and is a
+     * non-throwing cast: a form that matches but is out of range is NULL (an error), never a failed query.
      */
     private String valD(TermSql x) {
-        return "CASE WHEN " + x.dt + " = " + id(FLOAT) + " AND " + x.lex + " ~ " + DBL_RE + " THEN (" + x.lex + ")::float4::float8 WHEN " + isNum(x)
-                + " THEN (" + x.lex + ")::float8 END";
+        return "CASE WHEN " + x.dt + " = " + id(FLOAT) + " AND " + x.lex + " ~ " + DBL_RE + " THEN suci_try_float4(" + x.lex + ")::float8 WHEN "
+                + isNum(x) + " THEN suci_try_float8(" + x.lex + ") END";
     }
 
     /** An integer's or decimal's exact value. */
     private String valN(TermSql x) {
         List<Term.Iri> ints = INTEGER_TYPES.stream().map(n -> new Term.Iri(XSD + n)).toList();
         return "CASE WHEN " + x.dt + " IN (" + dtIds(ints) + ") AND " + x.lex + " ~ " + INT_RE + " OR " + x.dt + " = " + id(DECIMAL) + " AND " + x.lex
-                + " ~ " + DEC_RE + " THEN (" + x.lex + ")::numeric END";
+                + " ~ " + DEC_RE + " THEN suci_try_numeric(" + x.lex + ") END";
     }
 
+    /** A date-time's value, or NULL when its lexical form is not a date-time (an ill-typed literal, compared only as a term). */
     private String valT(TermSql x) {
-        return "CASE WHEN " + isDateTime(x) + " THEN (" + x.lex + ")::timestamptz END";
+        return "CASE WHEN " + x.dt + " = " + id(DATE_TIME) + " AND " + x.lex + " ~ " + DT_RE + " THEN suci_try_timestamptz(" + x.lex + ") END";
     }
 
     private String isStr(TermSql x) {
@@ -766,7 +771,7 @@ public final class SqlCompiler {
     }
 
     private String isDateTime(TermSql x) {
-        return "(" + x.dt + " = " + id(DATE_TIME) + " AND " + x.lex + " ~ " + DT_RE + ")";
+        return "((" + valT(x) + ") IS NOT NULL)";
     }
 
     /** A datatype the comparison operators know; two literals of other datatypes that are not the same term cannot be compared. */

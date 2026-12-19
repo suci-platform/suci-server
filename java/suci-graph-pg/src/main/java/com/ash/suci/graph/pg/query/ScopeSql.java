@@ -36,14 +36,24 @@ public final class ScopeSql {
     public static String cte(GraphScope scope, boolean gterm) {
         String cols = "g.graph_id" + (gterm ? ", " + GTERM + " AS gterm" : "");
         return switch (scope.rule()) {
+            // naming a graph is not a way round publication: a named Edition graph is read only while it is the reader's Edition
             case GraphScope.Rule.Graphs gs -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND g.iri IN ("
-                    + gs.graphs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")";
+                    + gs.graphs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")"
+                    + " AND " + published(scope.asOf(), scope.asOf());
             case GraphScope.Rule.Subtrees s -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND (" + under(s.allowed()) + ")"
                     + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
-                    // an Edition graph only for the Edition a reader sees of its document, at validAt as known at knownAt
-                    + " AND (g.tier <> 'EDITION' OR g.card_id = (SELECT reader_edition(cc.volume_node_id, " + ts(s.validAt()) + ", "
-                    + ts(s.knownAt()) + ") FROM catalog_cards cc WHERE cc.card_id = g.card_id))";
+                    + " AND " + published(s.validAt(), s.knownAt());
         };
+    }
+
+    /**
+     * The publication rule for graph alias {@code g}: a graph tied to a card (an Edition graph, and a domain slice taken from an Edition) is
+     * read only while that card is the Edition a reader sees of its document, at {@code validAt} as known at {@code knownAt}. An Edition
+     * graph that has lost its card is never read.
+     */
+    static String published(Instant validAt, Instant knownAt) {
+        return "((g.tier <> 'EDITION' AND g.card_id IS NULL) OR g.card_id = (SELECT reader_edition(cc.volume_node_id, " + ts(validAt) + ", "
+                + ts(knownAt) + ") FROM catalog_cards cc WHERE cc.card_id = g.card_id))";
     }
 
     /** The statements of quad alias {@code q} current at {@code knownAt}. */

@@ -123,6 +123,29 @@ public final class PgScim {
                 + "jsonb_build_object('source', 'SCIM', 'note', ?::text), ?)", principal, action, target, outcome, note, nodeId);
     }
 
+    /**
+     * Makes the identity provider's client in one transaction: the SERVICE principal and the proposal of its provisioner role (a second
+     * person approves it). Either both exist or neither does. Refused (409) when the name is taken.
+     */
+    public UUID createProvisioner(String by, String name) {
+        return tx(c -> {
+            if (exec(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES (?, 'SERVICE', ?) ON CONFLICT DO NOTHING", name,
+                    "SCIM provisioner " + name) != 1) {
+                throw new Refusal(409, "uniqueness", "there is a principal " + name + " already");
+            }
+            return UUID.fromString(one(c, "INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('role.assign', jsonb_build_object("
+                    + "'principal', ?::text, 'role', 'provisioner', 'scope', NULL::text), ?, 'SCIM provisioner for the identity provider') "
+                    + "RETURNING change_id::text", name, by).orElseThrow());
+        });
+    }
+
+    /** Whether this is a SERVICE principal that holds, held or was proposed the provisioner role: the only keys SCIM's set-up may revoke. */
+    public boolean provisionerOrProposed(String principalId) {
+        return tx(c -> one(c, "SELECT 1 FROM principals p WHERE p.principal_id = ? AND p.kind = 'SERVICE' AND (EXISTS (SELECT 1 FROM role_assignments ra "
+                + "WHERE ra.principal_id = p.principal_id AND ra.role_id = 'provisioner') OR EXISTS (SELECT 1 FROM admin_changes ch WHERE ch.kind = 'role.assign' "
+                + "AND ch.payload->>'principal' = p.principal_id AND ch.payload->>'role' = 'provisioner'))", principalId).isPresent());
+    }
+
     // ----------------------------------------------------------------------------------------------------------------------- reading
 
     public Optional<UserRow> user(String id) {
@@ -300,7 +323,9 @@ public final class PgScim {
     /**
      * A person (or a deleted group) leaves, in this transaction: deactivated; sessions ended; keys revoked; memberships, direct roles and
      * direct ACL lines ended bitemporally (a row ending now, the earlier record kept, so an as-of question about the past still sees the
-     * access); agents they sponsor (those holding a key they issued) suspended; the access caches bumped.
+     * access); agents they sponsor suspended ({@code principals.sponsor}; for an agent made before sponsors were recorded, one holding a key
+     * they issued); every change still waiting for a second person that they proposed or would have received withdrawn, so nobody can
+     * approve a leaver into a right afterwards; the access caches bumped.
      */
     private void leave(Connection c, String by, String id, boolean group) throws SQLException {
         exec(c, "UPDATE principals SET active = FALSE, deactivated_at = COALESCE(deactivated_at, now())"
@@ -323,15 +348,19 @@ public final class PgScim {
                 + "permission, effect, purpose, valid_from, valid_to, granted_by, reason) SELECT node_id, principal_id, permission, effect, purpose, valid_from, "
                 + "now(), ?, 'SCIM: left' FROM old", id, by);
         acl += exec(c, "UPDATE library_acl_history SET tx_to = now() WHERE principal_id = ? AND tx_to IS NULL AND valid_from >= now() AND tx_from < now()", id);
-        List<String> agents = group ? List.of() : strings(c, "SELECT DISTINCT p.principal_id FROM principals p JOIN access_keys k ON k.principal_id = p.principal_id "
-                + "WHERE p.kind = 'AGENT' AND p.active AND k.created_by = ? ORDER BY 1", id);
+        List<String> agents = group ? List.of() : strings(c, "SELECT p.principal_id FROM principals p WHERE p.kind = 'AGENT' AND p.active AND (p.sponsor = ? "
+                + "OR (p.sponsor IS NULL AND EXISTS (SELECT 1 FROM access_keys k WHERE k.principal_id = p.principal_id AND k.created_by = ?))) ORDER BY 1", id, id);
         for (String agent : agents) {
             exec(c, "UPDATE principals SET active = FALSE, deactivated_at = now() WHERE principal_id = ?", agent);
             exec(c, "UPDATE auth_sessions SET ended_at = now() WHERE principal_id = ? AND ended_at IS NULL", agent);
         }
+        List<String> withdrawn = strings(c, "UPDATE admin_changes SET state = 'WITHDRAWN', decided_at = now(), decision_note = 'the person left' "
+                + "WHERE state = 'PROPOSED' AND (proposed_by = ? OR payload->>'principal' = ? OR payload->>'member' = ? OR payload->>'group' = ?) "
+                + "RETURNING change_id::text", id, id, id, id);
         bump(c);
         audit(c, by, group ? "scim.group.delete" : "scim.user.leave", id, "ALLOWED", "sessions ended " + sessions + ", keys revoked " + keys
-                + ", memberships ended " + memberships + ", roles ended " + roles + ", ACL lines ended " + acl + ", agents suspended " + agents);
+                + ", memberships ended " + memberships + ", roles ended " + roles + ", ACL lines ended " + acl + ", agents suspended " + agents
+                + ", changes withdrawn " + withdrawn);
     }
 
     // --------------------------------------------------------------------------------------------------------------------------- groups
@@ -472,8 +501,8 @@ public final class PgScim {
                     member = rs.getString(2);
                 }
             }
-            if (approver.equals(member)) {
-                throw new Refusal(403, null, "four eyes: the person joining may not approve it");
+            if (PgPeople.samePerson(c, approver, member)) {
+                throw new Refusal(403, null, "four eyes: the person joining, or an agent of theirs, may not approve it");
             }
             if (approve) {
                 lockedGroup(c, group);

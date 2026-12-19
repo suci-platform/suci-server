@@ -64,6 +64,8 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | A person's own key (for the CLI) | 1 to **90 days** (30 by default) | No | |
 | A key's label | 100 characters | No | |
 | People listed | 100 by default, at most **500** (search with `q` for more) | No | |
+| What SCIM reaches | Only people and groups **SCIM itself made** (`provisioned_by` set). Someone created before SCIM was connected (by hand, the CLI or a first OpenID Connect sign-in) is not found by SCIM in Sprint 8: the identity provider cannot update them, and their leaving through SCIM does nothing; deactivate them in Admin > People | Sprint 9 links an existing person to their SCIM identity, through maker-checker | An IdP must never adopt or alter an administrator it did not make |
+| Agents suspended when their sponsor leaves | Agents with `sponsor` set to the leaver (recorded from 0.17.2, when an agent is made); for agents made earlier, those holding a key the leaver issued | No | |
 
 ## Search and MCP (agents)
 
@@ -107,3 +109,9 @@ What has been run, rather than what the code allows. Every figure has a test or 
 | Leakage | 2,833 probes by 13 people and agents over REST and MCP: 0 disclosures, 0 misses | `SuciServerTest#theLeakageSuiteFindsNothing` on every build |
 | Bulk graph load (rebuild mode) | **150k–210k quads/s** end to end for 10M quads (200 graphs, 4.6M distinct terms, 8 parse workers). Parsing and COPY run at about 1M quads/s; the 64 per-partition index builds and the term dictionary take the rest. The target is 500k/s | `--workers`, `--index-workers`; PostgreSQL `max_wal_size` and `shared_buffers` | Measured in Sprint 8 on the shared development machine (load 20–30), with PostgreSQL at 128 MB shared_buffers. Rerun with `SUCI_LOADER_QUADS=10000000` |
 | Ingest, one node | **547,226 Editions** (of a planned million; stopped by the owner at 55%), 10 Libraries, 10,000 Volumes: every one through the Dock, 0 failed, 0 duplicated (one resumed run). 150–210 Editions/s on its own (upload p50 about 95 ms, p99 about 140 ms); 14/s while another project's build took 9 cores. Random sample of 50: all VERIFIED; lake audit of one Library (55,000 cards, 110,000 files): INTACT in 32 s. About 13 KB of lake and 24 KB of database per Edition | Sprint 6 scale run: small Markdown documents through the real API and Dock, 16 writers, one server at low priority |
+
+## Graph relay and long transactions (S8)
+The graph outbox relay applies a change only once every older transaction has finished. PostgreSQL tracks this across the **whole server, every database included** (`pg_snapshot_xmin`). A long-running transaction anywhere on the same PostgreSQL server — another application, a forgotten `psql` session, a backup holding a snapshot — therefore delays graph updates until it ends. Nothing is exposed early; updates are only late. Give Sūci its own PostgreSQL server, or alert on transactions older than a few minutes (`pg_stat_activity.xact_start`).
+
+## Term dictionary after crypto-shredding (S8)
+Shredding an Edition drops its graph, outbox bodies, extractions, facts, chunks and vectors. Literal values in the shared term dictionary (`rdf_terms`) are not yet removed, because other graphs may share a term. Removing terms no graph still uses is scheduled for Sprint 9.
