@@ -113,5 +113,15 @@ What has been run, rather than what the code allows. Every figure has a test or 
 ## Graph relay and long transactions (S8)
 The graph outbox relay applies a change only once every older transaction has finished. PostgreSQL tracks this across the **whole server, every database included** (`pg_snapshot_xmin`). A long-running transaction anywhere on the same PostgreSQL server — another application, a forgotten `psql` session, a backup holding a snapshot — therefore delays graph updates until it ends. Nothing is exposed early; updates are only late. Give Sūci its own PostgreSQL server, or alert on transactions older than a few minutes (`pg_stat_activity.xact_start`).
 
-## Term dictionary after crypto-shredding (S8)
-Shredding an Edition drops its graph, outbox bodies, extractions, facts, chunks and vectors. Literal values in the shared term dictionary (`rdf_terms`) are not yet removed, because other graphs may share a term. Removing terms no graph still uses is scheduled for Sprint 9.
+## Term dictionary after crypto-shredding (S8, closed in S9)
+Shredding an Edition drops every graph of its card (the Edition graph, Domain KG slices and Tier 2 mention slices), their outbox bodies, extractions, facts, chunks and vectors, and since Sprint 9 the dictionary terms (`rdf_terms`) that only those graphs used. WAL archives and database backups keep what they held until their own retention ends.
+
+## Tier 2 entity extraction (S9)
+- **Throughput.** Measured with the real GLiNER worker (`gliner_medium-v2.1`, ONNX FP32, CPU only) on a heavily loaded shared host (24 cores; load average 22–31 from other builds):
+  - 1 worker process: 0.79 windows/s (0.41 documents/s);
+  - 4 worker processes: 0.89 windows/s (0.46 documents/s).
+  Windows are at most 384 words, and documents averaged about 2 windows. The test corpus is dense in mentions (about 100 per document). These figures are lower bounds; the scaling across processes has to be re-measured on a quiet machine before it is quoted.
+- **Determinism.** 200 documents give byte-identical rows, `resultSha256` and `sliceSha256` across a worker restart and a change of process count.
+- **Window size.** A window is counted in words (the worker's own word pattern), not model tokens, because the protocol gives no token count. A paragraph longer than 384 words is cut after its 384th word.
+- **Transport.** The worker is reached over plain gRPC on a local or private network. Mutual TLS between server and worker is planned. Until then, run the worker on the same host or on an isolated network segment.
+- **When the worker is down.** With Tier 2 enabled for a subtree, an Edition there waits (it is not published) until the worker answers.

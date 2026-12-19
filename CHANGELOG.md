@@ -83,6 +83,14 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Tier 2, Java side (Sprint 9, lane D):**
+  - The Dock's `extract2` step reads entity mentions through the ML worker (GLiNER) over gRPC. It is off unless `suci.extract.tier2.enabled-under` names a subtree; when off it records `{"skipped":"tier 2 is off"}`.
+  - Windows of at most 384 words are cut in Java at paragraph boundaries, and code-point offsets from the worker become Java offsets.
+  - Rows are `extractions(tier 2, ENTITY, label, {text, score}, char=s,e)`. The step detail carries `tier2_fingerprint`, `resultSha256` and `sliceSha256`.
+  - Mentions go into the card's own slice `urn:kg:mentions/<cardId>`, checked against the built-in closed `suci:MentionShape`. They are never typed with ontology classes and carry `prov:wasGeneratedBy urn:suci:software:tier2/<fingerprint>`.
+  - While the worker is unreachable the step retries with backoff and the Edition is not published. A model that does not match the pinned `model-sha256` fails the acquisition. The client has deadlines, retries and its own concurrency limit (`suci.extract.tier2.*`).
+  - Evidence: 200 documents give identical results across a worker restart and a different process count (`Tier2CorpusEvidenceTest`, opt-in). Throughput is in `docs/LIMITS.md`.
+  - The `extract`, `extract2`, `graph` and `route` steps refuse to write for an Edition whose key has been destroyed.
 - **Domain KG slices (Sprint 9, lane C):**
   - **Route step.** The Dock's `route` step writes one slice per KG, `urn:kg:<slug>/<cardId>`, for each KG defined at the Edition's Volume or above it that routes an ontology the Edition was validated against.
     - A slice holds the Edition graph's statements in that ontology's namespace plus the `rdf:type` statements naming its classes, sorted, with `sliceSha256` over its N-Triples lines.
