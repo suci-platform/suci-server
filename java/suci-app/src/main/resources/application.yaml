@@ -50,6 +50,14 @@ suci:
   lake:
     root: ${lake.editions.root:${SUCI_LAKE_ROOT:./data/lake}}   # the named lake "editions" ([lake.editions] root=): a folder, s3://, abfss://, gs://
     format: ${SUCI_LAKE_FORMAT:delta}                    # delta | iceberg
+  keys:
+    # Development key files (a KMS or HSM in production): the LOCAL master key of each LOCAL key ring (<ref>.key, made on first use) and
+    # this node's signing key (signing-<node id>.key, ML-DSA-65 + Ed25519). Every node of a cluster must see the same folder.
+    dir: ${SUCI_KEYS_DIR:}                               # blank: <suci.home>/keys
+    seed-ring: ${SUCI_SEED_KEY_RING:true}                # outside production: a LOCAL ring 'dev-local' over the installation on first start
+  editions:
+    max-bytes: ${SUCI_EDITIONS_MAX_BYTES:16777216}       # the largest Edition accepted (16 MiB)
+    work-dir: ${SUCI_EDITIONS_WORK_DIR:}                 # local folder for files handed to the lake; blank: <suci.home>/work
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

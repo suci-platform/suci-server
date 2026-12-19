@@ -23,12 +23,23 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.app.editions.EditionSettings;
+import com.ash.suci.app.editions.LocalMasterKeys;
+import com.ash.suci.app.profile.ProductionProfile;
+import com.ash.suci.dock.lake.LakeEditions;
+import com.ash.suci.persistence.PgEditionKeys;
+import com.ash.suci.persistence.PgEditions;
+import com.ash.suci.trust.sign.SigningKey;
+import com.ash.suci.trust.sign.SigningKeyFile;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /** The server's parts: its configuration (the {@code suci.*} properties), the database pool and the PostgreSQL stores. */
 @Configuration
 public class ServerConfiguration {
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ServerConfiguration.class);
 
     /** The {@code suci.*} properties (application.yaml, the site file, the settings files, environment, command line), checked. */
     @Bean
@@ -59,6 +70,50 @@ public class ServerConfiguration {
     @Bean
     PgAudit audit(DataSource ds, SuciConfig config) {
         return new PgAudit(ds, config.node().id());
+    }
+
+    @Bean
+    EditionSettings editionSettings(Environment env) {
+        return EditionSettings.from(env);
+    }
+
+    @Bean
+    PgEditionKeys editionKeys(DataSource ds, EditionSettings settings) {
+        return new PgEditionKeys(ds, new LocalMasterKeys(settings.keysDir()));
+    }
+
+    @Bean
+    PgEditions editions(DataSource ds) {
+        return new PgEditions(ds);
+    }
+
+    /** This node's signing key (a key file until a KMS or HSM signs for the node), its public halves published in the catalogue. */
+    @Bean
+    SigningKey signingKey(EditionSettings settings, SuciConfig config, PgEditions editions) {
+        SigningKey key = SigningKeyFile.loadOrCreate(settings.keysDir().resolve("signing-" + config.node().id() + ".key"));
+        var pub = key.publicKeys();
+        editions.publishSigningKey(pub.keyId(), config.node().id(), pub.mlDsa(), pub.ed25519(), "LOCAL");
+        return key;
+    }
+
+    @Bean
+    LakeEditions lakeEditions(SuciConfig config, EditionSettings settings) {
+        return new LakeEditions(config.lake().root(), config.lake().format(), settings.workDir().resolve("lake-handover").resolve(config.node().id()));
+    }
+
+    @Bean
+    EditionService editionService(PgEditions editions, PgEditionKeys keys, LakeEditions lake, SigningKey signer, SuciConfig config,
+            EditionSettings settings, Environment env) {
+        if (ProductionProfile.production(env)) {
+            if (keys.activeProviders().contains("LOCAL")) {
+                LOG.warn("Production uses a LOCAL key ring: its master key is a file under {}. Use the bank's KMS or HSM for master keys",
+                        settings.keysDir());
+            }
+            LOG.warn("Production signs Editions with a key file ({}): a KMS or HSM signer is planned", settings.keysDir());
+        } else if (settings.seedRing() && keys.seedInstallationRing("dev-local", "LOCAL", "dev-local", "suci")) {
+            LOG.info("Created the development key ring 'dev-local' over the whole installation (master key {}/dev-local.key)", settings.keysDir());
+        }
+        return new EditionService(editions, keys, lake, signer, config.node().id(), settings.maxBytes(), java.time.Clock.systemUTC());
     }
 
     @Bean

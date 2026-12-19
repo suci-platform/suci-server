@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import static com.ash.suci.persistence.PgAccessControl.bind;
+
+import com.ash.suci.core.CallNumber;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.IntFunction;
+import javax.sql.DataSource;
+
+/**
+ * Catalogue cards for new Editions, and the lake commit coordinator (Sprint 3). A Library's Editions table in the lake has one writer at a
+ * time in the whole cluster: {@link #commit} holds a PostgreSQL advisory lock for the Library while it numbers the Edition, writes it to
+ * the lake and records its card, all in one transaction. So version numbers never collide, lake commits never race, and a card is only
+ * ever recorded for a lake commit that happened. (A lake commit whose card then fails to record is an orphan: never shown, since readers
+ * reach Editions only through cards.)
+ */
+public final class PgEditions {
+
+    /** A Volume, and the Library whose lake table holds its Editions. */
+    public record Volume(UUID nodeId, CallNumber callNumber, UUID libraryId) {
+    }
+
+    /** What a new Edition's card records; made by the publisher once it knows the version number. */
+    public record NewCard(UUID cardId, String editionDn, Instant effectiveAt, Instant expiresAt, String sha256, byte[] signature, String signingKeyId,
+            String signedManifest, String protection, String keyId, String lakeFormat, String lakeSnapshotRef, String classification,
+            String editionGraphUri, String collectedMetaJson) {
+    }
+
+    /** A recorded card. */
+    public record Card(UUID cardId, UUID volumeId, CallNumber volume, UUID libraryId, int version, String editionDn, Instant committedAt,
+            Instant effectiveAt, Instant expiresAt, String sha256, byte[] signature, String signingKeyId, String signedManifest, String protection,
+            String keyId, String lakeFormat, String lakeSnapshotRef, String classification, String editionGraphUri) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Card c && c.cardId.equals(cardId) && Arrays.equals(c.signature, signature);
+        }
+
+        @Override
+        public int hashCode() {
+            return cardId.hashCode();
+        }
+    }
+
+    private static final String CARD = "SELECT c.card_id, c.volume_node_id, v.call_number, l.node_id, c.version_num, c.edition_dn, c.committed_at, "
+            + "c.effective_at, c.expires_at, c.sha256, c.signature, c.signing_key_id, c.signed_manifest, c.protection, c.key_id, c.lake_format, "
+            + "c.lake_snapshot_ref, c.classification, c.edition_graph_uri FROM catalog_cards c JOIN library_nodes v ON v.node_id = c.volume_node_id "
+            + "JOIN library_nodes l ON l.ltree_path = subpath(v.ltree_path, 0, 1) ";
+
+    private final DataSource ds;
+
+    public PgEditions(DataSource ds) {
+        this.ds = ds;
+    }
+
+    /** The Volume at this Call Number (empty when there is none, or the node is not a Volume). */
+    public Optional<Volume> volume(CallNumber at) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT v.node_id, l.node_id FROM library_nodes v JOIN library_nodes l "
+                    + "ON l.ltree_path = subpath(v.ltree_path, 0, 1) WHERE v.call_number = ? AND v.node_type = 'VOLUME'")) {
+                bind(ps, at.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(new Volume(rs.getObject(1, UUID.class), at, rs.getObject(2, UUID.class))) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    /**
+     * Numbers, writes and records one Edition of {@code volume}, alone in the cluster for its Library: {@code make} receives the version
+     * number, writes the Edition to the lake and returns its card. Anything {@code make} throws leaves no card.
+     */
+    public Card commit(Volume volume, IntFunction<NewCard> make) {
+        // first in line on this node, then in the cluster: at most one connection per Library per node waits for the cluster lock
+        java.util.concurrent.locks.ReentrantLock local = LOCAL.computeIfAbsent(volume.libraryId(), k -> new java.util.concurrent.locks.ReentrantLock(true));
+        local.lock();
+        try {
+            return commitLocked(volume, make);
+        } finally {
+            local.unlock();
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, java.util.concurrent.locks.ReentrantLock> LOCAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private Card commitLocked(Volume volume, IntFunction<NewCard> make) {
+        UUID id = tx(c -> {
+            try (PreparedStatement lock = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended('suci-lake-editions:' || ?, 0))")) {
+                bind(lock, volume.libraryId().toString());
+                lock.execute();
+            }
+            int version;
+            try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(MAX(version_num), 0) + 1 FROM catalog_cards WHERE volume_node_id = ?")) {
+                bind(ps, volume.nodeId());
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    version = rs.getInt(1);
+                }
+            }
+            NewCard n = make.apply(version);
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_cards (card_id, volume_node_id, version_num, edition_dn, effective_at, expires_at, sha256, "
+                    + "signature, signing_key_id, signed_manifest, protection, key_id, lake_format, lake_snapshot_ref, classification, edition_graph_uri, "
+                    + "collected_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING card_id")) {
+                bind(ps, n.cardId(), volume.nodeId(), version, n.editionDn(), ts(n.effectiveAt()), ts(n.expiresAt()), n.sha256(), n.signature(), n.signingKeyId(),
+                        n.signedManifest(), n.protection(), n.keyId(), n.lakeFormat(), n.lakeSnapshotRef(), n.classification(), n.editionGraphUri(),
+                        n.collectedMetaJson());
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    return rs.getObject(1, UUID.class);
+                }
+            }
+        });
+        return card(id).orElseThrow();
+    }
+
+    public Optional<Card> card(UUID cardId) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement(CARD + "WHERE c.card_id = ?")) {
+                bind(ps, cardId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(card(rs)) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    /** A Volume's cards, newest first. */
+    public List<Card> cards(UUID volumeId) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement(CARD + "WHERE c.volume_node_id = ? ORDER BY c.version_num DESC")) {
+                bind(ps, volumeId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Card> out = new java.util.ArrayList<>();
+                    while (rs.next()) {
+                        out.add(card(rs));
+                    }
+                    return out;
+                }
+            }
+        });
+    }
+
+    /** Whether a reader sees this Edition now: it is the one in effect for its document (not yet in effect, expired or replaced: no). */
+    public boolean readerSees(UUID cardId) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT reader_edition(volume_node_id, now(), now()) = card_id FROM catalog_cards WHERE card_id = ?")) {
+                bind(ps, cardId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() && rs.getBoolean(1);
+                }
+            }
+        });
+    }
+
+    /** Publishes this node's public signing keys (once; a key id is fixed by its keys, so a second publish changes nothing). */
+    public void publishSigningKey(String keyId, String nodeId, byte[] mlDsaPublic, byte[] ed25519Public, String provider) {
+        tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) "
+                    + "VALUES (?, ?, ?, ?, ?) ON CONFLICT (key_id) DO NOTHING")) {
+                bind(ps, keyId, nodeId, mlDsaPublic, ed25519Public, provider);
+                ps.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    /** A signing key's public halves and the node that holds it. */
+    public record SigningKeyRow(String keyId, String nodeId, byte[] mlDsa, byte[] ed25519, String provider, Instant retiredAt) {
+    }
+
+    public Optional<SigningKeyRow> signingKey(String keyId) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT key_id, node_id, ml_dsa_public, ed25519_public, provider, retired_at FROM signing_keys "
+                    + "WHERE key_id = ?")) {
+                bind(ps, keyId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(new SigningKeyRow(rs.getString(1), rs.getString(2), rs.getBytes(3), rs.getBytes(4), rs.getString(5),
+                            instant(rs.getTimestamp(6)))) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    private static Card card(ResultSet rs) throws SQLException {
+        return new Card(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), CallNumber.parse(rs.getString(3)), rs.getObject(4, UUID.class),
+                rs.getInt(5), rs.getString(6), instant(rs.getTimestamp(7)), instant(rs.getTimestamp(8)), instant(rs.getTimestamp(9)), rs.getString(10),
+                rs.getBytes(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17),
+                rs.getString(18), rs.getString(19));
+    }
+
+    private static Timestamp ts(Instant i) {
+        return i == null ? null : Timestamp.from(i);
+    }
+
+    private static Instant instant(Timestamp t) {
+        return t == null ? null : t.toInstant();
+    }
+
+    interface Work<T> {
+        T run(Connection c) throws SQLException;
+    }
+
+    private <T> T tx(Work<T> work) {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                T out = work.run(c);
+                c.commit();
+                return out;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Edition catalogue failed: " + e.getMessage(), e);
+        }
+    }
+}

@@ -1,0 +1,352 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.editions;
+
+import com.ash.suci.app.api.ErrorCode;
+import com.ash.suci.app.api.SuciException;
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.keys.EditionKey;
+import com.ash.suci.core.keys.EditionKeys;
+import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.core.keys.KeyException;
+import com.ash.suci.core.keys.Protection;
+import com.ash.suci.dock.lake.LakeEditions;
+import com.ash.suci.persistence.PgEditions;
+import com.ash.suci.trust.sign.Canonical;
+import com.ash.suci.trust.sign.SigningKey;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Editions, written and read (Sprint 3: F-LAKE-01/02, F-TRU-01, F-PRIV-01). Publishing an Edition:
+ * <ol>
+ * <li>decides its protection from the node's encryption policy (personal data is always encrypted);</li>
+ * <li>hashes the document (SHA-256) and, under ENVELOPE, seals it with a new AES-256-GCM data key, bound to its name and key id;</li>
+ * <li>signs a manifest (Call Number, version, hashes of the document and of what is stored, size, protection, key, window, who acquired it)
+ * with this node's composite key, ML-DSA-65 and Ed25519;</li>
+ * <li>appends the sealed Edition, manifest and signature to its Library's {@code suci_editions} table in the lake, and records its card
+ * with the lake version, alone in the cluster for that Library (the catalogue's commit coordinator).</li>
+ * </ol>
+ * Reading checks everything again before a byte leaves: the card and the lake agree, the signature holds, the stored bytes and then the
+ * opened document have the signed hashes. Anything wrong is refused, never served.
+ */
+public final class EditionService {
+
+    public static final String PURPOSE = "suci-edition/1";
+    public static final Set<String> CLASSIFICATIONS = Set.of("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED");
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** A document to publish as the next Edition of a Volume. */
+    public record Upload(byte[] content, String contentType, String fileName, Instant effectiveAt, Instant expiresAt, boolean encrypt,
+            boolean personalData, String subject, String classification) {
+    }
+
+    /** One check of an Edition and what it found. */
+    public record Check(String name, boolean ok, String detail) {
+    }
+
+    /** An Edition's document, checked. */
+    public record Opened(byte[] content, String contentType, String fileName, PgEditions.Card card) {
+    }
+
+    private final PgEditions editions;
+    private final EditionKeys keys;
+    private final LakeEditions lake;
+    private final SigningKey signer;
+    private final String nodeId;
+    private final long maxBytes;
+    private final Clock clock;
+
+    public EditionService(PgEditions editions, EditionKeys keys, LakeEditions lake, SigningKey signer, String nodeId, long maxBytes, Clock clock) {
+        this.editions = editions;
+        this.keys = keys;
+        this.lake = lake;
+        this.signer = signer;
+        this.nodeId = nodeId;
+        this.maxBytes = maxBytes;
+        this.clock = clock;
+    }
+
+    public long maxBytes() {
+        return maxBytes;
+    }
+
+    public PgEditions.Volume volume(CallNumber at) {
+        return editions.volume(at).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, "there is no Volume " + at));
+    }
+
+    public Optional<PgEditions.Card> card(UUID cardId) {
+        return editions.card(cardId);
+    }
+
+    public List<PgEditions.Card> cards(UUID volumeId) {
+        return editions.cards(volumeId);
+    }
+
+    public boolean readerSees(UUID cardId) {
+        return editions.readerSees(cardId);
+    }
+
+    /** Publishes the next Edition of {@code volume}, acquired by {@code who}. */
+    public PgEditions.Card publish(String who, PgEditions.Volume volume, Upload given) {
+        Upload u = new Upload(given.content(), given.contentType(), given.fileName(), micros(given.effectiveAt()), micros(given.expiresAt()),
+                given.encrypt(), given.personalData(), given.subject(), given.classification());   // as PostgreSQL keeps them, so the card matches
+        if (u.content() == null || u.content().length == 0) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "an Edition needs a document: the request body was empty");
+        }
+        if (u.content().length > maxBytes) {
+            throw new SuciException(ErrorCode.TOO_LARGE, "an Edition may hold up to " + maxBytes + " bytes; this one has " + u.content().length);
+        }
+        String classification = u.classification() == null || u.classification().isBlank() ? "INTERNAL" : u.classification().strip().toUpperCase();
+        if (!CLASSIFICATIONS.contains(classification)) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "classification is one of " + new java.util.TreeSet<>(CLASSIFICATIONS) + ": " + u.classification());
+        }
+        if (u.effectiveAt() != null && u.expiresAt() != null && !u.expiresAt().isAfter(u.effectiveAt())) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "an Edition expires after it takes effect");
+        }
+        if (u.personalData() && (u.subject() == null || u.subject().isBlank())) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "personal data names its data subject (subject=...), so it can be erased with them");
+        }
+        CallNumber at = volume.callNumber();
+        Protection protection;
+        try {
+            protection = keys.decide(at, u.encrypt(), u.personalData());
+        } catch (KeyException e) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, e.getMessage());
+        }
+        String sha256 = sha256(u.content());
+        UUID cardId = UUID.randomUUID();
+        try {
+            // the data key is made before the Library's lock is taken: nothing under the lock waits for another database connection
+            EditionKey key = protection == Protection.NONE ? null
+                    : u.personalData() ? keys.subjectKey(u.subject().strip(), at) : keys.newEditionKey(at);
+            return editions.commit(volume, version -> {
+                String dn = at + "@" + version;
+                byte[] stored = key == null ? u.content() : Envelope.seal(key.dataKey(), u.content(), aad(dn, key.keyId()));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("v", 1);
+                m.put("card", cardId.toString());
+                m.put("edition", dn);
+                m.put("volume", at.toString());
+                m.put("version", version);
+                m.put("sha256", sha256);
+                m.put("storedSha256", sha256(stored));
+                m.put("size", (long) u.content().length);
+                m.put("contentType", blankToNull(u.contentType()));
+                m.put("fileName", blankToNull(u.fileName()));
+                m.put("protection", protection.name());
+                m.put("key", key == null ? null : key.keyId());
+                m.put("effectiveAt", u.effectiveAt() == null ? null : u.effectiveAt().toString());
+                m.put("expiresAt", u.expiresAt() == null ? null : u.expiresAt().toString());
+                m.put("classification", classification);
+                m.put("acquiredBy", who);
+                m.put("signedAt", clock.instant().toString());
+                m.put("signedBy", nodeId);
+                m.put("signingKey", signer.keyId());
+                String manifest = Canonical.json(m);
+                byte[] signature = signer.sign(PURPOSE, manifest.getBytes(StandardCharsets.UTF_8));
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("card_id", cardId.toString());
+                row.put("edition_dn", dn);
+                row.put("volume", at.toString());
+                row.put("version_num", version);
+                row.put("sha256", sha256);
+                row.put("protection", protection.name());
+                row.put("key_id", key == null ? null : key.keyId());
+                row.put("manifest", manifest);
+                row.put("signature", Base64.getEncoder().encodeToString(signature));
+                row.put("payload", Base64.getEncoder().encodeToString(stored));
+                long lakeVersion = lake.append(volume.libraryId(), row);
+                String meta;
+                try {
+                    Map<String, Object> collected = new LinkedHashMap<>();
+                    collected.put("fileName", blankToNull(u.fileName()));
+                    collected.put("contentType", blankToNull(u.contentType()));
+                    collected.put("size", u.content().length);
+                    collected.put("acquiredBy", who);
+                    meta = JSON.writeValueAsString(collected);
+                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                    throw new IllegalStateException(e);
+                }
+                return new PgEditions.NewCard(cardId, dn, u.effectiveAt(), u.expiresAt(), sha256, signature, signer.keyId(), manifest,
+                        protection.name(), key == null ? null : key.keyId(), lake.format(), LakeEditions.ref(volume.libraryId(), lakeVersion),
+                        classification, graphUri(dn), meta);
+            });
+        } catch (KeyException e) {
+            throw new SuciException(ErrorCode.UNAVAILABLE, "the Edition's key could not be made: " + e.getMessage());
+        }
+    }
+
+    /** The Edition's document, after every check; refused when any fails. */
+    public Opened open(PgEditions.Card card) {
+        List<Check> checks = new ArrayList<>();
+        byte[] plain = examine(card, true, checks);
+        for (Check c : checks) {
+            if (!c.ok()) {
+                if ("shredded".equals(c.name())) {
+                    throw new SuciException(ErrorCode.GONE, card.editionDn() + " was crypto-shredded: " + c.detail());
+                }
+                throw new SuciException(ErrorCode.INTEGRITY, card.editionDn() + " failed its " + c.name() + " check and is not served: " + c.detail());
+            }
+        }
+        JsonNode m = manifest(card.signedManifest());
+        return new Opened(plain, m.path("contentType").isTextual() ? m.get("contentType").asText() : null,
+                m.path("fileName").isTextual() ? m.get("fileName").asText() : null, card);
+    }
+
+    /**
+     * Every check, reported rather than thrown. With {@code openContent} false the document itself is not opened: the stored bytes'
+     * hash is still checked, so an auditor (or anyone, after crypto-shredding) can prove the lake holds exactly what was signed.
+     */
+    public List<Check> verify(PgEditions.Card card, boolean openContent) {
+        List<Check> checks = new ArrayList<>();
+        examine(card, openContent, checks);
+        return checks;
+    }
+
+    private byte[] examine(PgEditions.Card card, boolean openContent, List<Check> checks) {
+        Optional<PgEditions.SigningKeyRow> signedBy = editions.signingKey(card.signingKeyId());
+        boolean sigOk = signedBy.isPresent() && SigningKey.verify(new SigningKey.PublicKeys(signedBy.get().keyId(), signedBy.get().mlDsa(),
+                signedBy.get().ed25519()), PURPOSE, card.signedManifest().getBytes(StandardCharsets.UTF_8), card.signature());
+        checks.add(new Check("signature", sigOk, sigOk ? SigningKey.ALGORITHMS + " by " + card.signingKeyId() + " (node " + signedBy.get().nodeId() + ")"
+                : signedBy.isEmpty() ? "the signing key " + card.signingKeyId() + " is not published" : "the signature does not match the manifest"));
+        JsonNode m = manifest(card.signedManifest());
+        String mismatch = cardMismatch(card, m);
+        checks.add(new Check("manifest", mismatch == null, mismatch == null ? "the card says what was signed" : mismatch));
+        Optional<JsonNode> row;
+        try {
+            row = lake.read(card.libraryId(), card.cardId().toString(), LakeEditions.versionOf(card.lakeSnapshotRef()));
+        } catch (RuntimeException e) {
+            checks.add(new Check("lake", false, e.getMessage()));
+            return null;
+        }
+        if (row.isEmpty()) {
+            checks.add(new Check("lake", false, "the lake has no row for this Edition at " + card.lakeSnapshotRef()));
+            return null;
+        }
+        JsonNode r = row.get();
+        boolean same = card.signedManifest().equals(r.path("manifest").asText())
+                && Base64.getEncoder().encodeToString(card.signature()).equals(r.path("signature").asText());
+        checks.add(new Check("lake", same, same ? card.lakeFormat() + " " + card.lakeSnapshotRef() + " holds the signed manifest"
+                : "the lake row's manifest or signature differs from the card"));
+        byte[] stored;
+        try {
+            stored = Base64.getDecoder().decode(r.path("payload").asText());
+        } catch (IllegalArgumentException e) {
+            checks.add(new Check("stored", false, "the stored bytes are not readable"));
+            return null;
+        }
+        boolean storedOk = sha256(stored).equals(m.path("storedSha256").asText());
+        checks.add(new Check("stored", storedOk, storedOk ? stored.length + " stored bytes have the signed hash" : "the stored bytes were changed"));
+        if (!openContent || !storedOk) {
+            return null;
+        }
+        byte[] plain = stored;
+        if ("ENVELOPE".equals(card.protection())) {
+            if (keys.state(card.keyId()).filter("DESTROYED"::equals).isPresent()) {
+                checks.add(new Check("shredded", false, "its key " + card.keyId() + " was destroyed; the stored bytes remain and can never be opened"));
+                return null;
+            }
+            try {
+                EditionKey key = keys.open(card.keyId());
+                plain = Envelope.open(key.dataKey(), stored, aad(card.editionDn(), card.keyId()));
+            } catch (KeyException e) {
+                checks.add(new Check("opened", false, e.getMessage()));
+                return null;
+            }
+        }
+        boolean contentOk = sha256(plain).equals(card.sha256());
+        checks.add(new Check("content", contentOk, contentOk ? "the document has its signed SHA-256" : "the opened document differs from what was signed"));
+        return contentOk ? plain : null;
+    }
+
+    /** What differs between the card and the signed manifest, or null. */
+    static String cardMismatch(PgEditions.Card card, JsonNode m) {
+        Map<String, String[]> pairs = new LinkedHashMap<>();
+        pairs.put("card", new String[] {card.cardId().toString(), m.path("card").asText(null)});
+        pairs.put("edition", new String[] {card.editionDn(), m.path("edition").asText(null)});
+        pairs.put("version", new String[] {String.valueOf(card.version()), m.path("version").asText(null)});
+        pairs.put("sha256", new String[] {card.sha256(), m.path("sha256").asText(null)});
+        pairs.put("protection", new String[] {card.protection(), m.path("protection").asText(null)});
+        pairs.put("key", new String[] {card.keyId(), m.path("key").isNull() ? null : m.path("key").asText(null)});
+        pairs.put("classification", new String[] {card.classification(), m.path("classification").asText(null)});
+        pairs.put("signingKey", new String[] {card.signingKeyId(), m.path("signingKey").asText(null)});
+        pairs.put("effectiveAt", new String[] {iso(card.effectiveAt()), m.path("effectiveAt").isNull() ? null : m.path("effectiveAt").asText(null)});
+        pairs.put("expiresAt", new String[] {iso(card.expiresAt()), m.path("expiresAt").isNull() ? null : m.path("expiresAt").asText(null)});
+        for (var e : pairs.entrySet()) {
+            String a = e.getValue()[0], b = e.getValue()[1];
+            boolean timeField = e.getKey().endsWith("At");
+            if (timeField ? !sameInstant(a, b) : !java.util.Objects.equals(a, b)) {
+                return "the card's " + e.getKey() + " is " + a + " but " + b + " was signed";
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameInstant(String a, String b) {
+        if (a == null || b == null) {
+            return a == null && b == null;
+        }
+        return Instant.parse(a).equals(Instant.parse(b));
+    }
+
+    private static Instant micros(Instant i) {
+        return i == null ? null : i.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    private static String iso(Instant i) {
+        return i == null ? null : i.toString();
+    }
+
+    private static JsonNode manifest(String text) {
+        try {
+            return JSON.readTree(text);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return JSON.createObjectNode();
+        }
+    }
+
+    /** Binds a sealed Edition to its name and key: moved under another name, it does not open. */
+    static String aad(String editionDn, String keyId) {
+        return "suci-edition:" + editionDn + ":" + keyId;
+    }
+
+    /** {@code urn:dn:} and the Edition's name, percent-encoded (RFC 3987): {@code urn:dn:cn=Basel%20III,ou=Credit%20Risk,o=Bank@3}. */
+    public static String graphUri(String editionDn) {
+        StringBuilder b = new StringBuilder("urn:dn:");
+        for (byte x : editionDn.getBytes(StandardCharsets.UTF_8)) {
+            int c = x & 0xff;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "-._~,=@;".indexOf(c) >= 0) {
+                b.append((char) c);
+            } else {
+                b.append('%').append(String.format("%02X", c));
+            }
+        }
+        return b.toString();
+    }
+
+    static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.strip();
+    }
+}

@@ -45,9 +45,12 @@ class VisibilityWindowTest {
     }
 
     static void card(Connection c, int v, String committed, String effective, String expires) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL') ON CONFLICT DO NOTHING");
+        }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, committed_at, effective_at, expires_at, "
-                + "sha256, signature, protection, lake_format, lake_snapshot_ref, edition_graph_uri) VALUES (?::uuid, ?, ?, ?::timestamptz, ?::timestamptz, "
-                + "?::timestamptz, repeat('a', 64), '\\x00', 'NONE', 'delta', 's', 'urn:g')")) {
+                + "sha256, signature, signing_key_id, signed_manifest, protection, lake_format, lake_snapshot_ref, edition_graph_uri) VALUES (?::uuid, ?, ?, "
+                + "?::timestamptz, ?::timestamptz, ?::timestamptz, repeat('a', 64), '\\x00', 'sk-test', '{}', 'NONE', 'delta', 's', 'urn:g')")) {
             ps.setString(1, volume);
             ps.setInt(2, v);
             ps.setString(3, "v=" + v + ",cn=Limits Policy");

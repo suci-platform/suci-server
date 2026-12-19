@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.9.0');
+INSERT INTO schema_info (version) VALUES ('0.10.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -294,6 +294,19 @@ CREATE TABLE encryption_policies (
   set_by        TEXT NOT NULL,
   change_id     UUID);                                -- loosening (e.g. REQUIRED -> NONE below) carries an approved change
 
+-- Signing keys (F-TRU-01): each node signs Editions with its own composite key, ML-DSA-65 and Ed25519 (a signature holds only when both
+-- halves do). The public halves are kept here, so any node verifies what any other signed; private keys never leave their node (a key
+-- file in development, a KMS or HSM in production). A key is retired, never deleted or changed: old Editions stay verifiable.
+CREATE TABLE signing_keys (
+  key_id          TEXT PRIMARY KEY,                   -- sk- and 16 bytes of SHA-256 over both public keys
+  node_id         TEXT NOT NULL,
+  algorithms      TEXT NOT NULL DEFAULT 'ML-DSA-65+Ed25519',
+  ml_dsa_public   BYTEA NOT NULL,                     -- X.509 SubjectPublicKeyInfo
+  ed25519_public  BYTEA NOT NULL,
+  provider        TEXT NOT NULL CHECK (provider IN ('LOCAL','KMS','HSM')),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  retired_at      TIMESTAMPTZ);
+
 CREATE TABLE catalog_cards (
   card_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),   -- a document is exactly one Volume: it belongs to one node only
@@ -303,7 +316,9 @@ CREATE TABLE catalog_cards (
   expires_at         TIMESTAMPTZ,                        -- optional: readers stop seeing it then; it is hidden, never deleted
   committed_at       TIMESTAMPTZ NOT NULL DEFAULT now(), -- transaction time
   sha256             TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  signature          BYTEA NOT NULL,                     -- ML-DSA + Ed25519
+  signature          BYTEA NOT NULL,                     -- ML-DSA-65 + Ed25519 over signed_manifest
+  signing_key_id     TEXT NOT NULL REFERENCES signing_keys(key_id),
+  signed_manifest    TEXT NOT NULL,                      -- canonical JSON of what was signed: Call Number, version, SHA-256, size, protection, key, window
   protection         TEXT NOT NULL CHECK (protection IN ('ENVELOPE','NONE')),   -- decided at publish, signed, never changed
   key_id             TEXT REFERENCES edition_keys(key_id),                     -- the Edition's data key (crypto-shredding)
   CHECK ((protection = 'ENVELOPE') = (key_id IS NOT NULL)),
@@ -531,6 +546,15 @@ CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'suci: % is append-only', TG_TABLE_NAME;
 END $$;
+CREATE FUNCTION signing_keys_only_retire() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR NEW.key_id <> OLD.key_id OR NEW.ml_dsa_public <> OLD.ml_dsa_public OR NEW.ed25519_public <> OLD.ed25519_public
+     OR NEW.node_id <> OLD.node_id OR (OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at) THEN
+    RAISE EXCEPTION 'signing keys are only ever retired' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER signing_keys_retire_only BEFORE UPDATE OR DELETE ON signing_keys FOR EACH ROW EXECUTE FUNCTION signing_keys_only_retire();
 CREATE TRIGGER answer_receipts_append_only BEFORE UPDATE OR DELETE ON answer_receipts FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER merkle_tree_heads_append_only BEFORE UPDATE OR DELETE ON merkle_tree_heads FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_cards FOR EACH ROW EXECUTE FUNCTION refuse_change();

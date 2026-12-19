@@ -82,6 +82,15 @@ class SuciServerTest {
             ac.addPrincipal("ted", PrincipalKind.USER, "Ted Newcomer");
             ac.addPrincipal("lib-sys", PrincipalKind.USER, "System Admin of one Library");
             ac.addPrincipal("suci-dev-admin", PrincipalKind.USER, "An account that happens to have the stand-in's name");
+            for (String v : List.of("Limits Policy", "Staff File", "Shred Me", "Tampered")) {
+                dir.add(CallNumber.parse("cn=" + v + ",ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, v);
+            }
+            ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
+            ac.addPrincipal("cora", PrincipalKind.USER, "Cora Curator");
+            ac.addPrincipal("aud", PrincipalKind.USER, "Ada Auditor");
+            ac.assignRole("wes", "writer", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("cora", "curator", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("aud", "auditor", null, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("suci-dev-admin", "reader", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("lib-sys", "system-admin", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("sys", "system-admin", null, Instant.now().minusSeconds(60), "setup");
@@ -104,7 +113,10 @@ class SuciServerTest {
         registry.add("suci.database.user", () -> user);
         registry.add("suci.database.password", () -> pw);
         registry.add("suci.database.pool-size", () -> "4");
-        registry.add("suci.lake.root", () -> "/tmp/suci-test-lake");
+        java.nio.file.Path home = java.nio.file.Files.createTempDirectory("suci-test-home");
+        registry.add("suci.home", home::toString);
+        registry.add("suci.lake.root", () -> home.resolve("lake").toString());
+        registry.add("suci.editions.max-bytes", () -> "1048576");
         registry.add("suci.cluster.heartbeat-seconds", () -> "1");
         registry.add("suci.cluster.lease-seconds", () -> "3");
         registry.add("suci.auth.token-secret", () -> SECRET);
@@ -397,5 +409,165 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertTrue(c.get("authorizeUrl").asText().startsWith(idp.issuer + "/authorize?"));
         oidcFinish(c.get("state").asText(), idp.approve(c.get("authorizeUrl").asText(), java.util.Map.of("oid", "aad-priya", "amr", List.of("mfa"))))
                 .andExpect(jsonPath("$.returnTo").value("/home"));                                         // never another site
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------- Editions
+
+    static final String CREDIT_POLICY = "cn=Credit Policy,ou=Credit,ou=Risk,o=Bank";
+
+    @Autowired
+    com.ash.suci.persistence.PgEditionKeys editionKeys;
+
+    com.fasterxml.jackson.databind.JsonNode publish(String who, String volume, String text, String... params) throws Exception {
+        var req = post("/api/v1/editions").param("volume", volume).header("Authorization", bearer(who)).contentType(MediaType.TEXT_PLAIN)
+                .content(text.getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < params.length; i += 2) {
+            req.param(params[i], params[i + 1]);
+        }
+        return json.readTree(mvc.perform(req).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+    }
+
+    String content(String who, String card, int expect) throws Exception {
+        return mvc.perform(get("/api/v1/editions/" + card + "/content").header("Authorization", bearer(who))).andExpect(status().is(expect))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    com.fasterxml.jackson.databind.JsonNode verify(String who, String card) throws Exception {
+        return json.readTree(mvc.perform(get("/api/v1/editions/" + card + "/verify").header("Authorization", bearer(who))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+    }
+
+    @Test
+    void anEditionIsSealedSignedStoredInTheLakeAndReadBack() throws Exception {
+        var v1 = publish("wes", CREDIT_POLICY, "Credit policy, first issue: limits are approved by the committee.", "fileName", "credit-policy.txt",
+                "classification", "confidential");
+        org.junit.jupiter.api.Assertions.assertEquals("ENVELOPE", v1.get("protection").asText(), "encryption is REQUIRED unless a node says otherwise");
+        org.junit.jupiter.api.Assertions.assertTrue(v1.get("keyId").asText().startsWith("k-"));
+        org.junit.jupiter.api.Assertions.assertTrue(v1.get("lake").get("ref").asText().matches("library-[0-9a-f-]{36}/suci_editions@\\d+"), v1.toString());
+        org.junit.jupiter.api.Assertions.assertEquals("CONFIDENTIAL", v1.get("classification").asText());
+        org.junit.jupiter.api.Assertions.assertTrue(v1.get("graph").asText().startsWith("urn:dn:cn=Credit%20Policy,ou=Credit"), v1.get("graph").asText());
+        String first = v1.get("cardId").asText();
+        mvc.perform(get("/api/v1/editions/" + first + "/content").header("Authorization", bearer("priya"))).andExpect(status().isOk())
+                .andExpect(header().string("Suci-Sha256", v1.get("sha256").asText()))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("credit-policy.txt")))
+                .andExpect(header().string("Content-Type", org.hamcrest.Matchers.startsWith("text/plain")));
+        org.junit.jupiter.api.Assertions.assertTrue(content("priya", first, 200).contains("approved by the committee"));
+        var report = verify("priya", first);
+        org.junit.jupiter.api.Assertions.assertEquals("VERIFIED", report.get("verdict").asText(), report.toString());
+        org.junit.jupiter.api.Assertions.assertTrue(report.get("checks").toString().contains("ML-DSA-65+Ed25519"));
+
+        var v2 = publish("wes", CREDIT_POLICY, "Credit policy, second issue.");
+        org.junit.jupiter.api.Assertions.assertEquals(v1.get("version").asInt() + 1, v2.get("version").asInt());
+        org.junit.jupiter.api.Assertions.assertNotEquals(v1.get("keyId").asText(), v2.get("keyId").asText(), "one data key per Edition");
+        content("priya", v2.get("cardId").asText(), 200);
+        content("priya", first, 404);                                  // replaced: a reader sees only the Edition in effect
+        org.junit.jupiter.api.Assertions.assertTrue(content("cora", first, 200).contains("first issue"), "a curator sees every Edition");
+        mvc.perform(get("/api/v1/editions").param("volume", CREDIT_POLICY).header("Authorization", bearer("priya"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].cardId", not(hasItem(first))));
+        mvc.perform(get("/api/v1/editions").param("volume", CREDIT_POLICY).header("Authorization", bearer("cora"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].cardId", hasItem(first)));
+        mvc.perform(get("/api/v1/admin/audit").header("Authorization", bearer("omar"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines[*].action", hasItem("edition.publish")));
+    }
+
+    @Test
+    void onlyTheLibraryCardDecidesWhoPublishesReadsAndVerifies() throws Exception {
+        mvc.perform(post("/api/v1/editions").param("volume", CREDIT_POLICY).header("Authorization", bearer("priya")).content("x"))
+                .andExpect(status().isForbidden());                     // a reader adds nothing
+        mvc.perform(post("/api/v1/editions").param("volume", "ou=Credit,ou=Risk,o=Bank").header("Authorization", bearer("wes")).content("x"))
+                .andExpect(status().isNotFound());                      // Editions belong to Volumes
+        String card = publish("wes", "cn=Limits Policy,ou=Credit,ou=Risk,o=Bank", "Limits.").get("cardId").asText();
+        content("ted", card, 404);                                      // no card: it does not exist for them
+        content("nina", card, 404);                                     // an admin manages the Wing, reads nothing
+        content("aud", card, 404);
+        var audited = verify("aud", card);                              // an auditor checks without opening
+        org.junit.jupiter.api.Assertions.assertEquals("VERIFIED_WITHOUT_OPENING", audited.get("verdict").asText(), audited.toString());
+        org.junit.jupiter.api.Assertions.assertFalse(audited.get("checks").toString().contains("\"content\""));
+        mvc.perform(get("/api/v1/editions/" + card + "/verify").header("Authorization", bearer("ted"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/editions/not-a-card/content").header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void tamperingInTheCatalogueIsCaughtAndNeverServed() throws Exception {
+        var e = publish("wes", "cn=Tampered,ou=Credit,ou=Risk,o=Bank", "The true text.");
+        String card = e.get("cardId").asText();
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement()) {
+            // a database administrator with every privilege, rewriting history: the append-only trigger has to be taken off first
+            st.execute("ALTER TABLE suci.catalog_cards DISABLE TRIGGER catalog_cards_append_only");
+            st.execute("UPDATE suci.catalog_cards SET sha256 = repeat('0', 64) WHERE card_id = '" + card + "'");
+            st.execute("ALTER TABLE suci.catalog_cards ENABLE TRIGGER catalog_cards_append_only");
+        }
+        mvc.perform(get("/api/v1/editions/" + card + "/content").header("Authorization", bearer("priya"))).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("manifest")));
+        var report = verify("priya", card);
+        org.junit.jupiter.api.Assertions.assertEquals("FAILED", report.get("verdict").asText());
+        org.junit.jupiter.api.Assertions.assertTrue(report.get("checks").toString().contains("the card's sha256"), report.toString());
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement()) {
+            // ...and a forged manifest to match: the signature no longer holds
+            st.execute("ALTER TABLE suci.catalog_cards DISABLE TRIGGER catalog_cards_append_only");
+            st.execute("UPDATE suci.catalog_cards SET signed_manifest = replace(signed_manifest, '" + e.get("sha256").asText() + "', repeat('0', 64)) "
+                    + "WHERE card_id = '" + card + "'");
+            st.execute("ALTER TABLE suci.catalog_cards ENABLE TRIGGER catalog_cards_append_only");
+        }
+        report = verify("priya", card);
+        org.junit.jupiter.api.Assertions.assertTrue(report.get("checks").get(0).get("name").asText().equals("signature")
+                && !report.get("checks").get(0).get("ok").asBoolean(), report.toString());
+        content("priya", card, 500);
+    }
+
+    @Test
+    void cryptoShreddingLeavesTheProofButNeverTheText() throws Exception {
+        var e = publish("wes", "cn=Shred Me,ou=Credit,ou=Risk,o=Bank", "A secret that must be erasable.");
+        String card = e.get("cardId").asText();
+        editionKeys.destroy(e.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        content("cora", card, 410);
+        var report = verify("cora", card);
+        org.junit.jupiter.api.Assertions.assertEquals("SHREDDED", report.get("verdict").asText(), report.toString());
+        String checks = report.get("checks").toString();
+        org.junit.jupiter.api.Assertions.assertTrue(checks.contains("\"signature\",\"ok\":true") && checks.contains("\"stored\",\"ok\":true"),
+                "the signature and the stored bytes still prove what was there: " + checks);
+    }
+
+    @Test
+    void personalDataIsKeyedToItsSubjectAndLimitsHold() throws Exception {
+        String staff = "cn=Staff File,ou=Credit,ou=Risk,o=Bank";
+        mvc.perform(post("/api/v1/editions").param("volume", staff).param("personalData", "true").header("Authorization", bearer("wes")).content("x"))
+                .andExpect(status().isBadRequest());                     // personal data names its subject
+        var a = publish("wes", staff, "Review of employee 1042.", "personalData", "true", "subject", "emp-1042");
+        var b = publish("wes", staff, "Second review of employee 1042.", "personalData", "true", "subject", "emp-1042");
+        org.junit.jupiter.api.Assertions.assertEquals(a.get("keyId").asText(), b.get("keyId").asText(), "one key per person: erase them everywhere at once");
+        mvc.perform(post("/api/v1/editions").param("volume", staff).param("encrypt", "false").param("personalData", "true").param("subject", "x")
+                .header("Authorization", bearer("wes")).content("x")).andExpect(status().isCreated());   // never unencrypted, whatever is asked
+        mvc.perform(post("/api/v1/editions").param("volume", staff).header("Authorization", bearer("wes")).content(new byte[1048577]))
+                .andExpect(status().isPayloadTooLarge());
+        mvc.perform(post("/api/v1/editions").param("volume", staff).header("Authorization", bearer("wes"))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/editions").param("volume", staff).param("effectiveAt", "2027-02-01T00:00:00Z").param("expiresAt", "2027-01-01T00:00:00Z")
+                .header("Authorization", bearer("wes")).content("x")).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/editions").param("volume", staff).param("classification", "TOP-SECRET").header("Authorization", bearer("wes"))
+                .content("x")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void editionsPublishedAtOnceGetDistinctVersionsAndAllVerify() throws Exception {
+        String limits = "cn=Limits Policy,ou=Credit,ou=Risk,o=Bank";
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(6);
+        List<java.util.concurrent.Future<com.fasterxml.jackson.databind.JsonNode>> done = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            int n = i;
+            done.add(pool.submit(() -> publish("wes", limits, "Limits, draft " + n)));
+        }
+        java.util.Set<Integer> versions = new java.util.TreeSet<>();
+        java.util.Set<String> lakeRefs = new java.util.TreeSet<>();
+        for (var f : done) {
+            var e = f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            versions.add(e.get("version").asInt());
+            lakeRefs.add(e.get("lake").get("ref").asText());
+            org.junit.jupiter.api.Assertions.assertEquals("VERIFIED", verify("cora", e.get("cardId").asText()).get("verdict").asText());
+        }
+        pool.shutdown();
+        org.junit.jupiter.api.Assertions.assertEquals(6, lakeRefs.size(), "one lake commit per Edition: " + lakeRefs);
+        org.junit.jupiter.api.Assertions.assertTrue(versions.size() == 6, "no version taken twice: " + versions);
     }
 }

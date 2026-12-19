@@ -129,7 +129,7 @@ public class RolesController {
         return Map.of("changeId", id, "state", "APPLIED", "assignmentId", r.id());
     }
 
-    static CallNumber scope(String s) {
+    public static CallNumber scope(String s) {
         if (s == null || s.isBlank()) {
             return null;
         }

@@ -174,6 +174,20 @@ public final class PgEditionKeys implements EditionKeys {
                 ringId, provider, masterRef, scope.ltree(), by);
     }
 
+    /**
+     * Outside production, on first start: a key ring over the whole installation, so Editions can be encrypted from the first day. Does
+     * nothing when any ring exists. Returns whether it made one.
+     */
+    public boolean seedInstallationRing(String ringId, String provider, String masterRef, String by) {
+        return count("INSERT INTO key_rings (ring_id, provider, master_ref, scope_path, created_by) SELECT ?, ?, ?, ''::ltree, ? "
+                + "WHERE NOT EXISTS (SELECT 1 FROM key_rings)", ringId, provider, masterRef, by) == 1;
+    }
+
+    /** The providers of the active rings (production warns about LOCAL ones). */
+    public java.util.Set<String> activeProviders() {
+        return new java.util.TreeSet<>(many("SELECT DISTINCT provider FROM key_rings WHERE active", rs -> rs.getString(1)));
+    }
+
     interface Row<T> {
         T read(ResultSet rs) throws SQLException;
     }
@@ -201,6 +215,14 @@ public final class PgEditionKeys implements EditionKeys {
     private <T> Optional<T> one(String sql, Row<T> row, Object... args) {
         try (Connection c = ds.getConnection()) {
             return query(c, sql, row, args).stream().findFirst();
+        } catch (SQLException e) {
+            throw new KeyException("key storage failed: " + e.getMessage(), e);
+        }
+    }
+
+    private <T> List<T> many(String sql, Row<T> row, Object... args) {
+        try (Connection c = ds.getConnection()) {
+            return query(c, sql, row, args);
         } catch (SQLException e) {
             throw new KeyException("key storage failed: " + e.getMessage(), e);
         }

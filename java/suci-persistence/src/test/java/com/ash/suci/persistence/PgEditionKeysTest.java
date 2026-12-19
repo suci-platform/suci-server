@@ -118,10 +118,14 @@ class PgEditionKeysTest {
     private static UUID card(String volume, String keyId) throws SQLException {
         CallNumber v = CallNumber.parse(volume);
         new PgDirectory(db.ds).add(v, NodeType.VOLUME, "Held");
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL') ON CONFLICT DO NOTHING");
+        }
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
-             var rs = st.executeQuery("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, protection, key_id, lake_format, "
-                     + "lake_snapshot_ref, edition_graph_uri) SELECT node_id, 1, 'v=1," + volume.replace("'", "''") + "', repeat('a', 64), '\\x00', 'ENVELOPE', '"
-                     + keyId + "', 'delta', 's1', 'urn:g' FROM library_nodes WHERE call_number = '" + v + "' RETURNING card_id")) {
+             var rs = st.executeQuery("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, signing_key_id, signed_manifest, "
+                     + "protection, key_id, lake_format, lake_snapshot_ref, edition_graph_uri) SELECT node_id, 1, 'v=1," + volume.replace("'", "''")
+                     + "', repeat('a', 64), '\\x00', 'sk-test', '{}', 'ENVELOPE', '" + keyId + "', 'delta', 's1', 'urn:g' FROM library_nodes WHERE call_number = '"
+                     + v + "' RETURNING card_id")) {
             rs.next();
             return rs.getObject(1, UUID.class);
         }

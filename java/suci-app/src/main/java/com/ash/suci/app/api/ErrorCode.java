@@ -8,6 +8,9 @@ public enum ErrorCode {
     FORBIDDEN(403, "SUC-1003"),
     NOT_FOUND(404, "SUC-1004"),
     CONFLICT(409, "SUC-1009"),
+    GONE(410, "SUC-1010"),
+    TOO_LARGE(413, "SUC-1013"),
+    INTEGRITY(500, "SUC-5001"),
     UNAVAILABLE(503, "SUC-5003");
 
     private final int status;

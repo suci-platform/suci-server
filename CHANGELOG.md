@@ -66,6 +66,19 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Editions in Sūci Lake, signed and sealed** (Sprint 3: F-LAKE-01/02, F-TRU-01, F-PRIV-01; schema 0.10.0): `POST /api/v1/editions`
+  publishes the next Edition of a Volume, `GET /api/v1/editions`, `/{card}/content` and `/{card}/verify` list, serve and check them.
+  Each Edition is hashed (SHA-256), sealed with its own AES-256-GCM data key (or its data subject's key for personal data) wrapped by the
+  key ring's master key, signed with **ML-DSA-65 and Ed25519 together** (JDK only; each node has its own key, the public halves in
+  `signing_keys`, so any node verifies any other's), and appended to its Library's `suci_editions` table (Delta or Iceberg, through the
+  lake's own loader) at a version its card records. Content is served only after every check passes again; tampering with a card, its
+  manifest or the lake is refused, never served; a crypto-shredded Edition is `410 Gone` and still verifiable without its key.
+- **Lake commit coordinator on PostgreSQL**: one writer per Library in the whole cluster (an advisory lock around numbering, the lake
+  commit and the card), and one waiter per Library per node, so a burst of uploads cannot take every database connection. Tested with 30
+  Editions published at once across the three nodes of the cluster kit: versions 1–30 each once, all verified and opened on every node.
+- Development keys (`suci.keys.dir`): the LOCAL master key of the `dev-local` ring created on first start, and each node's signing key.
+  `KMS`/`HSM` rings are refused by name until their adapters arrive; production warns about LOCAL keys. `suci.keys.*` cannot be changed by
+  an Admin override row. The image keeps keys in `/var/lib/suci/keys` (`SUCI_KEYS_DIR`).
 - **Sign-in with Microsoft Entra ID or any OpenID Connect provider** (F-SEC-01; schema 0.9.0, `suci.auth.oidc.*`, docs/CONFIGURATION.md):
   authorization code flow with PKCE, the state, nonce and verifier kept in `oidc_logins` (single use, any node finishes it). The server
   checks the ID token with the JDK alone: RS256/384/512 against the provider's published keys (refetched on a new key id, at most once a

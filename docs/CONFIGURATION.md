@@ -105,3 +105,34 @@ The settings, all under `suci.auth.oidc.`: `enabled`, `label`, `issuer`, `client
 `redirect-uri`, `scopes` (`openid profile email`), `subject-claim` (`sub`), `username-claim` (`preferred_username`), `name-claim` (`name`),
 `groups-claim` (`groups`), `require-mfa` (`true`), `create-unknown` (`false`), `login-seconds` (`600`). They can never be changed by an
 Admin override row (sign-in is a launch setting).
+
+## Editions: the lake, signing and keys
+
+An Edition is published with `POST /api/v1/editions?volume=<Call Number>` (the request body is the document; its `Content-Type` is kept)
+by anyone holding `content.write` at the Volume. Optional parameters: `fileName`, `effectiveAt` and `expiresAt` (ISO-8601 instants),
+`classification` (`PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `RESTRICTED`; default `INTERNAL`), `encrypt` (counts only where the node's
+policy is OPTIONAL), `personalData=true` with `subject=<data subject>` (always encrypted, with that person's key). The server:
+
+1. decides the protection from the node's encryption policy (REQUIRED unless a node says otherwise);
+2. hashes the document (SHA-256) and, under ENVELOPE, seals it with a new AES-256-GCM data key bound to the Edition's name;
+3. signs a manifest (Call Number, version, both hashes, size, protection, key, window, classification, who acquired it) with this node's
+   key: **ML-DSA-65 and Ed25519**, both required;
+4. appends the Edition to its Library's `suci_editions` table in the lake (`<lake root>/library-<id>/suci_editions`, Delta or Iceberg) and
+   records its card with the lake version, alone in the cluster for that Library (a PostgreSQL advisory lock), so versions never collide.
+
+`GET /api/v1/editions?volume=` lists the cards (readers: the Edition in effect; curators: every one). `GET /api/v1/editions/{card}/content`
+serves the document only after every check passes again (signature, card against manifest, lake row against card, stored and opened
+hashes): a failure is refused (`SUC-5001`), a crypto-shredded Edition is `410 Gone`. `GET /api/v1/editions/{card}/verify` reports each
+check; an auditor (`audit.read`) verifies without the document being opened.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `suci.keys.dir` (`SUCI_KEYS_DIR`) | `<suci.home>/keys` | Development key files: LOCAL master keys (`<ref>.key`) and each node's signing key (`signing-<node>.key`). **Every node of a cluster must see the same folder.** Owner-only files. |
+| `suci.keys.seed-ring` | `true` | Outside production, on first start, a LOCAL key ring `dev-local` over the whole installation |
+| `suci.editions.max-bytes` | `16777216` | The largest Edition accepted (larger: `413`) |
+| `suci.editions.work-dir` | `<suci.home>/work` | Local folder for files handed to the lake (each node uses its own subfolder, swept at start) |
+
+**Production.** LOCAL master keys and key-file signing are the stand-ins for the bank's KMS or HSM: production starts with them but
+warns. A ring whose provider is `KMS` or `HSM` is refused by name until the adapters (AWS KMS, Azure Key Vault, Google Cloud KMS,
+PKCS#11) arrive; it is never silently treated as local. Keep `suci.keys.dir` on storage only the server's user can read, and back it up:
+**losing a master key makes every Edition it wraps unreadable**.
