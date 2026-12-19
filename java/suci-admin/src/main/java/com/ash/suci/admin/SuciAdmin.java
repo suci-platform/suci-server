@@ -53,11 +53,16 @@ public final class SuciAdmin {
               protection DN | protect DN --mode OBJECT_LOCK|AUDIT_TRAIL|INHERIT [--days N]
               lake-audit LIBRARY_DN [--no-files]              check the lake against its signed chain
               audit [--days N] [--privileged]                 the audit log, newest first
+              graph load FILE.nq [--rebuild]                  bulk-load N-Quads into the PostgreSQL graph (needs the database, below)
+                  [--workers N] [--index-workers N] [--default-graph IRI]
+                  --rebuild: the store is empty; its indexes are dropped for the load and built again in parallel
 
             """ + ScimCommands.USAGE + """
 
             Options:  --server URL  --key KEY  --json (raw JSON out)
             Environment:  SUCI_SERVER, SUCI_KEY; or server= and key= in ~/.suci/admin.properties
+            graph load goes to the database directly (a load of millions of statements does not fit through the REST API):
+              --db-url jdbc:postgresql://host/db  --db-user U  --db-password P   or SUCI_DB_URL, SUCI_DB_USER, SUCI_DB_PASSWORD, or db.url, db.user, db.password in the file above
             """;
 
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
@@ -67,6 +72,9 @@ public final class SuciAdmin {
     private final boolean raw;
     final PrintStream out;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private String dbUrl;
+    private String dbUser;
+    private String dbPassword;
 
     SuciAdmin(String server, String key, boolean raw, PrintStream out) {
         this.server = server.replaceAll("/+$", "");
@@ -105,7 +113,11 @@ public final class SuciAdmin {
             return a.positional.isEmpty() && !a.flag("help") ? 2 : 0;
         }
         try {
-            return new SuciAdmin(server, key, raw, out).command(a.positional.pop(), a);
+            SuciAdmin admin = new SuciAdmin(server, key, raw, out);
+            admin.dbUrl = first(a.option("db-url"), env.get("SUCI_DB_URL"), file.getProperty("db.url"), null);
+            admin.dbUser = first(a.option("db-user"), env.get("SUCI_DB_USER"), file.getProperty("db.user"), "postgres");
+            admin.dbPassword = first(a.option("db-password"), env.get("SUCI_DB_PASSWORD"), file.getProperty("db.password"), "");
+            return admin.command(a.positional.pop(), a);
         } catch (Misuse e) {
             err.println("suci-admin: " + e.getMessage());
             err.println("(suci-admin help: the commands)");
@@ -279,6 +291,7 @@ public final class SuciAdmin {
                 });
             }
             case "scim" -> new ScimCommands(this).run(a);
+            case "graph" -> graph(a);
             default -> throw new Misuse("there is no command '" + name + "'");
         }
         if (!a.positional.isEmpty()) {
@@ -400,6 +413,49 @@ public final class SuciAdmin {
         return null;
     }
 
+    /** {@code graph load}: straight to the database, because the REST API is no way to move a hundred million statements. */
+    private void graph(Args a) {
+        String sub = a.required("a graph command (load)");
+        if (!sub.equals("load")) {
+            throw new Misuse("there is no graph command '" + sub + "'; graph load FILE.nq [--rebuild]");
+        }
+        Path file = Path.of(a.required("FILE.nq"));
+        if (dbUrl == null) {
+            throw new Misuse("graph load needs the database: --db-url, or SUCI_DB_URL, or db.url in the settings file");
+        }
+        org.postgresql.ds.PGSimpleDataSource ds = new org.postgresql.ds.PGSimpleDataSource();
+        ds.setUrl(dbUrl);
+        ds.setUser(dbUser);
+        ds.setPassword(dbPassword);
+        ds.setCurrentSchema("suci");
+        com.ash.suci.graph.pg.bulk.LoadOptions o = com.ash.suci.graph.pg.bulk.LoadOptions.defaults().rebuild(a.flag("rebuild"));
+        if (a.option("workers") != null) {
+            o = o.workers(a.number("workers"));
+        }
+        if (a.option("index-workers") != null) {
+            o = o.indexWorkers(a.number("index-workers"));
+        }
+        if (a.option("default-graph") != null) {
+            o = o.defaultGraph(a.option("default-graph"));
+        }
+        try {
+            com.ash.suci.graph.pg.bulk.LoadReport r = new com.ash.suci.graph.pg.bulk.BulkLoader(ds, o).load(file);
+            if (raw) {
+                ObjectNode n = JSON.createObjectNode();
+                n.put("rebuild", r.rebuild()).put("quadsRead", r.quadsRead()).put("quadsAdded", r.quadsAdded()).put("termsAdded", r.termsAdded())
+                        .put("graphs", r.graphs()).put("collisionsRemapped", r.collisionsRemapped()).put("seconds", r.total().toMillis() / 1000.0)
+                        .put("quadsPerSecond", Math.round(r.quadsPerSecond()));
+                out.println(JSON.valueToTree(n).toPrettyString());
+            } else {
+                out.println(r);
+            }
+        } catch (IllegalStateException | IllegalArgumentException | IOException e) {
+            throw new Refused(e.getMessage());
+        } catch (java.sql.SQLException e) {
+            throw new Refused("the database refused: " + e.getMessage());
+        }
+    }
+
     static final class Misuse extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -420,7 +476,7 @@ public final class SuciAdmin {
     static final class Args {
         final Deque<String> positional = new ArrayDeque<>();
         final Map<String, String> options = new LinkedHashMap<>();
-        private static final List<String> FLAGS = List.of("json", "help", "privileged", "no-files");
+        private static final List<String> FLAGS = List.of("json", "help", "privileged", "no-files", "rebuild");
 
         Args(String[] argv) {
             for (int i = 0; i < argv.length; i++) {
