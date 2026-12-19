@@ -525,6 +525,28 @@ class GraphLeakageServerTest {
         }
     }
 
+    @Test
+    @Tag("timing")
+    void aHiddenDomainKgAndAMissingOneTakeTheSameTimeToRefuseARouteChange() throws Exception {
+        world();
+        String hidden = "hidden" + RUN.toLowerCase(java.util.Locale.ROOT);
+        F.kg(hidden, "Hidden KG", closed, "https://ns.test.example/hidden");                    // in Closed: Rita cannot see it
+        HttpClient http = HttpClient.newHttpClient();
+        String body = "{\"routes\":[],\"reason\":\"probe\"}";
+        String auth = F.bearer("rita");
+        for (String ghost : List.of("ghost" + RUN.toLowerCase(java.util.Locale.ROOT), "Not A Slug!")) {
+            HttpRequest h = routesPut(hidden, auth, body), g = routesPut(ghost, auth, body);
+            sameTime("hidden vs missing Domain KG (" + ghost + ")", http, h, g, 404);
+        }
+    }
+
+    HttpRequest routesPut(String slug, String auth, String body) {
+        URI uri = URI.create("http://localhost:" + port + "/api/v1/graph/kgs/" + java.net.URLEncoder.encode(slug, java.nio.charset.StandardCharsets.UTF_8)
+                .replace("+", "%20") + "/routes");
+        return HttpRequest.newBuilder(uri).header("Authorization", auth).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
     /** Per side, after the warm-up: enough for K-S at α = 0.01 to see a real difference on a loaded machine. */
     static final int TIMED = 600, WARM_UP = 50;
     /** The effect bound: a K-S distance under this is no usable signal, however small p gets with this many samples. */
@@ -536,11 +558,21 @@ class GraphLeakageServerTest {
      * a busy machine's drift alone can make p small, but not D large.
      */
     static void sameTime(String what, HttpClient http, URI uri, String auth, String qHidden, String qGhost, int expected) throws Exception {
+        sameTime(what, http, postTo(uri, auth, qHidden), postTo(uri, auth, qGhost), expected);
+    }
+
+    static HttpRequest postTo(URI uri, String auth, String body) {
+        return HttpRequest.newBuilder(uri).header("Authorization", auth).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
+    /** {@link #sameTime(String, HttpClient, URI, String, String, String, int)} for any two requests (the same method on two paths). */
+    static void sameTime(String what, HttpClient http, HttpRequest qHidden, HttpRequest qGhost, int expected) throws Exception {
         double[] h = new double[TIMED], g = new double[TIMED];
         for (int i = -WARM_UP; i < TIMED; i++) {
             boolean hiddenFirst = (i & 1) == 0;
-            long a = time(http, uri, auth, hiddenFirst ? qHidden : qGhost, expected);
-            long b = time(http, uri, auth, hiddenFirst ? qGhost : qHidden, expected);
+            long a = time(http, hiddenFirst ? qHidden : qGhost, expected);
+            long b = time(http, hiddenFirst ? qGhost : qHidden, expected);
             if (i >= 0) {
                 h[i] = hiddenFirst ? a : b;
                 g[i] = hiddenFirst ? b : a;
@@ -561,8 +593,10 @@ class GraphLeakageServerTest {
     }
 
     static long time(HttpClient http, URI uri, String auth, String body, int expected) throws Exception {
-        HttpRequest req = HttpRequest.newBuilder(uri).header("Authorization", auth).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return time(http, postTo(uri, auth, body), expected);
+    }
+
+    static long time(HttpClient http, HttpRequest req, int expected) throws Exception {
         long t = System.nanoTime();
         HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());
         long d = System.nanoTime() - t;

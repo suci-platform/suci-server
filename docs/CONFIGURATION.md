@@ -52,8 +52,10 @@ to start when sign-in is off, the token secret is short, the console's cookie is
 development administrator still signs in with its published password.
 
 **Temporary space.** At start the server reads `temp_file_limit` for its database role. When it is `-1` (no ceiling) it logs a warning,
-and under the production profile `GET /api/v1/health/ready` lists it under `warnings` (the node stays UP). Set a ceiling at deployment,
-as a superuser: `ALTER ROLE <suci_app_role> SET temp_file_limit = '2GB';` (see LIMITS).
+and the production profile refuses to start. Set a ceiling at deployment, as a superuser:
+`ALTER ROLE <suci_app_role> SET temp_file_limit = '2GB';` (see LIMITS). To run production without one on purpose, set
+`suci.database.allow-unlimited-temp-files=true` (`SUCI_DATABASE_ALLOW_UNLIMITED_TEMP_FILES`; default false): the server then starts,
+warns, and `GET /api/v1/health/ready` lists the missing ceiling under `warnings` (the node stays UP).
 
 ## The development administrator
 

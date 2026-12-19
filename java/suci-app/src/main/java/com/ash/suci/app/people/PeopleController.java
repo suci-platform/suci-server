@@ -15,6 +15,8 @@ import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgPeople;
 import com.ash.suci.persistence.PgStacks;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -160,7 +162,9 @@ public class PeopleController {
     /**
      * Adds a member at once (200) to a group that reaches no role. Into a group that holds a role, itself or through a group it is in,
      * membership is a grant: it is proposed as a {@code group.member.add} change (202) that a second person approves, so nobody gains a
-     * role alone by joining a group, themselves or anyone else.
+     * role alone by joining a group, themselves or anyone else. A group that is itself waiting to join another group (or is inside one
+     * that is) is treated the same way, since its members would gain that group's roles at approval. The check and the write share one
+     * transaction holding the group's row lock, which a role assignment also takes.
      */
     @PostMapping("/api/v1/admin/people/{group}/members")
     public ResponseEntity<Map<String, Object>> addMember(@PathVariable("group") String group, @RequestBody Member req,
@@ -172,29 +176,94 @@ public class PeopleController {
         if (people.members(group).contains(m.id())) {
             throw new SuciException(ErrorCode.CONFLICT, m.id() + " is in " + group + " already");
         }
-        CallNumber scope;
+        CallNumber scope = null;
+        boolean propose;
         try (Connection c = ds.getConnection()) {
-            if (GroupMemberAddChange.rolesReached(c, group).isEmpty()) {
-                scope = null;
-            } else {
-                CallNumber library = g.library() == null ? null : CallNumber.parse(g.library());
-                scope = library != null && GroupMemberAddChange.allWithin(c, group, library) ? library : null;
-                String payload = GroupMemberAddChange.payload(group, m.id(), scope);
-                UUID id = AdminChangesController.call(() -> changes.propose(GroupMemberAddChange.KIND, payload,
-                        "membership of a group that holds a role", who));
-                Map<String, Object> out = new LinkedHashMap<>();
-                out.put("changeId", id);
-                out.put("kind", GroupMemberAddChange.KIND);
-                out.put("state", "PROPOSED");
-                out.put("note", group + " holds a role, so a second person approves this membership");
-                return ResponseEntity.status(HttpStatus.ACCEPTED).body(out);
+            c.setAutoCommit(false);
+            try {
+                // the group and every group it is in, locked as a role assignment locks its principal: a role granted to any of them
+                // while this runs waits for it, so "reaches no role" still holds when the member is written
+                lockUpwards(c, group);
+                propose = !GroupMemberAddChange.rolesReached(c, group).isEmpty() || GroupMemberAddChange.pendingAsMember(c, group);
+                if (propose) {
+                    CallNumber library = g.library() == null ? null : CallNumber.parse(g.library());
+                    scope = library != null && !GroupMemberAddChange.rolesReached(c, group).isEmpty()
+                            && GroupMemberAddChange.allWithin(c, group, library) ? library : null;
+                } else {
+                    joinAtOnce(c, group, m.id());
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
             }
         } catch (SQLException e) {
             throw new IllegalStateException("the group's roles could not be read", e);
         }
-        access.addMember(group, m.id(), Instant.now());
+        if (propose) {
+            String payload = GroupMemberAddChange.payload(group, m.id(), scope);
+            UUID id = AdminChangesController.call(() -> changes.propose(GroupMemberAddChange.KIND, payload,
+                    "membership of a group that holds a role", who));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("changeId", id);
+            out.put("kind", GroupMemberAddChange.KIND);
+            out.put("state", "PROPOSED");
+            out.put("note", group + " holds a role, or is waiting to join a group, so a second person approves this membership");
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(out);
+        }
         audit.record(who, "group.add", m.id() + " to " + group, "ALLOWED", false);
         return ResponseEntity.ok(one(group, p));
+    }
+
+    private static void lockUpwards(Connection c, String group) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(GroupMemberAddChange.UPWARDS + "SELECT principal_id FROM principals WHERE principal_id IN "
+                + "(SELECT id FROM up) ORDER BY principal_id FOR UPDATE")) {
+            ps.setString(1, group);
+            ps.executeQuery().close();
+        }
+    }
+
+    /** The membership, written in the transaction that found the group reaches no role (so no role can arrive in between). */
+    private static void joinAtOnce(Connection c, String group, String member) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM principals WHERE principal_id = ? AND kind = 'GROUP' AND active")) {
+            ps.setString(1, group);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SuciException(ErrorCode.CONFLICT, group + " is no longer an active group");
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM principals WHERE principal_id = ? AND active")) {
+            ps.setString(1, member);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SuciException(ErrorCode.CONFLICT, member + " is not active");
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement(GroupMemberAddChange.UPWARDS + "SELECT 1 FROM up WHERE id = ?")) {
+            ps.setString(1, group);
+            ps.setString(2, member);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    throw new SuciException(ErrorCode.CONFLICT, group + " is already inside " + member + ", so adding it would make a cycle");
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO group_members (group_id, member_id, valid_from, source) "
+                + "SELECT ?, ?, now(), 'MANUAL' WHERE NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = ? AND member_id = ? AND tx_to IS NULL "
+                + "AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()))")) {
+            ps.setString(1, group);
+            ps.setString(2, member);
+            ps.setString(3, group);
+            ps.setString(4, member);
+            if (ps.executeUpdate() != 1) {
+                throw new SuciException(ErrorCode.CONFLICT, member + " is in " + group + " already");
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
+            ps.execute();
+        }
     }
 
     @DeleteMapping("/api/v1/admin/people/{group}/members/{member}")

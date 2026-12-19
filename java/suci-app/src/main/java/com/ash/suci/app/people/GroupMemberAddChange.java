@@ -27,8 +27,9 @@ import org.springframework.stereotype.Component;
  * grant of that role, so it waits for a second person, as a role assignment does (the pattern of {@code scim.member.add}); otherwise an
  * administrator with role.assign could put themselves into a group and gain its role alone. Payload {@code {"group", "member", "scope"}}:
  * {@code scope} is the group's Library when every role the group reaches is held inside it, and absent (the whole installation) when not,
- * so its approver covers everything the membership grants. The basis is whether each is active, whether the member is in already, and the
- * roles the group reaches now.
+ * so its approver covers everything the membership grants. The basis is whether each is active, whether the member is in already, the
+ * roles the group reaches now and, when the member is itself a group, everyone inside it now ({@code membersGaining}): each of them gains
+ * the roles, so a join to the member group while the change waits makes it STALE rather than a grant its approver never saw.
  */
 @Component
 public class GroupMemberAddChange implements ChangeHandler {
@@ -69,6 +70,40 @@ public class GroupMemberAddChange implements ChangeHandler {
             }
         }
         return out;
+    }
+
+    /** Everyone inside {@code group}, followed downwards through nested groups (itself excluded); sorted. */
+    static final String DOWNWARDS = "WITH RECURSIVE down(id, depth) AS (SELECT ?::text, 0 UNION SELECT gm.member_id, down.depth + 1 FROM group_members gm "
+            + "JOIN down ON gm.group_id = down.id WHERE gm.tx_to IS NULL AND gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now()) "
+            + "AND down.depth < 16) ";
+
+    /** The member's current transitive members when it is a group (the people who gain the roles with it); empty for anyone else. */
+    static List<String> membersGaining(Connection c, String member) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(DOWNWARDS + "SELECT DISTINCT id FROM down WHERE id <> ? AND EXISTS "
+                + "(SELECT 1 FROM principals WHERE principal_id = ? AND kind = 'GROUP') ORDER BY 1")) {
+            ps.setString(1, member);
+            ps.setString(2, member);
+            ps.setString(3, member);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Whether {@code group}, or a group it is in, is the member of a {@code group.member.add} still waiting for approval. */
+    static boolean pendingAsMember(Connection c, String group) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(UPWARDS + "SELECT EXISTS (SELECT 1 FROM admin_changes WHERE kind = '" + KIND + "' "
+                + "AND state = 'PROPOSED' AND payload->>'member' IN (SELECT id FROM up))")) {
+            ps.setString(1, group);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
     }
 
     /** Whether every role the group reaches is held inside {@code library} (then its approver needs to cover only that Library). */
@@ -121,12 +156,18 @@ public class GroupMemberAddChange implements ChangeHandler {
         after.putAll(before);
         after.put("inGroup", true);
         after.put("rolesGained", roles);
+        boolean memberIsGroup = isGroup(c, member);
+        List<String> gaining = membersGaining(c, member);
+        if (memberIsGroup) {
+            after.put("membersGaining", gaining);
+        }
         Map<String, Object> diff = new LinkedHashMap<>();
         diff.put("before", before);
         diff.put("after", after);
         try {
             return new Description("Add " + memberName + " (" + member + ") to the group " + groupName + ", which holds " + roles.size()
-                    + (roles.size() == 1 ? " role" : " roles") + ".", JSON.writeValueAsString(diff));
+                    + (roles.size() == 1 ? " role" : " roles") + (memberIsGroup ? "; " + gaining.size() + (gaining.size() == 1
+                    ? " principal inside it gains them" : " principals inside it gain them") : "") + ".", JSON.writeValueAsString(diff));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
@@ -137,7 +178,8 @@ public class GroupMemberAddChange implements ChangeHandler {
         JsonNode p = read(payloadJson);
         String group = text(p, "group", true), member = text(p, "member", true);
         return sha256("group.member.add/1\ngroup=" + active(c, group) + "\nmember=" + active(c, member) + "\nin=" + member(c, group, member)
-                + "\nroles=" + String.join(",", rolesReached(c, group)));
+                + "\nroles=" + String.join(",", rolesReached(c, group))
+                + (isGroup(c, member) ? "\nmembersGaining=" + String.join(",", membersGaining(c, member)) : ""));
     }
 
     @Override
@@ -185,6 +227,15 @@ public class GroupMemberAddChange implements ChangeHandler {
                     throw new IllegalArgumentException("There is no active " + (group ? "group " : "principal ") + id + ".");
                 }
                 return rs.getString(1);
+            }
+        }
+    }
+
+    private static boolean isGroup(Connection c, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM principals WHERE principal_id = ? AND kind = 'GROUP'")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
             }
         }
     }

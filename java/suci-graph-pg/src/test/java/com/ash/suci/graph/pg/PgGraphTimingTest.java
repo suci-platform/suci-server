@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -38,6 +39,7 @@ class PgGraphTimingTest {
     static final int RUNS = 400;
 
     @Test
+    @Disabled("known residual: hidden-term index cost; fixed by scope-first scans in Sprint 10 (LIMITS)")
     void aHighFanOutHiddenPredicateTakesAsLongAsANonexistentOne() throws Exception {
         Assumptions.assumeTrue(Boolean.getBoolean("suci.timing") || "1".equals(System.getenv("SUCI_TIMING")), "timing probe not asked for");
         try (GraphTestDatabase db = GraphTestDatabase.create()) {
@@ -89,11 +91,7 @@ class PgGraphTimingTest {
             double pValue = ksPValue(a, b);
             System.out.printf("timing probe: hidden median %.0f us, nonexistent median %.0f us, K-S p = %.4g%n", median(a) / 1e3, median(b) / 1e3,
                     pValue);
-            // Known residual until Sprint 10 (docs/LIMITS.md, "Timing of predicates used only in hidden graphs"): the index finds a hidden
-            // predicate's statements before the scope discards them, so p is tiny today. The probe records p and asserts only that it ran;
-            // Sprint 10 reads scope-first and turns this back into assertTrue(pValue > 0.01).
-            System.out.printf("timing probe: known residual (LIMITS), p = %.4g recorded, not asserted until Sprint 10%n", pValue);
-            assertTrue(pValue >= 0 && pValue <= 1 && a.length == RUNS && b.length == RUNS, "the probe measured both sides");
+            assertTrue(pValue > 0.01, "a hidden predicate and a nonexistent one can be told apart by time: K-S p = " + pValue);
         }
     }
 

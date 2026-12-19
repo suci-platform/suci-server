@@ -92,7 +92,9 @@ public class Authority {
 
     /**
      * Holds {@code permission} somewhere (a power: what the profile's powers say), met, for an agent, with every person behind it. For doors
-     * gated by a power rather than at a node: the audit log, the configuration, approving.
+     * gated by a power rather than at a node: the audit log, the configuration, approving. It tests an installation-wide power per
+     * principal: the agent may hold it at one node and its person at another, and both pass. If a power door ever becomes node-scoped,
+     * intersect by node instead (as {@link #reachable} does), or an agent gains the power where only one of them holds it.
      */
     public boolean power(String user, String permission) {
         UserProfile profile = profile(user);
@@ -105,7 +107,10 @@ public class Authority {
         return everyoneBehind(user, person -> identities.profile(person).map(x -> x.powers().contains(permission)).orElse(false));
     }
 
-    /** An administrator (a permission of area ADMIN somewhere), met, for an agent, with every person behind it. */
+    /**
+     * An administrator (a permission of area ADMIN somewhere), met, for an agent, with every person behind it. Like {@link #power} it
+     * tests an installation-wide power per principal, not at a node: a door that becomes node-scoped must intersect by node instead.
+     */
     public boolean admin(String user) {
         UserProfile profile = profile(user);
         if (profile.powers().contains("*")) {

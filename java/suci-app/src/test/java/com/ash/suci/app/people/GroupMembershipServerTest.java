@@ -76,12 +76,12 @@ class GroupMembershipServerTest {
             PgAccessControl ac = new PgAccessControl(seed);
             PgPeople people = new PgPeople(seed);
             Instant before = Instant.now().minusSeconds(60);
-            for (String u : List.of("adele", "bob", "cleo")) {
+            for (String u : List.of("adele", "bob", "cleo", "dina")) {
                 ac.addPrincipal(u, PrincipalKind.USER, u);
             }
             ac.assignRole("adele", "admin", CallNumber.parse(CORP), before, "setup");          // role.assign over Corp: manages its groups
             ac.assignRole("cleo", "compliance-officer", null, before, "setup");                // change.approve over the installation
-            for (String g : List.of("corp-readers", "corp-admins", "corp-inner", "corp-empty")) {
+            for (String g : List.of("corp-readers", "corp-admins", "corp-inner", "corp-empty", "corp-team", "corp-squad")) {
                 people.add(g, "GROUP", g, CORP, null);
             }
             ac.assignRole("corp-readers", "reader", CallNumber.parse(CORP), before, "setup");
@@ -176,5 +176,32 @@ class GroupMembershipServerTest {
         // a group that reaches no role takes a member at once, as before
         add("adele", "corp-empty", "bob").andExpect(status().isOk());
         assertTrue(members("corp-empty").contains("bob"));
+    }
+
+    @Test
+    void aJoinToAGroupWaitingToJoinARoleMakesThatChangeStale() throws Exception {
+        String id = body(add("adele", "corp-readers", "corp-team").andExpect(status().isAccepted())).path("changeId").asText();
+        JsonNode change = json.readTree(mvc.perform(get("/api/v1/admin/changes/" + id).header("Authorization", bearer("cleo"))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        assertEquals("[]", change.path("diff").path("after").path("membersGaining").toString(), "the approver sees who is inside the group: " + change);
+        // a join the approver did not see (written past the door, which would now propose it) moves the basis
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO suci.group_members (group_id, member_id, valid_from, source) VALUES ('corp-team', 'dina', now(), 'MANUAL')");
+        }
+        var r = decide("cleo", id).andReturn().getResponse();
+        assertEquals(409, r.getStatus(), r.getContentAsString());
+        assertTrue(r.getContentAsString().contains("STALE"), r.getContentAsString());
+        assertFalse(members("corp-readers").contains("corp-team"));
+    }
+
+    @Test
+    void joiningAGroupThatIsWaitingToJoinARoleIsProposedToo() throws Exception {
+        String id = body(add("adele", "corp-readers", "corp-squad").andExpect(status().isAccepted())).path("changeId").asText();
+        JsonNode join = body(add("adele", "corp-squad", "adele").andExpect(status().isAccepted()));
+        assertEquals("group.member.add", join.path("kind").asText(), "corp-squad reaches no role yet, but would at approval");
+        assertFalse(members("corp-squad").contains("adele"), "not a member until approved");
+        JsonNode done = body(decide("cleo", id).andExpect(status().isOk()));
+        assertEquals("APPLIED", done.path("state").asText(), "nothing moved, so the group's own change still applies: " + done);
+        assertTrue(members("corp-readers").contains("corp-squad"));
     }
 }

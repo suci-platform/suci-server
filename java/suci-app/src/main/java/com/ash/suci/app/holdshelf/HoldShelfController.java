@@ -300,11 +300,13 @@ public class HoldShelfController {
         }
     }
 
-    /** The node exists and the caller may see it, as browsing the Stacks decides. */
+    /**
+     * The node exists and the caller may see it, as browsing the Stacks decides. Both probes always run, so a missing node answers no
+     * faster than a hidden one.
+     */
     private boolean visible(String who, CallNumber node) {
-        if (stacks.node(node).isEmpty()) {
-            return false;
-        }
-        return authority.reachable(who, List.of(node)).contains(node);
+        boolean exists = stacks.exists(node);
+        boolean reached = authority.reachable(who, List.of(node)).contains(node);
+        return exists && reached;
     }
 }

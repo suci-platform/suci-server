@@ -39,6 +39,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class DomainKgController {
 
+    /** A node no installation holds: what a missing Domain KG is probed against. */
+    static final CallNumber ABSENT = CallNumber.parse("o=suci-no-such-domain-kg");
+
     private final PgAdminChanges changes;
     private final Authority authority;
     private final Entitlements entitlements;
@@ -76,7 +79,13 @@ public class DomainKgController {
         String who = entitlements.requireUser(p);
         object(body);
         String missing = "There is no Domain KG " + slug + ".";
-        CallNumber node = kgNode(slug).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, missing));
+        Optional<CallNumber> found = kgNode(slug);
+        if (found.isEmpty()) {
+            // the same probes a hidden KG's node runs, so a missing slug does not answer faster than one the caller may not see
+            seen(who, ABSENT, missing);
+            throw new SuciException(ErrorCode.NOT_FOUND, missing);
+        }
+        CallNumber node = found.get();
         seen(who, node, missing);
         authority.require(who, DomainChanges.PERMISSION, node);
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -106,14 +115,13 @@ public class DomainKgController {
     }
 
     private Optional<CallNumber> kgNode(String slug) {
-        if (slug == null || !DomainChanges.SLUG.matcher(slug).matches()) {
-            return Optional.empty();
-        }
+        // a malformed slug still runs the lookup (it finds nothing), so it costs what a well-formed one does
+        boolean wellFormed = slug != null && DomainChanges.SLUG.matcher(slug).matches();
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT n.call_number FROM domain_kgs k "
                 + "JOIN library_nodes n ON n.node_id = k.node_id WHERE k.slug = ? AND k.tx_to IS NULL")) {
-            ps.setString(1, slug);
+            ps.setString(1, slug == null ? "" : slug);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(CallNumber.parse(rs.getString(1))) : Optional.empty();
+                return rs.next() && wellFormed ? Optional.of(CallNumber.parse(rs.getString(1))) : Optional.empty();
             }
         } catch (SQLException e) {
             throw new IllegalStateException("the Domain KGs could not be read", e);

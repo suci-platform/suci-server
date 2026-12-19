@@ -164,7 +164,8 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
     private static SuciConfig build(Map<String, Object> root, Function<String, String> view) {
         allow(root, "", SECTIONS);
         Map<String, Object> n = section(root, "node", Set.of("id", "address"));
-        Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size"));
+        // allow-unlimited-temp-files is read by the server's start checks (production refuses no temp_file_limit without it)
+        Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size", "allow-unlimited-temp-files"));
         Map<String, Object> l = section(root, "lake", Set.of("root", "format", "s3", "s3.endpoint", "s3.region", "s3.path-style", "s3.access-key", "s3.secret-key"));
         Map<String, Object> c = root.containsKey("cluster") ? section(root, "cluster", Set.of("heartbeat-seconds", "lease-seconds")) : Map.of();
         Map<String, Object> a = root.containsKey("auth") ? section(root, "auth", Set.of("enabled", "token-secret", "session-hours")) : Map.of();

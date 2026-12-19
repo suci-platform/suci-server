@@ -455,8 +455,8 @@ class DomainKgServerTest {
         Instant beforeThird = null;
         for (int i = 0; i < 3; i++) {
             if (i == 2) {
-                beforeThird = Instant.now();
-                Thread.sleep(20);
+                // the boundary is the database's own clock, which stamps the third Edition: no sleep and no skew with this JVM
+                beforeThird = Instant.parse(sql("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')").getFirst());
             }
             JsonNode a = upload(v, policy("Credit Policy", "Chief Risk Officer", "Issue " + i + " of the policy."));
             assertEquals("DONE", a.get("state").asText(), a.toString());

@@ -119,12 +119,12 @@ public final class PgStacks {
         if (nodes.isEmpty() || principals.isEmpty()) {
             return out;
         }
-        out.addAll(nodes);
+        // every principal is asked about every node, whatever the others answered: the work does not depend on what is hidden
+        List<CallNumber> all = List.copyOf(nodes);
+        out.addAll(all);
         for (String p : principals) {
-            out.retainAll(reachable(p, List.copyOf(out)));
-            if (out.isEmpty()) {
-                break;
-            }
+            Set<CallNumber> seen = reachable(p, all);
+            out.retainAll(seen);
         }
         return out;
     }
