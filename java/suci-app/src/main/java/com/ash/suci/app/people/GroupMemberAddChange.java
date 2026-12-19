@@ -212,9 +212,6 @@ public class GroupMemberAddChange implements ChangeHandler {
                 ps.setString(2, member);
                 ps.executeUpdate();
             }
-            try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-                ps.execute();
-            }
         }
     }
 

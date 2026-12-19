@@ -175,7 +175,7 @@ public final class PgStacks {
     /** What a reader sees of a Volume: the Edition in effect now (its version and when it was committed), if there is one. */
     public Optional<Object[]> readerEdition(UUID volume) {
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT version_num, committed_at FROM catalog_cards "
-                + "WHERE card_id = reader_edition(?, now(), now())")) {
+                + "WHERE card_id = " + ReaderSql.editionNow("?::uuid"))) {
             bind(ps, volume);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(new Object[] {rs.getInt(1), rs.getTimestamp(2).toInstant()}) : Optional.empty();
@@ -329,10 +329,7 @@ public final class PgStacks {
                         moveId = rs.getObject(1, UUID.class);
                     }
                 }
-                try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-                    ps.execute();
-                }
-                c.commit();
+                c.commit();                                         // the library_nodes trigger bumped the epochs
                 return new Moved(moveId, node, to, subtree.size(), roles);
             } catch (SQLException | RuntimeException e) {
                 c.rollback();

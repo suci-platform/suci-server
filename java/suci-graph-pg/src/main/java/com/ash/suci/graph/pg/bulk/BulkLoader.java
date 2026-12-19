@@ -170,6 +170,7 @@ public final class BulkLoader {
             quadTime = quadTime.plus(Duration.ofNanos(System.nanoTime() - tq)).minus(indexTime);
             release(termLock);
             termLock = null;
+            bumpGraphBulk(m);
 
             long ta = System.nanoTime();
             try (Statement s = m.createStatement()) {
@@ -187,11 +188,28 @@ public final class BulkLoader {
             if (dropped && !built || termsDropped) {
                 restore(indexes, dropped && !built, termConstraints, termsDropped);
             }
+            // an incremental load may have committed statements before it failed: whatever was read from the store before may be stale
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(true);
+                bumpGraphBulk(c);
+            } catch (SQLException again) {
+                e.addSuppressed(again);
+            }
             throw e;
         } finally {
             release(termLock);
             graphs.close();
             drop(st, stu, stm, sq);
+        }
+    }
+
+    /**
+     * The store changed without the outbox: a load writes no outbox rows, so whatever reads the graph from the outbox (the Graph Lens)
+     * learns of it only from the {@code graph-bulk} epoch, and rebuilds.
+     */
+    static void bumpGraphBulk(Connection c) throws SQLException {
+        try (Statement s = c.createStatement()) {
+            s.execute("SELECT bump_epoch('graph-bulk')");
         }
     }
 

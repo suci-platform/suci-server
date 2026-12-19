@@ -75,7 +75,7 @@ public final class PgCatalog {
         List<Edition> out = new ArrayList<>();
         query("SELECT cc.version_num, cc.edition_dn, cc.committed_at, cc.effective_at, cc.expires_at, cc.protection, cc.classification, cc.sha256, "
                 + "cc.extracted_meta::text FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id "
-                + "WHERE n.ltree_path = ?::ltree AND (? OR cc.card_id = reader_edition(n.node_id, now(), now())) ORDER BY cc.version_num", rs -> out.add(new Edition(rs.getInt(1), rs.getString(2), instant(rs, 3),
+                + "WHERE n.ltree_path = ?::ltree AND (? OR cc.card_id = " + ReaderSql.editionNow("n.node_id") + ") ORDER BY cc.version_num", rs -> out.add(new Edition(rs.getInt(1), rs.getString(2), instant(rs, 3),
                 instant(rs, 4), instant(rs, 5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9))), volume.ltree(), all);
         return out;
     }

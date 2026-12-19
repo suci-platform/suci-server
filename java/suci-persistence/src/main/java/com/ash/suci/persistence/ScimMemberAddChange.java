@@ -77,10 +77,7 @@ public final class ScimMemberAddChange implements ChangeHandler {
         if (!member(c, group, member)) {
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO group_members (group_id, member_id, valid_from, source) VALUES (?, ?, now(), 'SCIM')")) {
                 bind(ps, group, member);
-                ps.executeUpdate();
-            }
-            try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-                ps.execute();
+                ps.executeUpdate();                             // the group_members trigger bumps the epochs
             }
         }
     }

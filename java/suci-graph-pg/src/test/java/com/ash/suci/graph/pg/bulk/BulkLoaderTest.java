@@ -60,13 +60,16 @@ class BulkLoaderTest {
         Path f = file("a.nq", 40_000, 1);
         try (LoaderDb bulk = LoaderDb.create(); LoaderDb rows = LoaderDb.create()) {
             Set<String> declared = indexDefs(bulk);
-            assertEquals(4, declared.size());
+            assertEquals(6, declared.size(), "three term-first orders, the current statements, and two scope-first orders (Sprint 10)");
+            long epoch = bulk.count("SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'");
             LoadReport r = new BulkLoader(bulk.source(), LoadOptions.defaults().rebuild(true).workers(4).indexWorkers(4)).load(f);
+            assertEquals(epoch + 1, bulk.count("SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'"),
+                    "a load writes no outbox rows, so it moves graph-bulk (the Graph Lens rebuilds)");
             assertEquals(40_000, r.quadsRead());
             assertFalse(r.secondPass(), "no collision: one pass");
             assertEquals(declared, indexDefs(bulk), "the parent indexes are exactly as the schema file declares them");
-            assertEquals(4 * 16, bulk.count("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indisvalid "
-                    + "AND c.relname ~ '^rdf_quads_p[0-9]{2}_'"), "every partition has all four indexes, valid");
+            assertEquals(6 * 16, bulk.count("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indisvalid "
+                    + "AND c.relname ~ '^rdf_quads_p[0-9]{2}_'"), "every partition has all six indexes, valid");
             assertEquals(0, bulk.count("SELECT count(*) FROM pg_index WHERE NOT indisvalid"));
             assertEquals(5, bulk.count("SELECT count(*) FROM rdf_graphs"));
 
@@ -128,7 +131,7 @@ class BulkLoaderTest {
             IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> new BulkLoader(db.source(), LoadOptions.defaults().rebuild(true)).load(f));
             assertTrue(e.getMessage().contains("empty store"));
-            assertEquals(4, indexDefs(db).size(), "refusing changed nothing");
+            assertEquals(6, indexDefs(db).size(), "refusing changed nothing");
         }
     }
 

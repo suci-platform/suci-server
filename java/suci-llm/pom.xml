@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-llm</artifactId>
+  <name>Sūci Server: Tier 3 gateway</name>
+  <description>The language-model gateway (Sprint 10): providers, policy, redaction, budgets, output checks and the evidence of every call.</description>
+  <dependencies>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <!-- the model must answer in a JSON Schema derived from the bound shapes (Apache-2.0) -->
+    <dependency><groupId>com.networknt</groupId><artifactId>json-schema-validator</artifactId></dependency>
+  </dependencies>
+</project>

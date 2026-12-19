@@ -4,6 +4,7 @@ package com.ash.suci.graph.pg.query;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.spi.GraphScope;
+import com.ash.suci.persistence.ReaderSql;
 import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -68,8 +69,38 @@ public final class ScopeSql {
      * graph that has lost its card is never read.
      */
     static String published(Instant validAt, Instant knownAt) {
-        return "((g.tier <> 'EDITION' AND g.card_id IS NULL) OR g.card_id = (SELECT reader_edition(cc.volume_node_id, " + ts(validAt) + ", "
-                + ts(knownAt) + ") FROM catalog_cards cc WHERE cc.card_id = g.card_id))";
+        return "((g.tier <> 'EDITION' AND g.card_id IS NULL) OR " + ReaderSql.published("g", validAt, knownAt) + ")";
+    }
+
+    /**
+     * A FROM item that reads {@code rdf_quads} graph by graph from the scope (Sprint 10, scope first): for each graph id {@code driver}
+     * gives, one index range of that graph, through a fence ({@code OFFSET 0}) the planner cannot open. So a statement is never looked up by
+     * a term first and filtered by the scope after: a term used only in graphs the reader cannot see costs nothing to look up, and the
+     * work is the same as for a term that does not exist. The item's alias {@code q} has columns {@code g, s, p, o}; {@code conds} are
+     * further conditions on {@code q} (constants, or columns of FROM items before this one), read inside the fence.
+     *
+     * @param driver {@code scope}, or a subquery of it (one named graph)
+     */
+    public static String scoped(String q, String driver, List<String> conds, Instant knownAt) {
+        String sc = q + "_sc";
+        StringBuilder w = new StringBuilder(q + ".g = " + sc + ".graph_id AND " + current(q, knownAt));
+        conds.forEach(c -> w.append(" AND ").append(c));
+        return driver + " " + sc + " CROSS JOIN LATERAL (SELECT " + q + ".g, " + q + ".s, " + q + ".p, " + q + ".o FROM rdf_quads " + q + " WHERE " + w
+                + " OFFSET 0) " + q;
+    }
+
+    /**
+     * A term id the planner cannot see into: an InitPlan, so the plan is estimated from the column's average, not from how often that id
+     * occurs. Otherwise a constant used 50,000 times in a graph outside the scope sizes the plan (a hash table, a join order) differently
+     * from one that does not exist, and the difference shows in EXPLAIN and in the time (the S9 timing probe).
+     */
+    public static String blind(long termId) {
+        return "(SELECT " + termId + "::bigint)";
+    }
+
+    /** The scope narrowed to one graph id (a named graph): empty when the scope does not have it. */
+    static String oneGraph(long gid) {
+        return "(SELECT * FROM scope WHERE graph_id = " + gid + ")";
     }
 
     /** The statements of quad alias {@code q} current at {@code knownAt}. */
@@ -83,7 +114,7 @@ public final class ScopeSql {
     }
 
     static String ts(Instant t) {
-        return "'" + t.toString() + "'::timestamptz";
+        return ReaderSql.ts(t);
     }
 
     /** A SQL string literal (standard_conforming_strings is on: a quote is doubled, a backslash is an ordinary character). */

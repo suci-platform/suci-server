@@ -189,10 +189,7 @@ public final class PgPeople {
                         ps.executeUpdate();
                     }
                 }
-                try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('library-card-scope')")) {
-                    ps.execute();
-                }
-                c.commit();
+                c.commit();                                         // the principals trigger bumped the epochs
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-graph-lens</artifactId>
+  <name>Sūci Server: Graph Lens</name>
+  <description>The in-memory graph snapshot (Sprint 10, off by default): CSR adjacency, path cover and the visible-now bitmap; SQL confirms every answer.</description>
+  <dependencies>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <!-- Apache-2.0; the lake's version (delta-kernel-api brings 0.9.25), so one copy on the class path -->
+    <dependency><groupId>org.roaringbitmap</groupId><artifactId>RoaringBitmap</artifactId></dependency>
+  </dependencies>
+</project>

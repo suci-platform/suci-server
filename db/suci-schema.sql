@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.18.0');
+INSERT INTO schema_info (version) VALUES ('0.19.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -225,6 +225,12 @@ INSERT INTO role_permissions VALUES
 -- graph.domain.route) that need graph.manage there. Kept before the system-admin grant below, which takes every permission listed by then.
 INSERT INTO permissions VALUES ('graph.manage','ADMIN','Define Domain KGs and the ontologies routed into them');
 INSERT INTO role_permissions VALUES ('admin','graph.manage');
+-- Tier 3 (Sprint 10): llm.use runs the language-model gateway on Editions in a subtree (on demand, or by turning the after-publish queue on);
+-- llm.manage proposes its policies and budgets, which are maker-checker kinds (llm.policy.set, llm.budget.set): widening needs a second person.
+INSERT INTO permissions VALUES
+  ('llm.use','CONTENT','Run Tier 3 language-model extraction on Editions'),
+  ('llm.manage','ADMIN','Propose language-model policies and budgets');
+INSERT INTO role_permissions VALUES ('curator','llm.use'),('admin','llm.manage');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -455,6 +461,9 @@ CREATE TABLE signing_keys (
 
 CREATE TABLE catalog_cards (
   card_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  -- A dense number for bitmaps of Editions (Sprint 10: VisibleNow, S11 search). Never shown and never meaningful outside this database: a
+  -- rebuilt database numbers its cards again. Not in the chain hash.
+  card_no            BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
   volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),   -- a document is exactly one Volume: it belongs to one node only
   version_num        INT  NOT NULL CHECK (version_num > 0),
   edition_dn         TEXT UNIQUE NOT NULL,
@@ -560,6 +569,10 @@ CREATE TABLE saga_steps (
 -- after graph, in that step's transaction.
 ALTER TABLE saga_steps DROP CONSTRAINT saga_steps_step_check, ADD CONSTRAINT saga_steps_step_check
   CHECK (step IN ('authorize','resolve','commit','extract','extract2','validate','graph','route','index','publish'));
+-- Sprint 10: facts (quantities as data, after extract2 and before validate); tables and extract3 are recorded here when they run, but they are
+-- work_queue kinds after publish (lake-tables, extract3), never saga steps that publish waits for.
+ALTER TABLE saga_steps DROP CONSTRAINT saga_steps_step_check, ADD CONSTRAINT saga_steps_step_check
+  CHECK (step IN ('authorize','resolve','commit','extract','extract2','facts','validate','graph','route','index','publish','tables','extract3'));
 
 -- The Hold Shelf (Sprint 8): an Edition the Dock's validate step refused (SHACL violations, a class no bound ontology declares, front matter
 -- that cannot be read) waits here, unseen by readers (reader_edition needs PUBLISHED or RELEASED), until a curator validates it again,
@@ -621,6 +634,11 @@ CREATE INDEX extractions_find ON extractions (kind, label);
 -- Sprint 9: Tier 2 finds ENTITY mentions (label: the entity label asked for; value: {text, score}).
 ALTER TABLE extractions DROP CONSTRAINT extractions_kind_check, ADD CONSTRAINT extractions_kind_check
   CHECK (kind IN ('FRONTMATTER','TABLE','IDENTIFIER','TERM','AMOUNT','ENTITY'));
+-- Sprint 10: Tier 3 finds FACT and RELATION items. Tier 3 runs after publish, so its rows carry when they were recorded and an as-of read
+-- filters recorded_at <= knownAt (otherwise a read as of before the run would show them). A re-run appends; it never replaces rows.
+ALTER TABLE extractions DROP CONSTRAINT extractions_kind_check, ADD CONSTRAINT extractions_kind_check
+  CHECK (kind IN ('FRONTMATTER','TABLE','IDENTIFIER','TERM','AMOUNT','ENTITY','FACT','RELATION'));
+ALTER TABLE extractions ADD COLUMN recorded_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 -- Visibility windows (owner's rule): a document (Volume) and each Edition may have an optional effective time, before which readers do not
 -- see it, and an optional expiry, after which they do not see it. Nothing is deleted: Curators, auditors, the Time Machine and Exam Rooms
@@ -684,6 +702,57 @@ $$
                         AND NOT visible_at(w.effective_at, w.expires_at, at))
 $$;
 
+-- The publication log (Sprint 10): every change to what readers may see of a document, in position order, written by the change's own
+-- transaction (the triggers below). VisibleNow (Sprint 10), search (S11) and the change feed (S12) read this one log, each with OutboxCursor:
+-- only rows whose transaction is older than every one still running, and positions without a gap (a lower position may commit later).
+--   PUBLISHED, RELEASED, QUARANTINED, SUPERSEDED, SHREDDED: an Edition event (card_id set; legal holds, HELD and UNHELD, change nothing);
+--   WINDOW: the document's own window changed (card_id null).
+-- A row names the document; which Edition a reader then sees is still answered by reader_edition. Append-only. Sprint 12 adds a subject and
+-- kinds that are not about a document, so volume_node_id is required only of the kinds above.
+CREATE TABLE publication_log (
+  position       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind           TEXT NOT NULL CONSTRAINT publication_log_kind CHECK (kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED','WINDOW')),
+  volume_node_id UUID REFERENCES library_nodes(node_id),
+  card_id        UUID REFERENCES catalog_cards(card_id),
+  tx_id          xid8 NOT NULL DEFAULT pg_current_xact_id(),
+  at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT publication_log_document CHECK (volume_node_id IS NOT NULL),
+  CONSTRAINT publication_log_card CHECK ((kind = 'WINDOW') = (card_id IS NULL)));
+CREATE INDEX publication_log_volume ON publication_log (volume_node_id, position);
+
+-- Each statement's rows are logged in one INSERT, and each document they touch is announced once on suci_visibility (a hint for VisibleNow on
+-- every node: it still reads the log itself, so a lost notification only delays it).
+CREATE FUNCTION publication_log_editions() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE v UUID;
+BEGIN
+  INSERT INTO publication_log (kind, volume_node_id, card_id)
+    SELECT e.kind, cc.volume_node_id, e.card_id FROM written e JOIN catalog_cards cc ON cc.card_id = e.card_id
+     WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY e.at, e.event_id;
+  FOR v IN SELECT DISTINCT cc.volume_node_id FROM written e JOIN catalog_cards cc ON cc.card_id = e.card_id
+            WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY 1 LOOP
+    PERFORM pg_notify('suci_visibility', v::text);
+  END LOOP;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER edition_events_publication_log AFTER INSERT ON edition_events REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_editions();
+
+CREATE FUNCTION publication_log_windows() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE v UUID;
+BEGIN
+  FOR v IN SELECT DISTINCT w.volume_node_id FROM written w ORDER BY 1 LOOP
+    INSERT INTO publication_log (kind, volume_node_id) VALUES ('WINDOW', v);
+    PERFORM pg_notify('suci_visibility', v::text);
+  END LOOP;
+  RETURN NULL;
+END $$;
+-- a window is changed by closing the current row (UPDATE) and adding the new one (INSERT); one trigger per event, because a trigger with
+-- transition tables has one event
+CREATE TRIGGER volume_windows_publication_log_ins AFTER INSERT ON volume_windows REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_windows();
+CREATE TRIGGER volume_windows_publication_log_upd AFTER UPDATE ON volume_windows REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_windows();
+
 -- (No materialised "current Edition" view: what a reader sees depends on who, when and what they knew, so it is always
 -- answered by reader_edition() / edition_readable() and never cached in a view that could drift from the publication rule.)
 
@@ -704,19 +773,153 @@ CREATE TABLE chunk_vectors (
   embedding  vector NOT NULL,                         -- dimension fixed per model by a partial index (added with the model)
   PRIMARY KEY (chunk_id, model_id));
 
--- Facts as data
+-- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
+-- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never
+-- converted: normalising within one dimension happens at read time, from a versioned table. A quantity has a UCUM unit or a currency, never
+-- both. Readers reach a row only through its Edition (ReaderSql.published); recorded_at keeps later Tier 3 rows out of earlier as-of reads.
 CREATE TABLE facts (
-  fact_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   card_id      UUID NOT NULL REFERENCES catalog_cards(card_id),
-  subject_uri  TEXT,
-  predicate    TEXT NOT NULL,
-  op           TEXT,
+  tier         SMALLINT NOT NULL CHECK (tier IN (1, 2, 3)),
+  ordinal      INT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('AMOUNT','RATIO','PERCENT','THRESHOLD','LIMIT','DATE','DURATION','COUNT','QUANTITY')),
+  subject_iri  TEXT,
+  concept_iri  TEXT,
+  op           TEXT NOT NULL DEFAULT '=' CHECK (op IN ('=','<','<=','>','>=','between','approx')),
   value        NUMERIC,
-  unit         TEXT,
-  currency     TEXT,
-  scope        JSONB,
-  span_ref     TEXT NOT NULL);
-CREATE INDEX facts_predicate ON facts (predicate, subject_uri);
+  value_hi     NUMERIC,
+  value_text   TEXT NOT NULL,
+  value_date   DATE,
+  unit_ucum    TEXT,
+  currency     TEXT CHECK (currency ~ '^[A-Z]{3}$'),
+  as_of        DATE,
+  as_of_basis  TEXT CHECK (as_of_basis IN ('DOCUMENT','EDITION_EFFECTIVE')),
+  span_ref     TEXT NOT NULL,                          -- char=start,end into the Edition's text (RFC 5147)
+  table_ref    TEXT CHECK (table_ref ~ '^t=[0-9]+,r=[0-9]+,c=[0-9]+$'),
+  extractor    TEXT NOT NULL,                          -- Tier 1 version, Tier 2 fingerprint or the llm_calls call_id
+  confidence   REAL CHECK (confidence BETWEEN 0 AND 1),
+  recorded_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (card_id, tier, ordinal),
+  CHECK (unit_ucum IS NULL OR currency IS NULL),
+  CHECK ((op = 'between') = (value_hi IS NOT NULL)),
+  CHECK ((as_of IS NULL) = (as_of_basis IS NULL)));
+CREATE INDEX facts_concept ON facts (concept_iri, currency);
+CREATE INDEX facts_value ON facts (kind, currency, value);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Tier 3: the language-model gateway (Sprint 10, suci-llm). Off by default everywhere; a policy turns it on for a subtree.
+--
+-- Policies: bitemporal per subtree, the nearest one wins. max_residency is the furthest a passage may travel: local (this installation's own
+-- model server), bank-cloud (the bank's tenancy) or external. locked: an off policy here cannot be turned on lower down (an MNPI Wing).
+-- Widening (on, or a further residency) is proposed and approved (llm.policy.set); narrowing applies at once.
+CREATE TABLE llm_policies (
+  policy_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  scope_path    ltree NOT NULL,
+  enabled       BOOLEAN NOT NULL DEFAULT FALSE,
+  max_residency TEXT NOT NULL DEFAULT 'local' CHECK (max_residency IN ('local','bank-cloud','external')),
+  locked        BOOLEAN NOT NULL DEFAULT FALSE,
+  queue_after_publish BOOLEAN NOT NULL DEFAULT FALSE,  -- the extract3 work_queue kind runs for new Editions here
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL,
+  change_id     UUID REFERENCES admin_changes(change_id),
+  CHECK (NOT locked OR NOT enabled),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX llm_policies_scope ON llm_policies USING GIST (scope_path);
+CREATE UNIQUE INDEX llm_policies_current ON llm_policies (scope_path) WHERE tx_to IS NULL AND valid_to IS NULL;
+
+-- Prompt templates, versioned; never changed (a change is a new version).
+CREATE TABLE llm_prompts (
+  prompt_id     TEXT NOT NULL CHECK (prompt_id ~ '^[a-z0-9][a-z0-9.-]{0,62}$'),
+  version       INT NOT NULL CHECK (version > 0),
+  template      TEXT NOT NULL,
+  template_sha256 TEXT NOT NULL CHECK (template_sha256 ~ '^[0-9a-f]{64}$'),
+  output_schema JSONB NOT NULL,                          -- the JSON Schema the answer must meet, derived from the bound shapes
+  created_by    TEXT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (prompt_id, version));
+
+-- Budgets per subtree and period; the tightest budget covering a request wins. Proposed and approved (llm.budget.set).
+CREATE TABLE llm_budgets (
+  budget_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  scope_path    ltree NOT NULL,
+  period        TEXT NOT NULL CHECK (period IN ('DAY','MONTH')),
+  max_tokens    BIGINT CHECK (max_tokens > 0),
+  max_cost      NUMERIC CHECK (max_cost > 0),
+  currency      TEXT CHECK (currency ~ '^[A-Z]{3}$'),
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL,
+  change_id     UUID REFERENCES admin_changes(change_id),
+  CHECK (max_tokens IS NOT NULL OR max_cost IS NOT NULL),
+  CHECK ((max_cost IS NULL) = (currency IS NULL)),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX llm_budgets_scope ON llm_budgets USING GIST (scope_path) WHERE tx_to IS NULL;
+
+-- What each budget has spent and holds reserved in a period. Reserved before any network call, by one conditional UPDATE per covering budget
+-- (in budget_id order, so two requests never deadlock), then settled with the actual usage or released; a sweeper releases what expired.
+CREATE TABLE llm_budget_usage (
+  budget_id       UUID NOT NULL REFERENCES llm_budgets(budget_id),
+  period_start    TIMESTAMPTZ NOT NULL,
+  used_tokens     BIGINT NOT NULL DEFAULT 0 CHECK (used_tokens >= 0),
+  used_cost       NUMERIC NOT NULL DEFAULT 0 CHECK (used_cost >= 0),
+  reserved_tokens BIGINT NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0),
+  reserved_cost   NUMERIC NOT NULL DEFAULT 0 CHECK (reserved_cost >= 0),
+  PRIMARY KEY (budget_id, period_start));
+
+-- Every reservation, settlement and release, append-only: the usage rows above are its running totals.
+CREATE TABLE llm_ledger (
+  entry_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  reservation_id  UUID NOT NULL,
+  budget_id       UUID NOT NULL REFERENCES llm_budgets(budget_id),
+  period_start    TIMESTAMPTZ NOT NULL,
+  kind            TEXT NOT NULL CHECK (kind IN ('RESERVE','SETTLE','RELEASE')),
+  tokens          BIGINT NOT NULL DEFAULT 0,
+  cost            NUMERIC NOT NULL DEFAULT 0,
+  call_id         UUID,
+  expires_at      TIMESTAMPTZ,                           -- RESERVE: when the sweeper may release it
+  at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((kind = 'RESERVE') = (expires_at IS NOT NULL)));
+CREATE INDEX llm_ledger_reservation ON llm_ledger (reservation_id);
+CREATE INDEX llm_ledger_open ON llm_ledger (expires_at) WHERE kind = 'RESERVE';
+
+-- The evidence of every call, and the replay cache: a re-run with the same (card, model digest, template, parameters, input) replays the
+-- recorded answer. cache_key never crosses Editions (a hit from another Edition would tell that the passage is there); for ENVELOPE Editions
+-- request_sha256 is an HMAC under the Edition key, and the prompt and response are stored only encrypted under it (prompt_enc, response_enc).
+-- For protection NONE they are stored as the Edition itself is, in plaintext. Shredding deletes the rows of the Edition's calls.
+CREATE TABLE llm_calls (
+  call_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id         UUID REFERENCES catalog_cards(card_id),
+  principal       TEXT NOT NULL,                         -- who asked (or the Dock, for the after-publish queue)
+  provider        TEXT NOT NULL,
+  model           TEXT NOT NULL,
+  model_digest    TEXT,                                  -- the model's digest, or its version where the provider gives no digest
+  prompt_id       TEXT NOT NULL,
+  prompt_version  INT NOT NULL,
+  prompt_sha256   TEXT NOT NULL CHECK (prompt_sha256 ~ '^[0-9a-f]{64}$'),
+  schema_sha256   TEXT NOT NULL CHECK (schema_sha256 ~ '^[0-9a-f]{64}$'),
+  request_sha256  TEXT NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+  response_sha256 TEXT CHECK (response_sha256 ~ '^[0-9a-f]{64}$'),
+  params          JSONB NOT NULL DEFAULT '{}',           -- temperature 0, seed where supported, max tokens
+  tokens_in       INT CHECK (tokens_in >= 0),
+  tokens_out      INT CHECK (tokens_out >= 0),
+  cost            NUMERIC CHECK (cost >= 0),
+  currency        TEXT CHECK (currency ~ '^[A-Z]{3}$'),
+  residency       TEXT NOT NULL CHECK (residency IN ('local','bank-cloud','external')),
+  attempt         INT NOT NULL DEFAULT 1 CHECK (attempt > 0),
+  status          TEXT NOT NULL CHECK (status IN ('OK','POLICY','OVER_BUDGET','INVALID_OUTPUT','TIMEOUT','PROVIDER_ERROR')),
+  cache_key       TEXT CHECK (cache_key ~ '^[0-9a-f]{64}$'),
+  replayed_from   UUID REFERENCES llm_calls(call_id),
+  generation      INT NOT NULL DEFAULT 1 CHECK (generation > 0),
+  prompt_text     TEXT,
+  response_text   TEXT,
+  prompt_enc      BYTEA,
+  response_enc    BYTEA,
+  at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (prompt_id, prompt_version) REFERENCES llm_prompts(prompt_id, version),
+  CHECK (prompt_text IS NULL OR prompt_enc IS NULL),
+  CHECK (response_text IS NULL OR response_enc IS NULL));
+CREATE INDEX llm_calls_replay ON llm_calls (card_id, cache_key) WHERE status = 'OK';
+CREATE INDEX llm_calls_card ON llm_calls (card_id, at);
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Shelves, Shelf members, ontology bindings: bitemporal, for the Time Machine
@@ -807,7 +1010,7 @@ CREATE INDEX rdf_terms_datatype ON rdf_terms (datatype_id) WHERE datatype_id IS 
 -- graph.domain.create and graph.domain.route, graph.manage at the node).
 CREATE TABLE domain_kgs (
   kg_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  slug          TEXT UNIQUE NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,62}$' AND slug <> 'mentions'),   -- mentions: Tier 2's own slices
+  slug          TEXT UNIQUE NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,62}$' AND slug NOT IN ('mentions', 'facts', 'tier3')),   -- built-in slices (Tiers 1 to 3)
   iri           TEXT UNIQUE NOT NULL,
   display_name  TEXT NOT NULL,
   node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
@@ -862,12 +1065,17 @@ ALTER TABLE rdf_graphs
   -- urn:suci:graph: names Sūci's own markers (the default graph, the empty scope), never a stored graph
   ADD CONSTRAINT rdf_graphs_reserved CHECK (iri NOT LIKE 'urn:suci:graph:%');
 CREATE INDEX rdf_graphs_kg ON rdf_graphs (kg_id) WHERE kg_id IS NOT NULL;
+-- Sprint 10: the facts slice (urn:kg:facts/<cardId>) and the Tier 3 slice (urn:kg:tier3/<cardId>) are built-in slices like the mention slices:
+-- DOMAIN graphs of no KG, always with their card.
+ALTER TABLE rdf_graphs DROP CONSTRAINT rdf_graphs_domain,
+  ADD CONSTRAINT rdf_graphs_domain CHECK (tier <> 'DOMAIN' OR kg_id IS NOT NULL
+    OR (card_id IS NOT NULL AND (iri LIKE 'urn:kg:mentions/%' OR iri LIKE 'urn:kg:facts/%' OR iri LIKE 'urn:kg:tier3/%')));
 
 -- A DOMAIN graph's KG, card and place are derived here from its IRI, never taken from the writer: urn:kg:<slug> or urn:kg:<slug>/<x> is the
 -- KG's (a current one); a final segment that is a card id makes it that Edition's slice, placed at the Edition's Volume; anything else is
 -- reference data, placed at the KG's node. So no writer can put a slice where a reader of another subtree would see it.
 CREATE FUNCTION rdf_graphs_domain_place() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE kg RECORD; tail TEXT; held TEXT;
+DECLARE kg RECORD; tail TEXT; held TEXT; builtin TEXT;
 BEGIN
   IF NEW.tier <> 'DOMAIN' THEN
     RETURN NEW;
@@ -876,9 +1084,10 @@ BEGIN
   IF held IS NOT NULL AND held <> 'DOMAIN' THEN       -- checked here: the tier checks run before ON CONFLICT could see it
     RAISE EXCEPTION 'suci: the graph % is a % graph, not a DOMAIN one', NEW.iri, held USING ERRCODE = 'check_violation';
   END IF;
-  IF starts_with(NEW.iri, 'urn:kg:mentions/') THEN
+  builtin := substring(NEW.iri FROM '^urn:kg:(mentions|facts|tier3)/');
+  IF builtin IS NOT NULL THEN
     NEW.kg_id := NULL;
-    tail := substr(NEW.iri, length('urn:kg:mentions/') + 1);
+    tail := substr(NEW.iri, length('urn:kg:' || builtin || '/') + 1);
   ELSE
     SELECT k.kg_id, k.iri, n.ltree_path INTO kg FROM domain_kgs k JOIN library_nodes n ON n.node_id = k.node_id
      WHERE k.tx_to IS NULL AND (NEW.iri = k.iri OR starts_with(NEW.iri, k.iri || '/'));
@@ -897,7 +1106,7 @@ BEGIN
   ELSIF NEW.kg_id IS NOT NULL THEN
     NEW.ltree_path := kg.ltree_path;
   ELSE
-    RAISE EXCEPTION 'suci: a mention slice is named urn:kg:mentions/<card id>, not %', NEW.iri USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'suci: a built-in slice is named urn:kg:%/<card id>, not %', builtin, NEW.iri USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END $$;
@@ -924,6 +1133,11 @@ CREATE UNIQUE INDEX rdf_quads_current ON rdf_quads (g, s, p, o) WHERE tx_to IS N
 CREATE INDEX rdf_quads_spo ON rdf_quads (s, p, o, g);
 CREATE INDEX rdf_quads_pos ON rdf_quads (p, o, s, g);
 CREATE INDEX rdf_quads_osp ON rdf_quads (o, s, p, g);
+-- Scope first (Sprint 10): the compiler reads statements graph by graph, from the reader's scope (scope x rdf_quads on g), so a term used only
+-- in graphs the reader cannot see costs nothing to look up. These two orders answer a bound predicate, with its subject or object, inside one
+-- graph; the term-first orders above serve the writers, the term collector and the bulk loader. Their size is in LIMITS.md.
+CREATE INDEX rdf_quads_gpso ON rdf_quads (g, p, s, o);
+CREATE INDEX rdf_quads_gpos ON rdf_quads (g, p, o, s);
 
 -- The graph outbox: every graph change, in position order. With the PostgreSQL provider it is the history of what was applied (in the
 -- same transaction as the catalog); with another provider the graph-writer lease holder applies it to that store (§8.16).
@@ -937,6 +1151,20 @@ CREATE TABLE graph_outbox (
   -- rows whose transaction is older than every one still running (tx_id < pg_snapshot_xmin(pg_current_snapshot())), and never skips one.
   tx_id        xid8 NOT NULL DEFAULT pg_current_xact_id(),
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- Sprint 10: a change to the outbox wakes its readers (the relay, the Graph Lens) at commit, with the highest position the statement wrote.
+-- Only a hint: a reader still reads up to the snapshot horizon itself, so a lost or late notification delays it and never misleads it.
+CREATE FUNCTION graph_outbox_notify() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE top BIGINT;
+BEGIN
+  SELECT max(position) INTO top FROM written;
+  IF top IS NOT NULL THEN
+    PERFORM pg_notify('suci_graph', top::text);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER graph_outbox_notify AFTER INSERT ON graph_outbox REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION graph_outbox_notify();
 
 -- Non-throwing casts for the graph query compiler (Sprint 8 gate fixes). A stored literal whose lexical form passes the compiler's pattern
 -- but is not a value (2024-02-30T10:00:00Z, 1e999) reads as NULL, a SPARQL error, instead of failing the query: a query must never fail
@@ -1016,6 +1244,10 @@ CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_card
 CREATE TRIGGER catalog_cards_chain BEFORE INSERT ON catalog_cards FOR EACH ROW EXECUTE FUNCTION catalog_cards_chain();
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER publication_log_append_only BEFORE UPDATE OR DELETE ON publication_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER publication_log_no_truncate BEFORE TRUNCATE ON publication_log FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER llm_ledger_append_only BEFORE UPDATE OR DELETE ON llm_ledger FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER llm_prompts_append_only BEFORE UPDATE OR DELETE ON llm_prompts FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER node_moves_append_only BEFORE UPDATE OR DELETE ON node_moves FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER ontology_editions_append_only BEFORE UPDATE OR DELETE ON ontology_editions FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER ontology_editions_no_truncate BEFORE TRUNCATE ON ontology_editions FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
@@ -1066,6 +1298,9 @@ CREATE TABLE work_queue (
   error          TEXT);
 CREATE INDEX work_queue_ready ON work_queue (kind, available_at, work_id) WHERE state = 'READY';
 CREATE INDEX work_queue_claimed ON work_queue (claim_expires) WHERE state = 'CLAIMED';
+-- A claim takes the oldest open work by work_id. Without this, that walk passes every DONE row first: about 85 ms a claim at 110,000 rows,
+-- which held the Dock to 7 Editions/s in the Sprint 10 ingest check (67/s with it).
+CREATE INDEX work_queue_open ON work_queue (work_id) WHERE state IN ('READY','CLAIMED');
 
 -- Retries on another node take effect once: the result of each mutating call, by idempotency key
 CREATE TABLE idempotency_keys (
@@ -1080,17 +1315,62 @@ CREATE TABLE idempotency_keys (
 
 -- Cache epochs: a change bumps the epoch and NOTIFYs every node; a node checks the epoch on read
 CREATE TABLE cache_epochs (
-  cache_name     TEXT PRIMARY KEY,                   -- acl, library-card-scope, ontology
+  cache_name     TEXT PRIMARY KEY,                   -- see Epochs.java: one map of every epoch and the tables it follows
   epoch          BIGINT NOT NULL DEFAULT 1);
-INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology');
+INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes');
 
-CREATE FUNCTION bump_epoch(name TEXT) RETURNS BIGINT LANGUAGE plpgsql AS $$
-DECLARE e BIGINT;
+-- Bumps an epoch once per transaction (a SCIM bulk change of a thousand statements updates the row once) and announces it on suci_epoch at
+-- commit. The row lock is held until the transaction ends, so changes that bump the same epoch commit one after another (LIMITS.md).
+CREATE FUNCTION bump_epoch(name TEXT) RETURNS BIGINT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE e BIGINT; mark TEXT := 'suci.epoch_' || replace(name, '-', '_'); tx TEXT := pg_current_xact_id()::text;
 BEGIN
+  IF current_setting(mark, true) = tx THEN
+    SELECT epoch INTO e FROM cache_epochs WHERE cache_name = name;
+    RETURN e;
+  END IF;
   UPDATE cache_epochs SET epoch = epoch + 1 WHERE cache_name = name RETURNING epoch INTO e;
   IF e IS NULL THEN RAISE EXCEPTION 'suci: unknown cache %', name; END IF;
+  PERFORM set_config(mark, tx, true);
   PERFORM pg_notify('suci_epoch', name || ':' || e);
   RETURN e;
+END $$;
+
+-- The epoch triggers (Sprint 10): whatever changes who may read what bumps its epochs in the same transaction, whoever writes it, so a cache
+-- tagged with an older epoch is never used after the change commits. Statement-level: one bump per statement at most (and per transaction,
+-- above). The epochs a trigger names are bumped in name order, so two transactions never wait for each other's epochs in a cycle.
+-- library_nodes fires on a path change only, never on INSERT: a new node inherits by path and changes nobody's scope, and a bump per upload
+-- would make every ingest wait on one row. A node move also rewrites rdf_graphs.ltree_path, which the Graph Lens's path cover reads, so it
+-- bumps graph-bulk too. access_keys ignores last_used_at (written on every call), principals follow only active and sponsor.
+-- The triggers' functions fix their own search_path: a trigger runs on the changing session's, and an operator's psql with qualified
+-- names (suci.domain_kgs) would otherwise not find bump_epoch.
+CREATE FUNCTION epochs_bump() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n TEXT;
+BEGIN
+  FOR n IN SELECT a FROM unnest(TG_ARGV) a ORDER BY a COLLATE "C" LOOP
+    PERFORM bump_epoch(n);
+  END LOOP;
+  RETURN NULL;
+END $$;
+DO $$
+DECLARE t RECORD;
+BEGIN
+  FOR t IN SELECT * FROM (VALUES
+      ('library_acl_history', 'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('role_assignments',    'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('role_permissions',    'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('roles',               'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('group_members',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('access_keys',         'INSERT OR UPDATE OF principal_id, expires_at, revoked_at, revoked_by OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('principals',          'UPDATE OF active, sponsor OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'''),
+      ('library_nodes',       'UPDATE OF ltree_path', '''acl'', ''graph-bulk'', ''library-card-scope'''),
+      ('domain_kgs',          'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''kg-routes'', ''library-card-scope'''),
+      ('domain_routes',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''kg-routes'', ''library-card-scope'''),
+      ('llm_policies',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''llm-policy'''),
+      ('ontology_bindings',   'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''ontology'''),
+      ('ontology_editions',   'INSERT', '''ontology''')) AS x(tbl, events, epochs) LOOP
+    EXECUTE format('CREATE TRIGGER %I AFTER %s ON %I FOR EACH STATEMENT EXECUTE FUNCTION epochs_bump(%s)',
+                   t.tbl || '_epochs', t.events, t.tbl, t.epochs);
+  END LOOP;
 END $$;
 
 -- Progress streams (SSE): stored events, so a client resumes on any node from Last-Event-ID

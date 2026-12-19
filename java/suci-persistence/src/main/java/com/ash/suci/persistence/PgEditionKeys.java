@@ -16,6 +16,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -51,6 +52,33 @@ public final class PgEditionKeys implements EditionKeys {
     /** Wired at start with the graph store's writer. */
     public void onShred(GraphShredder graphs) {
         this.graphs = graphs;
+    }
+
+    /**
+     * How long a shred waits for the graph store's locks before it gives everything back and tries again (S9 gate, Sprint 10). Dropping a
+     * graph takes the term dictionary's lock exclusively, and a bulk load holds it shared for the whole load: a shred that simply waited
+     * would hold its key row the while, and every Dock graph write queued behind its exclusive request would wait too.
+     */
+    private volatile Duration termLockWait = Duration.ofSeconds(5);
+    private volatile int shredAttempts = 6;
+
+    /** Sets the wait for the graph store's locks and the attempts before a shred gives up (operations, tests). */
+    public PgEditionKeys shredRetry(Duration wait, int attempts) {
+        if (wait.isNegative() || wait.isZero() || attempts < 1) {
+            throw new IllegalArgumentException("a positive wait and at least one attempt");
+        }
+        this.termLockWait = wait;
+        this.shredAttempts = attempts;
+        return this;
+    }
+
+    /** The graph store's locks were not free within the wait: the shred's transaction was rolled back. */
+    static final class GraphStoreBusy extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        GraphStoreBusy(Throwable cause) {
+            super("the graph store is busy", cause);
+        }
     }
 
     public PgEditionKeys(DataSource ds, BiFunction<String, String, MasterKey> masters) {
@@ -162,6 +190,25 @@ public final class PgEditionKeys implements EditionKeys {
         if (changeId == null) {
             throw new KeyException("destroying a key needs an approved change");
         }
+        for (int attempt = 1; ; attempt++) {
+            try {
+                destroyOnce(keyId, by, changeId);
+                return;
+            } catch (GraphStoreBusy e) {
+                if (attempt >= shredAttempts) {
+                    throw new KeyException("The graph store stayed busy with a bulk load, so the key was not destroyed; try again when the load ends.", e);
+                }
+                try {
+                    Thread.sleep(Math.min(30_000L, 1_000L << Math.min(attempt, 5)));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new KeyException("The shred was interrupted, so the key was not destroyed.", ie);
+                }
+            }
+        }
+    }
+
+    private void destroyOnce(String keyId, String by, UUID changeId) {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -192,7 +239,7 @@ public final class PgEditionKeys implements EditionKeys {
                 List<String> iris = query(c, "SELECT cc.edition_graph_uri FROM catalog_cards cc WHERE cc.key_id = ? AND EXISTS (SELECT 1 FROM saga_steps s "
                         + "WHERE s.card_id = cc.card_id AND s.step = 'graph') UNION " + slices + " ORDER BY 1", rs -> rs.getString(1), keyId, keyId, keyId);
                 if (!iris.isEmpty()) {
-                    graphs.drop(c, iris);
+                    dropBounded(c, iris);
                 }
                 exec(c, "UPDATE graph_outbox SET body = ''::bytea WHERE kind <> 'DROP_GRAPH' AND octet_length(body) > 0 "
                         + "AND (graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?) OR graph_iri = ANY(?))", keyId,
@@ -209,6 +256,23 @@ public final class PgEditionKeys implements EditionKeys {
         }
     }
 
+    /** Drops the graphs with a bound wait for the graph store's locks; past it, {@link GraphStoreBusy} (the caller rolls back and retries). */
+    private void dropBounded(Connection c, List<String> iris) throws SQLException {
+        String before = query(c, "SELECT current_setting('lock_timeout')", rs -> rs.getString(1)).getFirst();
+        query(c, "SELECT set_config('lock_timeout', ?, true)", rs -> rs.getString(1), termLockWait.toMillis() + "ms");
+        try {
+            graphs.drop(c, iris);
+        } catch (SQLException | RuntimeException e) {
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof SQLException q && "55P03".equals(q.getSQLState())) {     // lock_not_available
+                    throw new GraphStoreBusy(e);
+                }
+            }
+            throw e;
+        }
+        query(c, "SELECT set_config('lock_timeout', ?, true)", rs -> rs.getString(1), before);
+    }
+
     /**
      * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
      * and their vectors (an embedding is a summary of the text). Only the counts and hashes in the saga's step details remain, as proof.
@@ -219,6 +283,7 @@ public final class PgEditionKeys implements EditionKeys {
         exec(c, "DELETE FROM facts WHERE card_id IN " + cards, keyId);
         exec(c, "DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT chunk_id FROM catalog_chunks WHERE card_id IN " + cards + ")", keyId);
         exec(c, "DELETE FROM catalog_chunks WHERE card_id IN " + cards, keyId);
+        exec(c, "DELETE FROM llm_calls WHERE card_id IN " + cards, keyId);      // Tier 3's prompts and answers quote the passage (Sprint 10)
     }
 
     @Override

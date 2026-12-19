@@ -295,7 +295,6 @@ public final class PgScim {
                             // reactivation restores nothing: memberships, roles, ACL lines and keys stay ended
                             exec(c, "UPDATE principals SET active = TRUE, deactivated_at = NULL WHERE principal_id = ?", id);
                             audit(c, by, "scim.user.reactivate", id, "ALLOWED", "reactivated; nothing restored");
-                            bump(c);
                         }
                     }
                     default -> throw new Refusal(400, "invalidPath", "cannot change " + e.getKey());
@@ -356,7 +355,6 @@ public final class PgScim {
         List<String> withdrawn = strings(c, "UPDATE admin_changes SET state = 'WITHDRAWN', decided_at = now(), decision_note = 'the person left' "
                 + "WHERE state = 'PROPOSED' AND (proposed_by = ? OR subject_principal = ? OR payload->>'principal' = ? OR payload->>'member' = ? "
                 + "OR payload->>'group' = ?) RETURNING change_id::text", id, id, id, id, id);
-        bump(c);
         audit(c, by, group ? "scim.group.delete" : "scim.user.leave", id, "ALLOWED", "sessions ended " + sessions + ", keys revoked " + keys
                 + ", memberships ended " + memberships + ", roles ended " + roles + ", ACL lines ended " + acl + ", agents suspended " + agents
                 + ", changes withdrawn " + withdrawn);
@@ -440,7 +438,6 @@ public final class PgScim {
                 return;
             }
             exec(c, "INSERT INTO group_members (group_id, member_id, valid_from, source) VALUES (?, ?, now(), 'SCIM')", group, member);
-            bump(c);
         } catch (SQLException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
@@ -452,7 +449,6 @@ public final class PgScim {
             exec(c, "WITH old AS (UPDATE group_members SET tx_to = now() WHERE group_id = ? AND member_id = ? AND source = 'SCIM' AND tx_to IS NULL "
                     + "AND valid_to IS NULL AND valid_from < now() RETURNING *) INSERT INTO group_members (group_id, member_id, valid_from, valid_to, source) "
                     + "SELECT group_id, member_id, valid_from, now(), source FROM old", group, member);
-            bump(c);
         } catch (SQLException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
@@ -509,7 +505,6 @@ public final class PgScim {
                 }
                 if (!scimMembers(c, group).contains(member)) {
                     exec(c, "INSERT INTO group_members (group_id, member_id, valid_from, source) VALUES (?, ?, now(), 'SCIM')", group, member);
-                    bump(c);
                 }
             }
             exec(c, "UPDATE admin_changes SET state = ?, decided_by = ?, decided_at = now(), applied_at = CASE WHEN ? THEN now() END WHERE change_id = ?",
@@ -549,12 +544,6 @@ public final class PgScim {
 
     private static String blank(String v, String name) {
         return text(v, name, false);
-    }
-
-    private static void bump(Connection c) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-            ps.execute();
-        }
     }
 
     /** One transaction with its audit line; a refusal is audited DENIED and a fault FAILED, after the change has rolled back. */

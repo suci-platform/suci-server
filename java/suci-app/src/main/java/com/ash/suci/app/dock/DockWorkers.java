@@ -55,7 +55,7 @@ public final class DockWorkers implements SmartLifecycle {
     private void loop() {
         while (running) {
             try {
-                var work = dock.store().claim(dock.nodeId(), lease);
+                var work = dock.store().claim(dock.nodeId(), lease, dock.kinds());
                 if (work.isEmpty()) {
                     wake.tryAcquire(poll.toMillis(), TimeUnit.MILLISECONDS);
                     continue;
@@ -74,6 +74,10 @@ public final class DockWorkers implements SmartLifecycle {
     }
 
     private void runOne(PgDock.Work work) {
+        if (!PgDock.KIND.equals(work.kind())) {
+            runJob(work);
+            return;
+        }
         String step = "?";
         UUID acquisition = null;
         try {
@@ -94,6 +98,21 @@ public final class DockWorkers implements SmartLifecycle {
                 dock.store().failed(work, dock.nodeId(), acquisition, step, e.getMessage() == null ? e.toString() : e.getMessage(), again,
                         Duration.ofSeconds(Math.min(60, 2L << Math.min(work.attempts(), 5))));
             }
+        }
+    }
+
+    /** An after-publish job: retried with the same pauses as a step; a failure never touches the Edition or its acquisition. */
+    private void runJob(PgDock.Work work) {
+        try {
+            dock.runJob(work);
+        } catch (PgDock.LostClaim e) {
+            LOG.info("Receiving Dock: {}", e.getMessage());
+        } catch (DockService.Permanent e) {
+            dock.store().jobFailed(work, dock.nodeId(), e.getMessage(), false, Duration.ZERO);
+        } catch (RuntimeException e) {
+            LOG.warn("Receiving Dock: job {} {} failed (attempt {}): {}", work.kind(), work.id(), work.attempts(), e.toString());
+            dock.store().jobFailed(work, dock.nodeId(), e.getMessage() == null ? e.toString() : e.getMessage(), work.attempts() < maxAttempts,
+                    Duration.ofSeconds(Math.min(60, 2L << Math.min(work.attempts(), 5))));
         }
     }
 

@@ -108,6 +108,20 @@ public final class PgIdentities implements Identities {
     }
 
     @Override
+    public List<String> seededUsernames() {
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT DISTINCT target FROM audit_log WHERE action = 'user.seeded' ORDER BY 1")) {
+            List<String> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IdentityException("reading the seeded accounts failed: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
     public boolean seedAccountsIfEmpty(List<SeedAccount> accounts) {
         List<String> hashes = accounts.stream().map(a -> Passwords.hash(a.password())).toList();   // slow on purpose: before the transaction
         try (Connection c = ds.getConnection()) {

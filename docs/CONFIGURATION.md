@@ -66,7 +66,15 @@ under the production profile (`suci.identity.seed-admin`, `SUCI_SEED_ADMIN=false
 
 **An approval needs a second person.** Every grant, and every change that widens access, waits for someone who holds `change.approve` over its scope and is neither its proposer nor the person it concerns. The lone administrator therefore cannot get a first grant approved, so the same first start also creates **`suci-dev-approver`** (password **`suci-dev-approver123`**), who holds `compliance-officer` over the whole installation: that role carries `change.approve` everywhere, and it conflicts with nothing the administrator holds. It has no right to propose grants of its own. Turn it off with `suci.identity.seed-approver` (`SUCI_SEED_APPROVER=false`); `suci.identity.seed-approver-username`, `-password`, `-display-name` and `-roles` choose another.
 
-**Before production.** The production profile refuses to start while either `suci-dev-admin` or `suci-dev-approver` still signs in with its published password: change both passwords, or disable the accounts and name your own people. It warns at start when fewer than two active people hold `change.approve` over the whole installation (system-admin and compliance-officer count), because with one, whoever proposes a grant leaves no one else to approve it.
+**Before production.** The production profile refuses to start while any account a first start created still signs in with either published password (`suci-dev-admin123` or `suci-dev-approver123`). It checks every name the seed used, whatever the configuration called it (the audit log records each as `user.seeded`), as well as the two built-in names: change the passwords, or disable the accounts and name your own people. It warns at start when fewer than two active people hold `change.approve` over the whole installation (system-admin and compliance-officer count), because with one, whoever proposes a grant leaves no one else to approve it.
+
+**Bootstrap order.**
+
+1. Start once *outside* production on the new database, with your own names and passwords (`SUCI_SEED_USERNAME`, `SUCI_SEED_PASSWORD`, `suci.identity.seed-approver-username` and `-password`). The first administrator and the first approver are created together, in one transaction, or neither is.
+2. Sign in as the administrator. Add the real people, and propose their grants: at least two system administrators and two people who hold `change.approve` over the whole installation. The first approver approves.
+3. Disable the seeded accounts, or change their passwords, then restart under `suci.profile=production`.
+
+A database first started *under production* seeds nobody, and the server starts with no account that has a password (it warns that there are no administrators and no approvers). Nobody can sign in with a password until step 1 has run. Stop the server, start it once outside production as in step 1 (the seed runs because still no account has a password), then carry on from step 2.
 
 ## Sign-in with Microsoft Entra ID (or any OpenID Connect provider)
 

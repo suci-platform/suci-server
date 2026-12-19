@@ -261,9 +261,6 @@ public class PeopleController {
                 throw new SuciException(ErrorCode.CONFLICT, member + " is in " + group + " already");
             }
         }
-        try (PreparedStatement ps = c.prepareStatement("SELECT bump_epoch('acl'), bump_epoch('library-card-scope')")) {
-            ps.execute();
-        }
     }
 
     @DeleteMapping("/api/v1/admin/people/{group}/members/{member}")

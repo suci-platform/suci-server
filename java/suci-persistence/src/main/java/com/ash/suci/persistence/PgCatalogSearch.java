@@ -67,7 +67,7 @@ public final class PgCatalogSearch {
             args.add(like);
             args.add(like);
         }
-        sql.append(") AS score FROM library_nodes v JOIN catalog_cards c ON c.card_id = reader_edition(v.node_id, now(), now()) WHERE v.node_type = 'VOLUME'");
+        sql.append(") AS score FROM library_nodes v JOIN catalog_cards c ON c.card_id = " + ReaderSql.editionNow("v.node_id") + " WHERE v.node_type = 'VOLUME'");
         if (under != null) {
             sql.append(" AND v.ltree_path <@ ?::ltree");
             args.add(under.ltree());

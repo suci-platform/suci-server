@@ -32,8 +32,15 @@ public final class PgDock {
 
     public static final String KIND = "dock.step";
 
-    /** Work claimed from the queue. */
-    public record Work(long id, String payloadJson, int attempts) {
+    /**
+     * Work claimed from the queue. {@code kind}: {@link #KIND} for a saga step, or an after-publish job's kind ({@code lake-tables},
+     * {@code extract3}), which runs once the Edition is published and never holds publication back.
+     */
+    public record Work(long id, String kind, String payloadJson, int attempts) {
+        /** A saga step's work. */
+        public Work(long id, String payloadJson, int attempts) {
+            this(id, KIND, payloadJson, attempts);
+        }
     }
 
     public record Step(String step, Instant doneAt, String node, String detailJson) {
@@ -109,23 +116,30 @@ public final class PgDock {
         }
     }
 
-    /** The next piece of work this node may do, if any: ready work, or work whose claim ran out. */
+    /** The next saga step this node may do, if any: ready work, or work whose claim ran out. */
     public Optional<Work> claim(String node, Duration lease) {
+        return claim(node, lease, List.of(KIND));
+    }
+
+    /** The next piece of work of one of {@code kinds} this node may do, if any, oldest first. */
+    public Optional<Work> claim(String node, Duration lease, List<String> kinds) {
+        String[] k = kinds.toArray(String[]::new);
         return tx(c -> {
             try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'CLAIMED', claimed_by = ?, attempts = attempts + 1, "
-                    + "claim_expires = now() + make_interval(secs => ?) WHERE work_id = (SELECT work_id FROM work_queue WHERE kind = ? AND "
+                    + "claim_expires = now() + make_interval(secs => ?) WHERE work_id = (SELECT work_id FROM work_queue WHERE kind = ANY(?) AND "
                     + "((state = 'READY' AND available_at <= now()) OR (state = 'CLAIMED' AND claim_expires < now())" + (staleAfter == null ? "" :
                     // its node is gone (unheard, or restarted since): the claim died with it; no need to wait out the lease
                     " OR (state = 'CLAIMED' AND NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.node_id = work_queue.claimed_by "
                     + "AND m.heartbeat_at > now() - make_interval(secs => ?) AND m.started_at <= work_queue.claim_expires - make_interval(secs => ?)))")
-                    + ") ORDER BY work_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, payload::text, attempts")) {
+                    + ") ORDER BY work_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, kind, payload::text, attempts")) {
+                java.sql.Array kindArray = c.createArrayOf("text", k);
                 if (staleAfter == null) {
-                    bind(ps, node, (double) lease.toSeconds(), KIND);
+                    bind(ps, node, (double) lease.toSeconds(), kindArray);
                 } else {
-                    bind(ps, node, (double) lease.toSeconds(), KIND, (double) staleAfter.toSeconds(), (double) lease.toSeconds());
+                    bind(ps, node, (double) lease.toSeconds(), kindArray, (double) staleAfter.toSeconds(), (double) lease.toSeconds());
                 }
                 try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() ? Optional.of(new Work(rs.getLong(1), rs.getString(2), rs.getInt(3))) : Optional.empty();
+                    return rs.next() ? Optional.of(new Work(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getInt(4))) : Optional.empty();
                 }
             }
         });
@@ -395,6 +409,53 @@ public final class PgDock {
                     return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
                 }
             }
+        });
+    }
+
+    /**
+     * Queues an after-publish job for an Edition, in the publishing transaction (so it exists exactly when the Edition is published); it
+     * runs later, on any node, and never holds publication back.
+     */
+    public static void enqueueJob(Connection c, String kind, UUID card) throws SQLException {
+        if (KIND.equals(kind)) {
+            throw new IllegalArgumentException("a saga step is not a job");
+        }
+        exec(c, "INSERT INTO work_queue (kind, partition_key, payload) VALUES (?, ?, ?::jsonb)", kind, card.toString(),
+                "{\"card\":\"" + card + "\",\"kind\":\"" + kind + "\"}");
+        exec(c, "SELECT pg_notify('suci_work', ?)", kind);
+    }
+
+    /**
+     * Finishes an after-publish job: its results and the closing of its claim in one transaction, only while the claim is still this node's.
+     */
+    public void jobDone(Work work, String node, Results results) {
+        tx(c -> {
+            int mine;
+            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL "
+                    + "WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ?")) {
+                bind(ps, work.id(), node);
+                mine = ps.executeUpdate();
+            }
+            if (mine != 1) {
+                throw new LostClaim(work.id());
+            }
+            results.write(c);
+            return null;
+        });
+    }
+
+    /** An after-publish job failed: retried after {@code retryAfter} while attempts remain, otherwise FAILED (the Edition stays published). */
+    public void jobFailed(Work work, String node, String error, boolean retry, Duration retryAfter) {
+        tx(c -> {
+            String reason = error == null ? "failed" : error.length() > 2000 ? error.substring(0, 2000) : error;
+            if (retry) {
+                exec(c, "UPDATE work_queue SET state = 'READY', claimed_by = NULL, claim_expires = NULL, error = ?, "
+                        + "available_at = now() + make_interval(secs => ?) WHERE work_id = ? AND claimed_by = ?", reason, (double) retryAfter.toSeconds(),
+                        work.id(), node);
+            } else {
+                exec(c, "UPDATE work_queue SET state = 'FAILED', finished_at = now(), error = ? WHERE work_id = ?", reason, work.id());
+            }
+            return null;
         });
     }
 

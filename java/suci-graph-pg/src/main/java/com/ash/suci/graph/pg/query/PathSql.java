@@ -210,10 +210,23 @@ final class PathSql {
         return name;
     }
 
-    /** One step's quad alias {@code q}: the predicate, the scope, the statements current at the known time, and the named graph. */
-    private String step(String q, long predicate) {
-        return q + ".p = " + predicate + " AND " + q + ".g IN (SELECT graph_id FROM scope) AND " + ScopeSql.current(q, knownAt)
-                + (mode == Mode.NAMED ? " AND " + q + ".g = " + SqlCompiler.scopedGraph(graph) : "");
+    /**
+     * One step's quads as a FROM item of alias {@code q} (columns g, s, p, o): the predicate, the statements current at the known time, read
+     * graph by graph from the scope (the named graph, in NAMED mode), never by term first. {@code from}, when not null, is the end the walk
+     * comes from ({@code s} or {@code o}) and {@code fromSql} its value; {@code graphSql}, in VAR mode, the graph the walk is in.
+     */
+    private String quads(String q, long predicate, String from, String fromSql, String graphSql) {
+        List<String> conds = new ArrayList<>();
+        conds.add(q + ".p = " + ScopeSql.blind(predicate));
+        if (from != null) {
+            conds.add(q + "." + from + " = " + fromSql);
+        }
+        if (graphSql != null) {
+            // the walk's graph came from the scope already: one range of it, still through the fence
+            return "(SELECT " + q + ".g, " + q + ".s, " + q + ".p, " + q + ".o FROM rdf_quads " + q + " WHERE " + q + ".g = " + graphSql + " AND " + q
+                    + ".g IN (SELECT graph_id FROM scope) AND " + ScopeSql.current(q, knownAt) + " AND " + String.join(" AND ", conds) + " OFFSET 0) " + q;
+        }
+        return ScopeSql.scoped(q, mode == Mode.NAMED ? ScopeSql.oneGraph(graph) : "scope", conds, knownAt);
     }
 
     private long predicate(Path.Link l) {
@@ -255,12 +268,11 @@ final class PathSql {
         String q = next.apply("q");
         String distinct = mode == Mode.DEFAULT ? "DISTINCT " : "";
         if (seed == null) {
-            return "SELECT " + distinct + g(q) + q + "." + from + " AS a, " + q + "." + to + " AS n FROM rdf_quads " + q + " WHERE " + step(q, predicate);
+            return "SELECT " + distinct + g(q) + q + "." + from + " AS a, " + q + "." + to + " AS n FROM " + quads(q, predicate, null, null, null);
         }
         String s = next.apply("s");
         return "SELECT " + g(s) + s + ".a AS a, t.n AS n FROM " + seed + " " + s + " CROSS JOIN LATERAL (SELECT " + distinct + q + "." + to
-                + " AS n FROM rdf_quads " + q + " WHERE " + q + "." + from + " = " + s + ".n" + (mode == Mode.VAR ? " AND " + q + ".g = " + s + ".g" : "")
-                + " AND " + step(q, predicate) + ") t";
+                + " AS n FROM " + quads(q, predicate, from, s + ".n", mode == Mode.VAR ? s + ".g" : null) + ") t";
     }
 
     /**
@@ -290,9 +302,9 @@ final class PathSql {
         String step;
         if (single != null) {
             String q = next.apply("q");
-            step = "SELECT " + (mode == Mode.VAR ? "r.g, " : "") + "r.a, " + q + "." + (dir ? "o" : "s") + ", r.d + 1 FROM " + rec + " r JOIN rdf_quads " + q
-                    + " ON " + q + "." + (dir ? "s" : "o") + " = r.n" + (mode == Mode.VAR ? " AND " + q + ".g = r.g" : "") + " AND " + step(q, predicate(single))
-                    + " WHERE r.d < " + walk;
+            step = "SELECT " + (mode == Mode.VAR ? "r.g, " : "") + "r.a, " + q + "n.n, r.d + 1 FROM " + rec + " r CROSS JOIN LATERAL (SELECT " + q + "."
+                    + (dir ? "o" : "s") + " AS n FROM " + quads(q, predicate(single), dir ? "s" : "o", "r.n", mode == Mode.VAR ? "r.g" : null) + ") " + q
+                    + "n WHERE r.d < " + walk;
         } else {
             step = "SELECT " + (mode == Mode.VAR ? "r.g, " : "") + "r.a, t.n, r.d + 1 FROM " + rec + " r JOIN " + table + " t ON t.a = r.n"
                     + sameGraph("t", "r") + " WHERE r.d < " + walk;

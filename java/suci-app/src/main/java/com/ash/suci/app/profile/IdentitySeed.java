@@ -33,13 +33,16 @@ public class IdentitySeed {
             if (!config.auth().enabled()) {
                 refusals.add("sign-in is off (suci.auth.enabled=false). Fix: remove it; production always signs in");
             }
-            if (identities.signsInWith(ProductionProfile.BUILT_IN_ADMIN, ProductionProfile.PUBLISHED_PASSWORD)) {
-                refusals.add("the account '" + ProductionProfile.BUILT_IN_ADMIN + "' still signs in with its published password. "
-                        + "Fix: change its password or disable it, then start under production");
-            }
-            if (identities.signsInWith(ProductionProfile.BUILT_IN_APPROVER, ProductionProfile.PUBLISHED_APPROVER_PASSWORD)) {
-                refusals.add("the account '" + ProductionProfile.BUILT_IN_APPROVER + "' still signs in with its published password. "
-                        + "Fix: change its password or disable it, then start under production");
+            // every account a first start created, under whatever name it was configured with, against both published passwords
+            Set<String> seeded = new TreeSet<>(identities.seededUsernames());
+            seeded.add(ProductionProfile.BUILT_IN_ADMIN);
+            seeded.add(ProductionProfile.BUILT_IN_APPROVER);
+            for (String name : seeded) {
+                if (identities.signsInWith(name, ProductionProfile.PUBLISHED_PASSWORD)
+                        || identities.signsInWith(name, ProductionProfile.PUBLISHED_APPROVER_PASSWORD)) {
+                    refusals.add("the account '" + name + "' still signs in with a published password. "
+                            + "Fix: change its password or disable it, then start under production");
+                }
             }
             if (oidc.enabled() && !oidc.requireMfa()) {
                 refusals.add("sign-in with the provider does not require multi-factor sign-in (suci.auth.oidc.require-mfa=false). Fix: remove it");

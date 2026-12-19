@@ -29,7 +29,9 @@ final class QuadIndexes {
             "CREATE UNIQUE INDEX rdf_quads_current ON ONLY rdf_quads USING btree (g, s, p, o) WHERE (tx_to IS NULL)",
             "CREATE INDEX rdf_quads_spo ON ONLY rdf_quads USING btree (s, p, o, g)",
             "CREATE INDEX rdf_quads_pos ON ONLY rdf_quads USING btree (p, o, s, g)",
-            "CREATE INDEX rdf_quads_osp ON ONLY rdf_quads USING btree (o, s, p, g)");
+            "CREATE INDEX rdf_quads_osp ON ONLY rdf_quads USING btree (o, s, p, g)",
+            "CREATE INDEX rdf_quads_gpso ON ONLY rdf_quads USING btree (g, p, s, o)",
+            "CREATE INDEX rdf_quads_gpos ON ONLY rdf_quads USING btree (g, p, o, s)");
 
     private static final Pattern DEF = Pattern.compile("^(CREATE (?:UNIQUE )?INDEX )(\\S+)( ON )ONLY (\\S+?)(rdf_quads)( .*)$");
 

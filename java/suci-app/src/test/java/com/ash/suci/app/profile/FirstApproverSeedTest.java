@@ -87,7 +87,7 @@ class FirstApproverSeedTest {
         start(new MockEnvironment());                                             // a development start made both accounts
         var production = new MockEnvironment().withProperty("suci.profile", "production");
         var e = assertThrows(IllegalStateException.class, () -> start(production));
-        assertTrue(e.getMessage().contains("'suci-dev-approver' still signs in with its published password"), e.getMessage());
+        assertTrue(e.getMessage().contains("'suci-dev-approver' still signs in with a published password"), e.getMessage());
         assertTrue(e.getMessage().contains("'suci-dev-admin' still signs in"), "the administrator is refused alongside: " + e.getMessage());
     }
 
@@ -98,5 +98,24 @@ class FirstApproverSeedTest {
             st.execute("DELETE FROM principal_passwords WHERE principal_id IN ('suci-dev-admin', 'suci-dev-approver')");
         }
         start(new MockEnvironment().withProperty("suci.profile", "production"));       // refusals are the rule; fewer than two approvers is a warning
+    }
+
+    @Test
+    void productionChecksEverySeededNameAgainstBothPublishedPasswordsNotOnlyTheBuiltInOnes() {
+        // a first start that renamed both accounts but kept the published passwords (swapped, even): S9 gate 11
+        start(new MockEnvironment().withProperty("suci.identity.seed-username", "ops-root").withProperty("suci.identity.seed-password", "suci-dev-approver123")
+                .withProperty("suci.identity.seed-approver-username", "second-pair"));
+        assertEquals(java.util.List.of("ops-root", "second-pair"), new PgIdentities(ds).seededUsernames(), "the seeded names are on record");
+        var e = assertThrows(IllegalStateException.class, () -> start(new MockEnvironment().withProperty("suci.profile", "production")));
+        assertTrue(e.getMessage().contains("'ops-root' still signs in with a published password"), e.getMessage());
+        assertTrue(e.getMessage().contains("'second-pair' still signs in with a published password"), e.getMessage());
+        assertFalse(e.getMessage().contains("suci-dev-admin"), "names nobody has are not reported: " + e.getMessage());
+    }
+
+    @Test
+    void aDatabaseFirstStartedUnderProductionSeedsNobodyAndStarts() {
+        start(new MockEnvironment().withProperty("suci.profile", "production"));
+        assertEquals(java.util.List.of(), new PgIdentities(ds).seededUsernames());
+        assertFalse(new PgIdentities(ds).signsInWith("suci-dev-admin", "suci-dev-admin123"), "production never creates the development accounts");
     }
 }

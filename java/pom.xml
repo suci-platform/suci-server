@@ -20,6 +20,8 @@
     <module>suci-dock</module>
     <module>suci-query</module>
     <module>suci-ml-client</module>
+    <module>suci-llm</module>
+    <module>suci-graph-lens</module>
     <module>suci-trust</module>
     <module>suci-records</module>
     <module>suci-shelves</module>
@@ -52,6 +54,12 @@
       <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.11</version></dependency>
       <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><version>6.3.3</version></dependency>
       <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.12.2</version></dependency>
+      <!-- Sprint 10: bitmaps of Editions (VisibleNow, the Graph Lens). The lake's version: delta-kernel-api already brings 0.9.25, so the class
+           path keeps one copy (Jena's 1.x is excluded below for the same reason) -->
+      <dependency><groupId>org.roaringbitmap</groupId><artifactId>RoaringBitmap</artifactId><version>0.9.25</version></dependency>
+      <!-- Sprint 10: Tier 3 answers are checked against a JSON Schema (Apache-2.0). 2.0.8 is the version the MCP SDK is built on (the 2.x line is on
+           Jackson 2, as the server is); a different one on the class path breaks MCP at start -->
+      <dependency><groupId>com.networknt</groupId><artifactId>json-schema-validator</artifactId><version>2.0.8</version></dependency>
       <!-- gRPC (Apache-2.0) and Protocol Buffers (BSD-3-Clause) for suci-ml-client; one protobuf-java for the whole server (Jena's and gRPC's) -->
       <dependency><groupId>io.grpc</groupId><artifactId>grpc-bom</artifactId><version>${grpc.version}</version><type>pom</type><scope>import</scope></dependency>
       <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-java</artifactId><version>${protobuf.version}</version></dependency>

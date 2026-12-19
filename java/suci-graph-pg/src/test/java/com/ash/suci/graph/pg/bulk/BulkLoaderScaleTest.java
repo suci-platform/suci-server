@@ -46,7 +46,7 @@ class BulkLoaderScaleTest {
             assertEquals(r.quadsAdded(), db.count("SELECT count(*) FROM rdf_quads"));
             assertEquals(200, db.count("SELECT count(*) FROM rdf_graphs"));
             assertEquals(0, db.count("SELECT count(*) FROM pg_index WHERE NOT indisvalid"));
-            assertEquals(4 * 16, db.count("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname ~ '^rdf_quads_p[0-9]{2}_'"));
+            assertEquals(6 * 16, db.count("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname ~ '^rdf_quads_p[0-9]{2}_'"));
 
             // a sample of the file's statements, each found through the loaded store by the hashes of its terms
             int checked = 0;

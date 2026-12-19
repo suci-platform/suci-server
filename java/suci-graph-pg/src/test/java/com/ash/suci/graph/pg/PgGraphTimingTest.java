@@ -23,7 +23,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -39,7 +38,6 @@ class PgGraphTimingTest {
     static final int RUNS = 400;
 
     @Test
-    @Disabled("known residual: hidden-term index cost; fixed by scope-first scans in Sprint 10 (LIMITS)")
     void aHighFanOutHiddenPredicateTakesAsLongAsANonexistentOne() throws Exception {
         Assumptions.assumeTrue(Boolean.getBoolean("suci.timing") || "1".equals(System.getenv("SUCI_TIMING")), "timing probe not asked for");
         try (GraphTestDatabase db = GraphTestDatabase.create()) {

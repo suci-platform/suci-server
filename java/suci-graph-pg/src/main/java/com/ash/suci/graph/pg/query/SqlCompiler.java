@@ -31,13 +31,15 @@ import java.util.stream.Collectors;
  * LeftJoin, Filter, Union, Values, Extend, Project, Distinct, OrderBy, Slice and ASK. Anything else is refused by {@link #check} before any
  * SQL runs.
  *
- * <p><b>Scope.</b> The statement starts with the {@code scope} CTE ({@link ScopeSql}); every quad alias is restricted to it and to the
- * statements current at the scope's known time. There is no path from a pattern to {@code rdf_quads} that skips those two conditions.
+ * <p><b>Scope.</b> The statement starts with the {@code scope} CTE ({@link ScopeSql}). Every read of {@code rdf_quads} is driven from it,
+ * graph by graph ({@link ScopeSql#scoped}), and restricted to the statements current at the scope's known time. There is no path from a
+ * pattern to {@code rdf_quads} that skips those two conditions, and none that looks a term up before the scope narrows it.
  *
  * <p><b>Terms.</b> Variables carry term ids. Constants are resolved by hash once, before the statement is built; a constant the dictionary
  * does not hold gets a <i>synthetic</i> id below every stored id, decoded from memory. Every constant, stored or not, is described to the
  * statement in a {@code syn} CTE, so naming an unknown term gives the same statement as naming a stored one. A pattern with such a constant
- * still runs, with that id (which matches no stored statement); a constant graph is read through the scope ({@link #scopedGraph}), so a
+ * still runs, with that id (which matches no stored statement), and every constant reaches the planner blind ({@link ScopeSql#blind}), so how
+ * often a term is used where the reader cannot look never shapes the plan; a constant graph is read through the scope ({@link ScopeSql#oneGraph}), so a
  * graph that does not exist ({@link #NO_GRAPH}) and one the reader cannot see are both NULL in the statement and neither is read. Filters read term
  * values by joining {@code rdf_terms} on the ids they need; answers are decoded only after the statement has run.
  *
@@ -454,40 +456,37 @@ public final class SqlCompiler {
         boolean union = false;
         for (QueryPlan.Pattern p : patterns) {
             String q = next("q");
-            from.add("rdf_quads " + q);
-            where.add(q + ".g IN (SELECT graph_id FROM scope)");
-            where.add(ScopeSql.current(q, knownAt));
+            String driver = "scope";
+            List<String> conds = new ArrayList<>();
             if (QueryPlan.DEFAULT_GRAPH.equals(p.graph())) {
                 union = true;
             } else if (p.graph() instanceof Expr.Const c) {
-                where.add(q + ".g = " + scopedGraph(graphId(c)));
+                driver = ScopeSql.oneGraph(graphId(c));
             } else {
                 String v = ((Expr.Var) p.graph()).name();
                 if (graphCol.containsKey(v)) {
                     where.add(q + ".g = " + graphCol.get(v));
                 } else {
                     graphCol.put(v, q + ".g");
-                    String s = next("s");
-                    from.add("scope " + s);
-                    where.add(s + ".graph_id = " + q + ".g");
                     gterm = true;
-                    bind(bound, where, v, s + ".gterm");
+                    bind(bound, where, v, q + "_sc.gterm");
                 }
             }
             String[] position = {q + ".s", q + ".p", q + ".o"};
             Expr[] e = {p.subject(), p.predicate(), p.object()};
             for (int k = 0; k < 3; k++) {
                 if (e[k] instanceof Expr.Const c) {
-                    where.add(position[k] + " = " + ids.get(c.value()));      // a synthetic id matches nothing, after the same work
+                    conds.add(position[k] + " = " + ScopeSql.blind(ids.get(c.value())));      // a synthetic id matches nothing, after the same work
                 } else {
                     bind(bound, where, ((Expr.Var) e[k]).name(), position[k]);
                 }
             }
+            from.add(ScopeSql.scoped(q, driver, conds, knownAt));
         }
         List<String> vars = new ArrayList<>(bound.keySet());
         String select = vars.isEmpty() ? "" : bound.entrySet().stream().map(x -> x.getValue() + " AS " + col(x.getKey()))
                 .collect(Collectors.joining(", "));
-        String body = " FROM " + String.join(", ", from) + " WHERE " + String.join(" AND ", where);
+        String body = " FROM " + String.join(", ", from) + (where.isEmpty() ? "" : " WHERE " + String.join(" AND ", where));
         if (!union) {
             return new Rel("SELECT " + select + body, vars, new HashSet<>());
         }
