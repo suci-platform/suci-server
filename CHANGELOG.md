@@ -62,6 +62,10 @@
   `GET /api/v1/admin/audit?days=&privileged=` (`PgRoleViews`, `PgAudit.lines`).
 - Fixed: with sign-in on, an account named `suchi-dev-admin` was treated as the sign-in-off stand-in (every power, no role checks, its
   reads not flagged). The stand-in now applies only while `suci.auth.enabled=false` (`Authority.standIn`); a test pins it.
+- **Container image** (`Dockerfile`): the Maven-built jar on `eclipse-temurin:25-jre`, settings from `SUCI_*` or `SUCI_SETTINGS_FILES`.
+- **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
+  was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
+  database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
 - Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 

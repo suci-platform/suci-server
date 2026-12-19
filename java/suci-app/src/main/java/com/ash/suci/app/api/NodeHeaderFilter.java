@@ -12,20 +12,26 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/** Every answer names the node that gave it ({@code Suci-Node}): the console shows it and its cluster client uses it. */
+/**
+ * Every answer names the node that gave it ({@code Suci-Node}) and carries this node's cluster epoch ({@code Suci-Cluster-Epoch}): the
+ * console shows the node, and refreshes its cluster map when it sees a newer epoch, so it learns of a member joining or leaving at once.
+ */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class NodeHeaderFilter extends OncePerRequestFilter {
 
     private final String node;
+    private final ClusterView view;
 
-    public NodeHeaderFilter(SuciConfig config) {
+    public NodeHeaderFilter(SuciConfig config, ClusterView view) {
         this.node = config.node().id();
+        this.view = view;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {
         res.setHeader("Suci-Node", node);
+        res.setHeader("Suci-Cluster-Epoch", Long.toString(view.epoch()));
         chain.doFilter(req, res);
     }
 }
