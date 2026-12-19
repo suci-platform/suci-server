@@ -72,6 +72,8 @@ class PgGraphMalformedValueTest {
         PgTransactionalWriter w = new PgTransactionalWriter(db.ds);
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
+            GraphTestDatabase.domainKg(c, "seen", open);                                    // a DOMAIN graph needs its KG (0.18.0)
+            GraphTestDatabase.domainKg(c, "secret", hidden);
             PgTransactionalWriter.place(c, seen, GraphTier.DOMAIN, open);
             PgTransactionalWriter.place(c, secret, GraphTier.DOMAIN, hidden);
             w.apply(c, List.of(new GraphChange.CreateGraph("seen", seen, GraphTier.DOMAIN, visible),

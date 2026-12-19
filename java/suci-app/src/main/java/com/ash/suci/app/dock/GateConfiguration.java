@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.dock;
 
+import com.ash.suci.app.graph.GraphStores;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.spi.GraphChange;
@@ -16,7 +17,7 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** The Dock's gate (Sprint 8): the SHACL gate, the Hold Shelf's storage, the graph store's writer, wired into the Dock and into shredding. */
+/** The Dock's gate (Sprint 8): the SHACL gate, the Hold Shelf's storage, the graph store's writer (GraphStores), wired into the Dock and into shredding. */
 @Configuration
 public class GateConfiguration {
 
@@ -35,17 +36,17 @@ public class GateConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    DockGraphStore dockGraphStore(ObjectProvider<TransactionalGraphWriter> given, SuciConfig config, DataSource ds) {
-        return new DockGraphStore(given::getIfAvailable, config.graph(), ds);
+    GraphStores graphStores(ObjectProvider<TransactionalGraphWriter> given, SuciConfig config, DataSource ds) {
+        return new GraphStores(given::getIfAvailable, config.graph(), ds);
     }
 
     @Bean
-    Gate dockGate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, DockGraphStore store) {
+    Gate dockGate(PgOntologies ontologies, ShaclGate shacl, PgDock dock, GraphStores store) {
         return new Gate(ontologies, shacl, dock, store::writer);
     }
 
     @Bean
-    SmartInitializingSingleton gateWiring(DockService dock, Gate gate, PgEditionKeys keys, DockGraphStore store) {
+    SmartInitializingSingleton gateWiring(DockService dock, Gate gate, PgEditionKeys keys, GraphStores store) {
         return () -> {
             dock.gate(gate);
             keys.onShred((c, iris) -> store.writer().apply(c, iris.stream()

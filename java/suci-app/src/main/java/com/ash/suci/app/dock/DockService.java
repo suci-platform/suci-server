@@ -31,10 +31,14 @@ import java.util.UUID;
  * <li>{@code commit}: the Edition, sealed, signed and in the lake (on arrival);</li>
  * <li>{@code resolve}: the ontology bindings in force where the Edition lives, as of its {@code committed_at} (never "now");</li>
  * <li>{@code extract}: Tier 1, deterministic;</li>
+ * <li>{@code extract2}: Tier 2 entity mentions; off unless turned on for the subtree (Sprint 9 builds it; until then it records that it
+ * was skipped);</li>
  * <li>{@code validate}: the front matter's data graph against the bound ontologies' SHACL shapes; an Edition that fails goes to the Hold
  * Shelf (the acquisition is HELD, the Edition QUARANTINED, nothing further is queued);</li>
  * <li>{@code graph}: the Edition graph with its provenance, through the graph store's transactional writer, in the step's own
  * transaction;</li>
+ * <li>{@code route}: the Edition's slices of the Domain KGs that route an ontology it was validated against (Sprint 9 builds it; until
+ * then it records that it was skipped);</li>
  * <li>{@code index} (Sprint 11): planned;</li>
  * <li>{@code publish}: the Edition's PUBLISHED event (RELEASED, for one revalidated off the Hold Shelf); the acquisition is done.</li>
  * </ol>
@@ -44,7 +48,9 @@ public final class DockService {
     /** The saga's steps, in order, with the sprint that builds each one not built yet. */
     public static final Map<String, String> STEPS = steps();
     /** The steps this release runs after the commit, in order. */
-    static final List<String> QUEUED = List.of("resolve", "extract", "validate", "graph", "publish");
+    static final List<String> QUEUED = List.of("resolve", "extract", "extract2", "validate", "graph", "route", "publish");
+    /** The steps that do not need the gate. */
+    private static final java.util.Set<String> NO_GATE = java.util.Set.of("extract", "extract2", "route", "publish");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static Map<String, String> steps() {
@@ -53,8 +59,10 @@ public final class DockService {
         m.put("commit", null);
         m.put("resolve", null);
         m.put("extract", null);
+        m.put("extract2", null);
         m.put("validate", null);
         m.put("graph", null);
+        m.put("route", null);
         m.put("index", "S11");
         m.put("publish", null);
         return java.util.Collections.unmodifiableMap(m);
@@ -185,7 +193,7 @@ public final class DockService {
         String next = at + 1 < QUEUED.size() ? QUEUED.get(at + 1) : null;
         PgEditions.Card card = editions.card(cardId).orElseThrow(() -> new Permanent("no card " + cardId));
         Gate g = gate;
-        if (g == null && !step.equals("extract") && !step.equals("publish")) {
+        if (g == null && !NO_GATE.contains(step)) {
             throw new IllegalStateException("the Dock's gate is not wired yet");   // retried: wiring finishes as the node starts
         }
         dock.started(acquisition, step, nodeId);
@@ -195,6 +203,7 @@ public final class DockService {
                     Gate.resolveDetail(g.resolve(card.volume(), card.committedAt())), c -> {
                     }, next);
             case "extract" -> extract(work, acquisition, card, next);
+            case "extract2" -> skipped(work, acquisition, cardId, "extract2", "tier 2 is off", next);
             case "validate" -> validate(g, work, acquisition, card, next);
             case "graph" -> {
                 String validated = dock.stepDetail(cardId, "validate").orElseThrow(() -> new Permanent("the Edition was not validated"));
@@ -206,6 +215,7 @@ public final class DockService {
                 detail.put("graphSha256", com.ash.suci.dock.graph.EditionGraphBuilder.sha256(change.quads()));
                 yield dock.finish(work, nodeId, acquisition, cardId, "graph", json(detail), c -> writer.apply(c, List.of(change)), next);
             }
+            case "route" -> skipped(work, acquisition, cardId, "route", "no Domain KG routes yet", next);
             case "publish" -> {
                 PgDock.Publication how = dock.publication(cardId);
                 String event = how == PgDock.Publication.PUBLISH ? "PUBLISHED" : "RELEASED";
@@ -236,6 +246,12 @@ public final class DockService {
             }
             default -> throw new Permanent("unknown step " + step);
         };
+    }
+
+    /** A step that has nothing to do: it is still recorded, with why, so the saga's record shows every step. */
+    private boolean skipped(PgDock.Work work, UUID acquisition, UUID cardId, String step, String why, String next) {
+        return dock.finish(work, nodeId, acquisition, cardId, step, json(Map.of("skipped", why)), c -> {
+        }, next);
     }
 
     private boolean validate(Gate g, PgDock.Work work, UUID acquisition, PgEditions.Card card, String next) {

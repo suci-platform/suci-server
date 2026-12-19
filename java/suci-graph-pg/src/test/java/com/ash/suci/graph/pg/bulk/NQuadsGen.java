@@ -40,7 +40,7 @@ final class NQuadsGen {
                 } else {
                     sb.append("_:b").append(v % 5000);
                 }
-                sb.append(" <urn:kg:bench:g").append(r.nextInt(graphs)).append("> .\n");
+                sb.append(" <urn:kg:bench/g").append(r.nextInt(graphs)).append("> .\n");
                 w.append(sb);
             }
         }

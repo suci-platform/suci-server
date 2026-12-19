@@ -2,8 +2,10 @@
 package com.ash.suci.graph.spi;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.graph.model.GraphTier;
 import com.ash.suci.graph.model.Term;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -40,8 +42,19 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
          * The graphs of the Directory subtrees in {@code allowed} and not in {@code denied} (a deny wins), with Edition graphs only for
          * the Edition a reader sees ({@code reader_edition} at {@code validAt}, as known at {@code knownAt}), and statements as they were
          * at {@code knownAt}.
+         *
+         * <p>Two selectors narrow it further, and only ever narrow: {@code tiers}, the kinds of graph admitted (EDITION and DOMAIN unless
+         * named; SHELF graphs only when asked for), and {@code kgs}, when not null, the Domain KGs whose DOMAIN graphs are admitted
+         * ({@code urn:kg:<slug>}; a DOMAIN graph of any other KG, or of none, is left out; graphs of other tiers are not affected). A
+         * selector is applied as one more condition beside the subtrees, never instead of them, so naming a tier or a KG cannot reach a
+         * graph the subtrees and the Edition rule leave out. An empty selector would admit nothing and is refused, as an empty scope is.
          */
-        record Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt) implements Rule {
+        record Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt, Set<GraphTier> tiers,
+                Set<Term.Iri> kgs) implements Rule {
+
+            /** What a subtree scope admits unless told otherwise: Edition graphs and Domain KG slices. */
+            public static final Set<GraphTier> DEFAULT_TIERS = Set.copyOf(EnumSet.of(GraphTier.EDITION, GraphTier.DOMAIN));
+
             public Subtrees {
                 if (allowed == null || allowed.isEmpty()) {
                     throw unscoped("a subtree scope allows at least one subtree");
@@ -51,6 +64,45 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
                 if (validAt == null || knownAt == null) {
                     throw new IllegalArgumentException("a subtree scope has a valid time and a known time");
                 }
+                if (tiers == null) {
+                    tiers = DEFAULT_TIERS;
+                } else if (tiers.isEmpty()) {
+                    throw unscoped("a subtree scope admits at least one tier");
+                } else {
+                    tiers = Set.copyOf(EnumSet.copyOf(tiers));
+                }
+                if (kgs != null) {
+                    if (kgs.isEmpty()) {
+                        throw unscoped("a Domain KG selector names at least one KG");
+                    }
+                    for (Term.Iri kg : kgs) {
+                        if (!kg.value().startsWith("urn:kg:")) {
+                            throw new IllegalArgumentException("a Domain KG is named urn:kg:<slug>");
+                        }
+                    }
+                    kgs = Set.copyOf(kgs);
+                }
+            }
+
+            /** The form before Sprint 9: Edition graphs and Domain KG slices of every KG. */
+            public Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt) {
+                this(allowed, denied, validAt, knownAt, null, null);
+            }
+
+            /** The same scope, narrowed to these tiers (intersected with the tiers it admits already). */
+            public Subtrees narrowTiers(Set<GraphTier> only) {
+                EnumSet<GraphTier> t = EnumSet.copyOf(tiers);
+                t.retainAll(only);
+                return new Subtrees(allowed, denied, validAt, knownAt, t, kgs);
+            }
+
+            /** The same scope, narrowed to these Domain KGs (intersected with the KGs it admits already). */
+            public Subtrees narrowKgs(Set<Term.Iri> only) {
+                Set<Term.Iri> k = new java.util.HashSet<>(only);
+                if (kgs != null) {
+                    k.retainAll(kgs);
+                }
+                return new Subtrees(allowed, denied, validAt, knownAt, tiers, k);
             }
         }
     }

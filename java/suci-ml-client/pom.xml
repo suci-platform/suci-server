@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-ml-client</artifactId>
+  <name>Sūci Server: ML client</name>
+  <description>The gRPC client of the stateless ML workers (suci-ml): Tier 2 entity mentions, later embeddings and reranking.</description>
+
+  <properties>
+    <!-- The contract is suci-ml's proto/suci/ml/v1/ml.proto (fields are only ever appended). Next to a suci-ml checkout (the platform's own
+         layout) it is compiled from there; elsewhere (a lane, a container build) from the copy in src/main/proto, kept in step with it -->
+    <suci.ml.proto.root>${project.basedir}/src/main/proto</suci.ml.proto.root>
+  </properties>
+
+  <dependencies>
+    <dependency><groupId>io.grpc</groupId><artifactId>grpc-netty-shaded</artifactId></dependency>
+    <dependency><groupId>io.grpc</groupId><artifactId>grpc-protobuf</artifactId></dependency>
+    <dependency><groupId>io.grpc</groupId><artifactId>grpc-stub</artifactId></dependency>
+    <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-java</artifactId></dependency>
+  </dependencies>
+
+  <build>
+    <extensions>
+      <!-- os.detected.classifier: protoc and the gRPC generator are native programs, one per platform -->
+      <extension><groupId>kr.motd.maven</groupId><artifactId>os-maven-plugin</artifactId><version>1.7.1</version></extension>
+    </extensions>
+    <plugins>
+      <plugin>
+        <groupId>org.xolstice.maven.plugins</groupId>
+        <artifactId>protobuf-maven-plugin</artifactId>
+        <version>0.6.1</version>
+        <configuration>
+          <protoSourceRoot>${suci.ml.proto.root}</protoSourceRoot>
+          <!-- protoc of the same release as the protobuf-java runtime: generated code never newer than the runtime that loads it -->
+          <protocArtifact>com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}</protocArtifact>
+          <pluginId>grpc-java</pluginId>
+          <pluginArtifact>io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}</pluginArtifact>
+          <!-- no javax.annotation.Generated (and no annotations jar for it): the stubs carry gRPC's own @GrpcGenerated -->
+          <pluginParameter>@generated=omit</pluginParameter>
+        </configuration>
+        <executions>
+          <execution><goals><goal>compile</goal><goal>compile-custom</goal></goals></execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>ml-proto-from-checkout</id>
+      <activation><file><exists>${project.basedir}/../../../suci-ml/proto/suci/ml/v1/ml.proto</exists></file></activation>
+      <properties><suci.ml.proto.root>${project.basedir}/../../../suci-ml/proto</suci.ml.proto.root></properties>
+    </profile>
+  </profiles>
+</project>

@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci ML. Proprietary: see LICENSE.
+// The contract between Sūci Server (the client, Java) and the stateless ML workers (Python). Workers keep no state and see no ACLs:
+// Sūci Server sends only what the reader may see.
+syntax = "proto3";
+
+package suci.ml.v1;
+
+option java_package = "com.ash.suci.ml.v1";
+option java_multiple_files = true;
+
+service Extract {
+  // Named entities in a passage (GLiNER), with offsets, labels and scores.
+  rpc Entities(EntitiesRequest) returns (EntitiesResponse);
+  // What this worker runs: model, tokenizer, runtime, decoder and labels. The server compares it with its own pins.
+  rpc Info(InfoRequest) returns (InfoResponse);
+}
+
+service Embed {
+  // Dense vectors for passages; the model and its dimension are named in the reply (no fixed size).
+  rpc Texts(EmbedRequest) returns (EmbedResponse);
+}
+
+service Rerank {
+  // Scores candidate passages against a question.
+  rpc Score(RerankRequest) returns (RerankResponse);
+}
+
+// All offsets (Entity.start and Entity.end) are Unicode CODE POINTS (not UTF-16 units, not bytes) into the passage text; end is exclusive.
+// Fields 1 to 3 are the original single-text form. Fields 4 and up were appended in Sprint 9 and nothing is ever renumbered.
+message EntitiesRequest {
+  string text = 1;                 // single passage (legacy form); used only when `passages` is empty
+  repeated string labels = 2;
+  float threshold = 3;             // 0 means the default, 0.5; otherwise must be in (0, 1). Applied to scores already rounded to 1e-4.
+  repeated Passage passages = 4;   // one or more passages; each is run on its own, in order
+  string model_sha256 = 5;         // the model the caller pinned; the worker refuses the request (FAILED_PRECONDITION) if it differs. Empty = no pin.
+  bool flat_ner = 6;               // reserved: version 1 workers always decode flat (non-overlapping) spans, whatever this says
+  bool multi_label = 7;            // true = the same span may carry more than one label (default false = best label only)
+}
+message Passage { string id = 1; string text = 2; }
+message Entity { int32 start = 1; int32 end = 2; string label = 3; float score = 4; string text = 5; }
+message PassageEntities { string id = 1; repeated Entity entities = 2; }
+// What produced an answer. Scores are rounded to 1e-4; entities are ordered by (start, end, label).
+message RuntimeFacts {
+  string model_id = 1;
+  string model_sha256 = 2;
+  string tokenizer_sha256 = 3;
+  string onnxruntime_version = 4;
+  int32 intra_op_threads = 5;
+  int32 inter_op_threads = 6;
+  string decoder_version = 7;      // version of the word splitter and span decoder
+  string labels_sha256 = 8;        // SHA-256 of the labels of this request, joined by '\n' in request order
+  string graph_optimization = 9;
+}
+message EntitiesResponse {
+  repeated Entity entities = 1;    // result for the single `text` form
+  string model = 2;
+  repeated PassageEntities results = 3;  // one per request passage, in request order
+  RuntimeFacts runtime = 4;
+}
+message InfoRequest {}
+message InfoResponse {
+  RuntimeFacts runtime = 1;
+  int32 max_tokens = 2;            // longest window the model accepts
+  string models_lock_sha256 = 3;
+}
+
+message EmbedRequest { repeated string texts = 1; string purpose = 2; }
+message Vector { repeated float values = 1; }
+message EmbedResponse { repeated Vector vectors = 1; string model = 2; int32 dimension = 3; }
+
+message RerankRequest { string question = 1; repeated string passages = 2; }
+message RerankResponse { repeated float scores = 1; string model = 2; }

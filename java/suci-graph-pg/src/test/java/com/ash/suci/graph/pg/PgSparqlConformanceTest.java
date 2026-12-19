@@ -243,6 +243,7 @@ class PgSparqlConformanceTest {
             c.setAutoCommit(false);
             for (Map.Entry<Term.Iri, List<Quad>> e : byGraph.entrySet()) {
                 String node = e.getKey().value().endsWith("g4") ? "ou=Other,o=Bank" : "ou=Data,o=Bank";
+                GraphTestDatabase.domainKg(c, e.getKey().value().substring("urn:kg:".length()), CallNumber.parse(node));
                 PgTransactionalWriter.place(c, e.getKey(), GraphTier.DOMAIN, CallNumber.parse(node));
                 w.apply(c, List.of(new GraphChange.CreateGraph("load-" + e.getKey().value(), e.getKey(), GraphTier.DOMAIN, e.getValue())));
             }

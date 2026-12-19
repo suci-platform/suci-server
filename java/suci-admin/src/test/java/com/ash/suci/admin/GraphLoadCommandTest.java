@@ -43,6 +43,12 @@ class GraphLoadCommandTest {
         try {
             try (Connection c = DriverManager.getConnection(url, user, pw)) {
                 SchemaFile.build(c);
+                try (Statement st = c.createStatement()) {     // reference data goes into a Domain KG (Sprint 9), placed at its node
+                    st.execute("INSERT INTO suci.library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) "
+                            + "VALUES ('o=Bank', 'Bank', '{o}', 'LIBRARY', 'Bank')");
+                    st.execute("INSERT INTO suci.domain_kgs (slug, iri, display_name, node_id, created_by) "
+                            + "SELECT 'x', 'urn:kg:x', 'X', node_id, 'test' FROM suci.library_nodes");
+                }
             }
             Files.writeString(f, "<http://e/a> <http://e/p> \"1\" <urn:kg:x> .\n<http://e/a> <http://e/p> <http://e/b> <urn:kg:x> .\n");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -57,6 +63,11 @@ class GraphLoadCommandTest {
                     ResultSet rs = st.executeQuery("SELECT count(*) FROM suci.rdf_quads")) {
                 rs.next();
                 assertEquals(3, rs.getInt(1));
+            }
+            try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement();
+                    ResultSet rs = st.executeQuery("SELECT tier || ' ' || ltree_path || ' ' || (kg_id IS NOT NULL) || ' ' || (card_id IS NULL) FROM suci.rdf_graphs")) {
+                rs.next();
+                assertEquals("DOMAIN Bank true true", rs.getString(1), "reference data: the KG's, at its node, with no card");
             }
             // a rebuild on a store that has statements is refused in one sentence, exit 1
             err.reset();

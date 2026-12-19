@@ -83,6 +83,26 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **Sprint 9 foundation** (schema 0.18.0; contract suchi-docs/design/S9_Contract.md):
+  - **Domain KGs:** `domain_kgs` (a KG is defined at a Directory node, `urn:kg:<slug>`; a slug is never given again) and `domain_routes`
+    (the ontologies a KG takes). Rows of both are only ever closed in transaction time.
+  - **`rdf_graphs.kg_id`**, and one check per tier: an EDITION graph has a card and no KG; a SHELF graph has neither; a DOMAIN graph has a
+    KG, with a card (a slice of that Edition) or without one (reference data). Tier 2's mention slices (`urn:kg:mentions/<cardId>`) are
+    DOMAIN graphs of no KG, always with a card. A DOMAIN graph's KG, card and place are derived in the database from its IRI, never taken
+    from the writer: a slice is placed at its Edition's Volume, reference data at the KG's node. A DOMAIN graph that names no KG is refused,
+    so `suci-admin graph load` into `urn:kg:<slug>` now needs that KG to exist.
+  - **Maker-checker, generalised:** `admin_changes` gains `scope_path`, `subject_principal`, `summary`, `diff`, `basis_sha256`,
+    `expires_at` (7 days), `decision_note` and `failure`, and the states `WITHDRAWN` and `FAILED`. A trigger keeps what was proposed
+    unchanged, allows one decision and only forward moves, never approves an expired change, and refuses deletion. The approver may not be
+    the change's subject. `ChangeHandler` (suci-core) is what each kind implements.
+  - **Dock:** the saga is now commit, resolve, extract, extract2, validate, graph, route, publish. `extract2` (Tier 2) and `route` (Domain KG
+    slices) record that they were skipped until they are built. `extractions.kind` gains `ENTITY`.
+  - **Graph SPI:** `GraphScope.Rule.Subtrees` gains `tiers` (EDITION and DOMAIN unless named) and `kgs`; both only narrow, and an empty one is
+    refused as `UNSCOPED`. `ScopeRewriter` (suci-query) is declared. `GraphStores` (`writer()`, `reader()`, `capabilities()`) replaces the
+    Dock's own graph store, for every reader and writer of the graph.
+  - **`suci-ml-client`:** gRPC stubs generated from suci-ml's `ml.proto` (from the suci-ml checkout beside the server, else the copy in the
+    module), with gRPC 1.79.0 and protoc of the protobuf-java release the server already uses (4.36.2).
+  - Permission `graph.manage` (admin role). The console's `/graph` and `/admin/approvals` are planned for S9.
 - **PostgreSQL graph provider** (Sprint 8):
   - **Queries:** SPARQL is parsed once into Sūci's algebra and compiled to one SQL statement. The reader's scope is applied to every pattern: allowed and denied subtrees, the Edition each reader sees, and statements as known at a given time.
   - **Writes** happen in the catalogue's own transaction, with term ids computed in Java and collisions handled. Each change is recorded in the graph outbox.
