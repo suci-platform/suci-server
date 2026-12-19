@@ -40,6 +40,8 @@ import java.util.regex.Pattern;
 public final class LakeEditions {
 
     public static final String TABLE = "suci_editions";
+    /** Commits between checkpoints of a new Delta table. */
+    public static final int CHECKPOINT_INTERVAL = 100;
     /** The columns kept beside each Edition's document, for the lake's own tools and readers. */
     public static final List<String> PROMOTED = List.of("edition_dn", "volume", "version_num", "sha256", "protection", "key_id");
     private static final Pattern REF = Pattern.compile("^(library-[0-9a-f-]{36})/" + TABLE + "@(\\d+)$");
@@ -126,9 +128,22 @@ public final class LakeEditions {
 
     /** As {@link #append}, with the files the commit wrote: the data file and the table format's commit files. */
     public Appended appendFiles(UUID libraryId, Map<String, Object> document) {
-        Object id = document.get("card_id");
-        if (!(id instanceof String) || ((String) id).isBlank()) {
-            throw new IllegalArgumentException("an Edition row needs its card_id");
+        return appendFiles(libraryId, List.of(document));
+    }
+
+    /**
+     * Several Editions in one commit (a group commit): one data file and one log entry for them all, so the table's log and its
+     * checkpoints grow with the commits, not with every Edition. Every row has its own card_id.
+     */
+    public Appended appendFiles(UUID libraryId, List<Map<String, Object>> documents) {
+        if (documents.isEmpty()) {
+            throw new IllegalArgumentException("nothing to append");
+        }
+        for (Map<String, Object> document : documents) {
+            Object id = document.get("card_id");
+            if (!(id instanceof String) || ((String) id).isBlank()) {
+                throw new IllegalArgumentException("an Edition row needs its card_id");
+            }
         }
         Path dir = null;
         try {
@@ -136,7 +151,11 @@ public final class LakeEditions {
             dir = Files.createTempDirectory(work, "edition-");
             LocalDate day = LocalDate.now(ZoneOffset.UTC);
             Path rows = dir.resolve(TABLE + "." + day + ".jsonl");
-            Files.writeString(rows, JSON.writeValueAsString(document) + "\n", StandardCharsets.UTF_8);
+            StringBuilder lines = new StringBuilder();
+            for (Map<String, Object> document : documents) {
+                lines.append(JSON.writeValueAsString(document)).append('\n');
+            }
+            Files.writeString(rows, lines, StandardCharsets.UTF_8);
             Path config = dir.resolve("load.yaml");
             Files.writeString(config, """
                     source:
@@ -147,7 +166,9 @@ public final class LakeEditions {
                       domain: %s
                       kind: %s
                       mode: append
-                    """.formatted(String.join(", ", PROMOTED), format, domainOf(libraryId), TABLE), StandardCharsets.UTF_8);
+                    %s""".formatted(String.join(", ", PROMOTED), format, domainOf(libraryId), TABLE,
+                    // a checkpoint every 100 commits, not Delta's 10: each one lists every file, so frequent ones grow the log quadratically
+                    "delta".equals(format) ? "  properties:\n    delta.checkpointInterval: \"" + CHECKPOINT_INTERVAL + "\"\n" : ""), StandardCharsets.UTF_8);
             Path summary = dir.resolve("summary.json");
             ByteArrayOutputStream said = new ByteArrayOutputStream();
             int rc;

@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.IntFunction;
@@ -144,6 +145,142 @@ public final class PgEditions {
             return n.cardId();
         });
         return card(id).orElseThrow();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------- group commit
+
+    /**
+     * One Edition waiting for its Library's next group commit. {@link #row} is called under the Library's lock with the Edition's version
+     * (seal and sign there); {@link #card} after the lake took the whole group, with what the lake said.
+     */
+    public interface Grouped {
+        /** About how many bytes the Edition's row holds (a group stays under {@link #GROUP_BYTES}). */
+        long bytes();
+
+        void row(int version);
+
+        NewCard card(Object lake);
+    }
+
+    /** At most this many Editions, and about this many bytes, share one lake commit. */
+    public static final int GROUP_EDITIONS = 200;
+    public static final long GROUP_BYTES = 64L * 1024 * 1024;
+
+    private record Waiting(Volume volume, Grouped g, AfterCard after, java.util.concurrent.CompletableFuture<Card> done) {
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, java.util.concurrent.ConcurrentLinkedQueue<Waiting>> QUEUES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * As {@link #commit(Volume, IntFunction, AfterCard)}, but Editions arriving together for one Library share one lake commit: the
+     * first in line commits at once with whatever is waiting (alone, when it is quiet); those that arrive meanwhile go in the next
+     * group. {@code lake} appends the group's rows (each {@link Grouped} as its caller made it) and returns what each card records.
+     * Each Edition's card and {@code after} are kept under their own savepoint: one that fails (a duplicate key) fails alone.
+     */
+    public Card commitGrouped(Volume volume, Grouped g, AfterCard after, java.util.function.Function<List<Grouped>, Object> lake) {
+        Waiting w = new Waiting(volume, g, after, new java.util.concurrent.CompletableFuture<>());
+        QUEUES.computeIfAbsent(volume.libraryId(), k -> new java.util.concurrent.ConcurrentLinkedQueue<>()).add(w);
+        java.util.concurrent.locks.ReentrantLock local = LOCAL.computeIfAbsent(volume.libraryId(), k -> new java.util.concurrent.locks.ReentrantLock(true));
+        while (!w.done().isDone()) {                                    // a turn commits the next group, which may not yet hold ours
+            local.lock();
+            try {
+                if (!w.done().isDone()) {
+                    commitGroup(volume.libraryId(), lake);
+                }
+            } finally {
+                local.unlock();
+            }
+        }
+        try {
+            return w.done().join();
+        } catch (java.util.concurrent.CompletionException e) {
+            if (e.getCause() instanceof RuntimeException r) {
+                throw r;
+            }
+            throw new IllegalStateException(e.getCause());
+        }
+    }
+
+    private void commitGroup(UUID libraryId, java.util.function.Function<List<Grouped>, Object> lake) {
+        var queue = QUEUES.get(libraryId);
+        List<Waiting> group = new ArrayList<>();
+        long bytes = 0;
+        for (Waiting next = queue.peek(); next != null && group.size() < GROUP_EDITIONS && (group.isEmpty() || bytes + next.g().bytes() <= GROUP_BYTES);
+                next = queue.peek()) {
+            group.add(queue.poll());
+            bytes += next.g().bytes();
+        }
+        Map<Waiting, RuntimeException> failed = new java.util.LinkedHashMap<>();
+        Map<Waiting, UUID> made = new java.util.LinkedHashMap<>();
+        try {
+            tx(c -> {
+                try (PreparedStatement lock = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended('suci-lake-editions:' || ?, 0))")) {
+                    bind(lock, libraryId.toString());
+                    lock.execute();
+                }
+                Map<UUID, Integer> next = new java.util.HashMap<>();
+                List<Waiting> sealed = new ArrayList<>();
+                for (Waiting w : group) {
+                    UUID vol = w.volume().nodeId();
+                    if (!next.containsKey(vol)) {
+                        try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(MAX(version_num), 0) + 1 FROM catalog_cards WHERE volume_node_id = ?")) {
+                            bind(ps, vol);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                rs.next();
+                                next.put(vol, rs.getInt(1));
+                            }
+                        }
+                    }
+                    try {
+                        w.g().row(next.get(vol));                       // sealed and signed as this version
+                        next.merge(vol, 1, Integer::sum);
+                        sealed.add(w);
+                    } catch (RuntimeException e) {
+                        failed.put(w, e);
+                    }
+                }
+                if (sealed.isEmpty()) {
+                    return null;
+                }
+                Object said = lake.apply(sealed.stream().map(Waiting::g).toList());   // one commit for the group; if it fails, all do
+                for (Waiting w : sealed) {
+                    java.sql.Savepoint sp = c.setSavepoint();
+                    try {
+                        NewCard n = w.g().card(said);
+                        try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_cards (card_id, volume_node_id, version_num, edition_dn, effective_at, expires_at, sha256, "
+                                + "signature, signing_key_id, signed_manifest, protection, key_id, lake_format, lake_snapshot_ref, classification, edition_graph_uri, "
+                                + "collected_meta, lake_protection, retain_until, lake_files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?::jsonb)")) {
+                            bind(ps, n.cardId(), w.volume().nodeId(), versionOf(n.editionDn()), n.editionDn(), ts(n.effectiveAt()), ts(n.expiresAt()), n.sha256(),
+                                    n.signature(), n.signingKeyId(), n.signedManifest(), n.protection(), n.keyId(), n.lakeFormat(), n.lakeSnapshotRef(),
+                                    n.classification(), n.editionGraphUri(), n.collectedMetaJson(), n.lakeProtection(), ts(n.retainUntil()), n.lakeFilesJson());
+                            ps.executeUpdate();
+                        }
+                        w.after().run(c, n);
+                        c.releaseSavepoint(sp);
+                        made.put(w, n.cardId());
+                    } catch (SQLException | RuntimeException e) {
+                        c.rollback(sp);
+                        failed.put(w, e instanceof RuntimeException r ? r : new IllegalStateException("Edition catalogue failed: " + e.getMessage(), e));
+                    }
+                }
+                return null;
+            });
+        } catch (RuntimeException e) {
+            for (Waiting w : group) {
+                if (!failed.containsKey(w)) {
+                    w.done().completeExceptionally(e);                  // the group's transaction or its lake commit failed: so did each
+                }
+            }
+            failed.forEach((w, x) -> w.done().completeExceptionally(x));
+            return;
+        }
+        failed.forEach((w, x) -> w.done().completeExceptionally(x));
+        made.forEach((w, id) -> w.done().complete(card(id).orElseThrow()));
+    }
+
+    private static int versionOf(String editionDn) {
+        return Integer.parseInt(editionDn.substring(editionDn.lastIndexOf('@') + 1));
     }
 
     /** A card as its chain link covers it (the fields in the order catalog_card_link joins them). */

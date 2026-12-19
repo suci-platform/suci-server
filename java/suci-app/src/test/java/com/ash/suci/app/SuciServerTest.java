@@ -609,7 +609,8 @@ class SuciServerTest {
             org.junit.jupiter.api.Assertions.assertEquals("VERIFIED", verify("cora", e.get("cardId").asText()).get("verdict").asText());
         }
         pool.shutdown();
-        org.junit.jupiter.api.Assertions.assertEquals(6, lakeRefs.size(), "one lake commit per Edition: " + lakeRefs);
+        // Editions arriving together share a lake commit (group commit): never more commits than Editions, each still its own row
+        org.junit.jupiter.api.Assertions.assertTrue(lakeRefs.size() >= 1 && lakeRefs.size() <= 6, "lake commits: " + lakeRefs);
         org.junit.jupiter.api.Assertions.assertTrue(versions.size() == 6, "no version taken twice: " + versions);
     }
 
@@ -766,10 +767,15 @@ class SuciServerTest {
         // the Edition's lake files were recorded and made read-only
         var card = json.readTree(mvc.perform(get("/api/v1/editions/" + a.get("cardId").asText() + "/verify").header("Authorization", bearer("aud")))
                 .andReturn().getResponse().getContentAsString());
-        java.nio.file.Path data;
-        try (var files = java.nio.file.Files.walk(lakeRoot)) {
-            data = files.filter(f -> f.toString().endsWith(".parquet")).filter(f -> !java.nio.file.Files.isWritable(f)).findFirst().orElseThrow();
+        java.nio.file.Path data;                                          // the data file this Edition's card records (others share it)
+        try (Connection db = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = db.createStatement();
+             java.sql.ResultSet rs = st.executeQuery("SELECT f->>'path' FROM suci.catalog_cards, jsonb_array_elements(lake_files) f WHERE card_id = '"
+                     + a.get("cardId").asText() + "' AND f->>'path' LIKE '%.parquet'")) {
+            rs.next();
+            data = lakeRoot.resolve(rs.getString(1));
         }
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.isWritable(data), "made read-only");
         org.junit.jupiter.api.Assertions.assertNotNull(card);
 
         // 1. a card changed by a DBA no longer matches its link

@@ -89,6 +89,51 @@ public final class EditionService {
         this.clock = clock;
     }
 
+    /** One Edition of a group commit: what {@code row(version)} made, kept for its card. */
+    private abstract static class Pending implements PgEditions.Grouped {
+        Map<String, Object> row;
+        String editionDn, manifest;
+        byte[] signature;
+        Instant retainUntil;
+        boolean objectLocked;
+    }
+
+    /** What the lake said of a group's commit: its version, and its files (each with size and hash) as every card of it records them. */
+    private record Committed(long version, String filesJson) {
+    }
+
+    /**
+     * A group's single lake commit. The data file holds every Edition of the group, so it is protected for the longest retention any
+     * of them needs (Object Lock), or made read-only on a folder.
+     */
+    private Committed commitToLake(UUID libraryId, List<PgEditions.Grouped> group) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Instant retain = null;
+        boolean anyLock = false;
+        for (PgEditions.Grouped g : group) {
+            Pending p = (Pending) g;
+            rows.add(p.row);
+            anyLock |= p.objectLocked;
+            if (p.retainUntil != null && (retain == null || p.retainUntil.isAfter(retain))) {
+                retain = p.retainUntil;
+            }
+        }
+        LakeEditions.Appended appended = lake.appendFiles(libraryId, rows);
+        List<Map<String, Object>> lakeFiles = new ArrayList<>();
+        for (String f : appended.files()) {
+            LakeFiles.Facts facts = lake.files().facts(f).orElseThrow(() -> new LakeEditionException("the lake did not keep " + f));
+            Map<String, Object> lf = new LinkedHashMap<>();
+            lf.put("path", f);
+            lf.put("bytes", facts.bytes());
+            lf.put("sha256", facts.sha256());
+            lakeFiles.add(lf);
+        }
+        if (anyLock || lake.files() instanceof LakeFiles.Local) {
+            lake.files().protect(appended.files(), anyLock ? retain : null);      // locked in the store, or read-only on a folder
+        }
+        return new Committed(appended.version(), json(lakeFiles));
+    }
+
     /** What the lake's store enforces (looked at again every five minutes). */
     public LakeFiles.StoreLock storeLock() {
         Instant now = clock.instant();
@@ -178,76 +223,84 @@ public final class EditionService {
             // the data key is made before the Library's lock is taken: nothing under the lock waits for another database connection
             EditionKey key = protection == Protection.NONE ? null
                     : u.personalData() ? keys.subjectKey(u.subject().strip(), at) : keys.newEditionKey(at);
-            return editions.commit(volume, version -> {
-                String dn = at + "@" + version;
-                byte[] stored = key == null ? u.content() : Envelope.seal(key.dataKey(), u.content(), aad(dn, key.keyId()));
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("v", 1);
-                m.put("card", cardId.toString());
-                m.put("edition", dn);
-                m.put("volume", at.toString());
-                m.put("version", version);
-                m.put("sha256", sha256);
-                m.put("storedSha256", sha256(stored));
-                m.put("size", (long) u.content().length);
-                m.put("contentType", blankToNull(u.contentType()));
-                m.put("fileName", blankToNull(u.fileName()));
-                m.put("protection", protection.name());
-                m.put("key", key == null ? null : key.keyId());
-                m.put("effectiveAt", u.effectiveAt() == null ? null : u.effectiveAt().toString());
-                m.put("expiresAt", u.expiresAt() == null ? null : u.expiresAt().toString());
-                m.put("classification", classification);
-                m.put("acquiredBy", who);
-                Instant signedAt = clock.instant();
-                // a whole second after: the store keeps retention to the second, and never before what the policy requires
-                Instant retainUntil = objectLock ? signedAt.plus(Duration.ofDays(writeProtection.retainDays())).truncatedTo(ChronoUnit.SECONDS).plusSeconds(1) : null;
-                m.put("lakeProtection", writeProtection.mode().name());
-                m.put("retainUntil", retainUntil == null ? null : retainUntil.toString());
-                m.put("signedAt", signedAt.toString());
-                m.put("signedBy", nodeId);
-                m.put("signingKey", signer.keyId());
-                String manifest = Canonical.json(m);
-                byte[] signature = signer.sign(PURPOSE, manifest.getBytes(StandardCharsets.UTF_8));
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("card_id", cardId.toString());
-                row.put("edition_dn", dn);
-                row.put("volume", at.toString());
-                row.put("version_num", version);
-                row.put("sha256", sha256);
-                row.put("protection", protection.name());
-                row.put("key_id", key == null ? null : key.keyId());
-                row.put("manifest", manifest);
-                row.put("signature", Base64.getEncoder().encodeToString(signature));
-                row.put("payload", Base64.getEncoder().encodeToString(stored));
-                LakeEditions.Appended appended = lake.appendFiles(volume.libraryId(), row);
-                long lakeVersion = appended.version();
-                List<Map<String, Object>> lakeFiles = new ArrayList<>();
-                for (String f : appended.files()) {
-                    LakeFiles.Facts facts = lake.files().facts(f).orElseThrow(() -> new LakeEditionException("the lake did not keep " + f));
-                    Map<String, Object> lf = new LinkedHashMap<>();
-                    lf.put("path", f);
-                    lf.put("bytes", facts.bytes());
-                    lf.put("sha256", facts.sha256());
-                    lakeFiles.add(lf);
+            final EditionKey k = key;
+            final String cls = classification;
+            final Protection prot = protection;
+            final var wp = writeProtection;
+            final boolean lock = objectLock;
+            final String sha = sha256;
+            PgEditions.Grouped pending = new Pending() {
+                @Override
+                public long bytes() {
+                    return u.content().length * 4L / 3 + 8192;           // base64 of the document, and its manifest
                 }
-                if (objectLock || lake.files() instanceof LakeFiles.Local) {
-                    lake.files().protect(appended.files(), retainUntil);      // locked in the store, or read-only on a folder
+
+                @Override
+                public void row(int version) {
+                    String dn = at + "@" + version;
+                    byte[] stored = k == null ? u.content() : Envelope.seal(k.dataKey(), u.content(), aad(dn, k.keyId()));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("v", 1);
+                    m.put("card", cardId.toString());
+                    m.put("edition", dn);
+                    m.put("volume", at.toString());
+                    m.put("version", version);
+                    m.put("sha256", sha);
+                    m.put("storedSha256", sha256(stored));
+                    m.put("size", (long) u.content().length);
+                    m.put("contentType", blankToNull(u.contentType()));
+                    m.put("fileName", blankToNull(u.fileName()));
+                    m.put("protection", prot.name());
+                    m.put("key", k == null ? null : k.keyId());
+                    m.put("effectiveAt", u.effectiveAt() == null ? null : u.effectiveAt().toString());
+                    m.put("expiresAt", u.expiresAt() == null ? null : u.expiresAt().toString());
+                    m.put("classification", cls);
+                    m.put("acquiredBy", who);
+                    Instant signedAt = clock.instant();
+                    // a whole second after: the store keeps retention to the second, and never before what the policy requires
+                    retainUntil = lock ? signedAt.plus(Duration.ofDays(wp.retainDays())).truncatedTo(ChronoUnit.SECONDS).plusSeconds(1) : null;
+                    objectLocked = lock;
+                    m.put("lakeProtection", wp.mode().name());
+                    m.put("retainUntil", retainUntil == null ? null : retainUntil.toString());
+                    m.put("signedAt", signedAt.toString());
+                    m.put("signedBy", nodeId);
+                    m.put("signingKey", signer.keyId());
+                    manifest = Canonical.json(m);
+                    signature = signer.sign(PURPOSE, manifest.getBytes(StandardCharsets.UTF_8));
+                    editionDn = dn;
+                    row = new LinkedHashMap<>();
+                    row.put("card_id", cardId.toString());
+                    row.put("edition_dn", dn);
+                    row.put("volume", at.toString());
+                    row.put("version_num", version);
+                    row.put("sha256", sha);
+                    row.put("protection", prot.name());
+                    row.put("key_id", k == null ? null : k.keyId());
+                    row.put("manifest", manifest);
+                    row.put("signature", Base64.getEncoder().encodeToString(signature));
+                    row.put("payload", Base64.getEncoder().encodeToString(stored));
                 }
-                String meta;
-                try {
-                    Map<String, Object> collected = new LinkedHashMap<>();
-                    collected.put("fileName", blankToNull(u.fileName()));
-                    collected.put("contentType", blankToNull(u.contentType()));
-                    collected.put("size", u.content().length);
-                    collected.put("acquiredBy", who);
-                    meta = JSON.writeValueAsString(collected);
-                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-                    throw new IllegalStateException(e);
+
+                @Override
+                public PgEditions.NewCard card(Object lakeSaid) {
+                    Committed c = (Committed) lakeSaid;
+                    String meta;
+                    try {
+                        Map<String, Object> collected = new LinkedHashMap<>();
+                        collected.put("fileName", blankToNull(u.fileName()));
+                        collected.put("contentType", blankToNull(u.contentType()));
+                        collected.put("size", u.content().length);
+                        collected.put("acquiredBy", who);
+                        meta = JSON.writeValueAsString(collected);
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return new PgEditions.NewCard(cardId, editionDn, u.effectiveAt(), u.expiresAt(), sha, signature, signer.keyId(), manifest,
+                            prot.name(), k == null ? null : k.keyId(), lake.format(), LakeEditions.ref(volume.libraryId(), c.version()),
+                            cls, graphUri(editionDn), meta, wp.mode().name(), retainUntil, c.filesJson());
                 }
-                return new PgEditions.NewCard(cardId, dn, u.effectiveAt(), u.expiresAt(), sha256, signature, signer.keyId(), manifest,
-                        protection.name(), key == null ? null : key.keyId(), lake.format(), LakeEditions.ref(volume.libraryId(), lakeVersion),
-                        classification, graphUri(dn), meta, writeProtection.mode().name(), retainUntil, json(lakeFiles));
-            }, after);
+            };
+            return editions.commitGrouped(volume, pending, after, group -> commitToLake(volume.libraryId(), group));
         } catch (KeyException e) {
             throw new SuciException(ErrorCode.UNAVAILABLE, "the Edition's key could not be made: " + e.getMessage());
         } catch (LakeEditionException e) {

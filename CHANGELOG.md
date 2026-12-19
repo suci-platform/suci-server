@@ -66,6 +66,11 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Group commit to the lake**: Editions arriving together for one Library share one lake commit (the first in line commits at once
+  with whatever is waiting; up to 200 Editions or 64 MiB), each with its own version, signature, card and savepoint, so one that fails
+  fails alone. New Delta tables checkpoint every 100 commits, not 10. Before, every Edition was its own commit and Delta wrote a
+  checkpoint listing every file each 10 commits: at a million Editions about a terabyte of checkpoints, and 41 Editions/s with 15
+  cores busy. A shared data file is protected for the longest retention any of its Editions needs.
 - **No files in /tmp**: `bin/suci-server` starts a node with its own temp folder (`SUCI_TEMP_DIR`, else `<SUCI_HOME>/tmp`), as does
   the container; Tomcat's base and document root go there even without it; tests keep temporary files in `target/` and the server
   test removes its home (a build left a lake in /tmp each run).
