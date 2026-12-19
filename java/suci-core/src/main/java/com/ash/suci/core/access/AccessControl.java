@@ -32,8 +32,27 @@ public interface AccessControl {
     /** Ends an ACL line at {@code validTo}, recording who and why. */
     void endGrant(UUID aclId, Instant validTo, String by, String reason);
 
-    /** Assigns a role over a subtree. Refused when it conflicts with a role the principal holds over an overlapping subtree (separation of duties). */
+    /**
+     * Assigns a role over a subtree ({@code scope}; null for the whole installation). Refused when it conflicts with a role the principal
+     * holds over an overlapping subtree (separation of duties), and when {@code grantedBy} is the principal: no one grants themselves a
+     * role; that is {@link #proposeRole} and a second person's {@link #approveRole} (four eyes). Who may grant which level is the caller's rule.
+     */
     RoleAssignment assignRole(String principalId, String roleId, CallNumber scope, Instant validFrom, String grantedBy);
+
+    /** Records a proposed role assignment (admin_changes, kind role.assign) for a second person to approve; returns the change id. */
+    UUID proposeRole(String principalId, String roleId, CallNumber scope, String reason, String proposedBy);
+
+    /** Approves and applies a proposed role assignment. Refused for its proposer and for the person receiving the role (four eyes). */
+    RoleAssignment approveRole(UUID changeId, String approvedBy);
+
+    /** A role's level: NODE (held at any node, granted by role.assign there) or PLATFORM (granted only with role.manage). */
+    RoleLevel roleLevel(String roleId);
+
+    /** The roles the principal holds over the node at that point (directly or through a group). */
+    Set<String> rolesAt(String principalId, CallNumber node, AsOf asOf);
+
+    /** Who holds the role (directly) at that point. */
+    Set<String> holders(String roleId, AsOf asOf);
 
     /** Ends a role assignment at {@code validTo}. */
     void endRole(UUID assignmentId, Instant validTo, String by);

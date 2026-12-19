@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.profile;
 
+import com.ash.suci.core.access.AccessControl;
+import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.identity.Identities;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -14,14 +17,14 @@ import org.springframework.stereotype.Component;
 /**
  * At start (as Drishti's seed admin and {@code ProductionAccountsCheck}): outside production, creates the first administrator when no account
  * has a password ({@code suchi-dev-admin} / {@code suchi-dev-admin123} unless configured); under production, refuses to start while sign-in is
- * off or that account still signs in with its published password.
+ * off or that account still signs in with its published password, and warns when fewer than two people hold system-admin.
  */
 @Component
 public class IdentitySeed {
 
     private static final Logger LOG = LoggerFactory.getLogger(IdentitySeed.class);
 
-    public IdentitySeed(Environment env, Identities identities, SuciConfig config) {
+    public IdentitySeed(Environment env, Identities identities, SuciConfig config, AccessControl access) {
         if (ProductionProfile.production(env)) {
             List<String> refusals = new ArrayList<>();
             if (!config.auth().enabled()) {
@@ -33,6 +36,11 @@ public class IdentitySeed {
             }
             if (!refusals.isEmpty()) {
                 throw new IllegalStateException(ProductionProfile.message(refusals));
+            }
+            var admins = access.holders("system-admin", AsOf.valid(Instant.now()));
+            if (admins.size() < 2) {          // system-admin holds every right: one person alone is a single point of trust
+                LOG.warn("Production has {} system administrator(s) {}: name at least two, so that no one person holds every right alone "
+                        + "and four-eyes approvals always have a second person", admins.size(), admins);
             }
             return;
         }

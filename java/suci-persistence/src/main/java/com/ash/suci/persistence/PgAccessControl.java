@@ -11,6 +11,7 @@ import com.ash.suci.core.access.Effect;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.access.PrincipalKind;
 import com.ash.suci.core.access.RoleAssignment;
+import com.ash.suci.core.access.RoleLevel;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -131,35 +132,140 @@ public final class PgAccessControl implements AccessControl {
 
     @Override
     public RoleAssignment assignRole(String principalId, String roleId, CallNumber scope, Instant validFrom, String grantedBy) {
+        if (principalId.equals(grantedBy)) {
+            throw new AccessException("four eyes: no one grants a role to themselves; propose it and a second person approves");
+        }
+        return tx(c -> assign(c, principalId, roleId, scope, validFrom, grantedBy, null));
+    }
+
+    @Override
+    public UUID proposeRole(String principalId, String roleId, CallNumber scope, String reason, String proposedBy) {
         return tx(c -> {
-            kind(c, principalId, true);                     // locks the principal: concurrent assignments to it are serialised
-            nodeId(c, scope);
-            try (PreparedStatement ps = c.prepareStatement("SELECT ra.role_id, ra.scope_path::text, rc.reason FROM role_assignments ra "
-                    + "JOIN role_conflicts rc ON (rc.role_a = ? AND rc.role_b = ra.role_id) OR (rc.role_b = ? AND rc.role_a = ra.role_id) "
-                    + "WHERE ra.principal_id = ? AND ra.tx_to IS NULL AND (ra.valid_to IS NULL OR ra.valid_to > ?) "
-                    + "AND (ra.scope_path @> ?::ltree OR ra.scope_path <@ ?::ltree)")) {
-                bind(ps, roleId, roleId, principalId, ts(validFrom), scope.ltree(), scope.ltree());
+            kind(c, principalId, false);
+            roleLevel(c, roleId);
+            if (scope != null) {
+                nodeId(c, scope);
+            }
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('role.assign', "
+                    + "jsonb_build_object('principal', ?::text, 'role', ?::text, 'scope', ?::text), ?, ?) RETURNING change_id")) {
+                bind(ps, principalId, roleId, scope == null ? null : scope.toString(), proposedBy,
+                        reason == null || reason.isBlank() ? "(no reason given)" : reason);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        throw new AccessException("separation of duties: " + principalId + " holds " + rs.getString(1) + " over an overlapping scope; "
-                                + rs.getString(3));
+                    rs.next();
+                    return (UUID) rs.getObject(1);
+                }
+            }
+        });
+    }
+
+    @Override
+    public RoleAssignment approveRole(UUID changeId, String approvedBy) {
+        return tx(c -> {
+            String principal, role, scope, proposer;
+            try (PreparedStatement ps = c.prepareStatement("SELECT payload->>'principal', payload->>'role', payload->>'scope', proposed_by FROM admin_changes "
+                    + "WHERE change_id = ? AND kind = 'role.assign' AND state = 'PROPOSED' FOR UPDATE")) {
+                bind(ps, changeId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new AccessException("no proposed role assignment " + changeId);
+                    }
+                    principal = rs.getString(1);
+                    role = rs.getString(2);
+                    scope = rs.getString(3);
+                    proposer = rs.getString(4);
+                }
+            }
+            if (approvedBy.equals(proposer) || approvedBy.equals(principal)) {
+                throw new AccessException("four eyes: " + approvedBy + (approvedBy.equals(proposer) ? " proposed" : " would receive") + " this role and may not approve it");
+            }
+            RoleAssignment r = assign(c, principal, role, scope == null ? null : CallNumber.parse(scope), Instant.now(), approvedBy, changeId);
+            run(c, "UPDATE admin_changes SET state = 'APPLIED', decided_by = ?, decided_at = now(), applied_at = now() WHERE change_id = ?", approvedBy, changeId);
+            return r;
+        });
+    }
+
+    @Override
+    public RoleLevel roleLevel(String roleId) {
+        return tx(c -> roleLevel(c, roleId));
+    }
+
+    @Override
+    public Set<String> rolesAt(String principalId, CallNumber node, AsOf asOf) {
+        return tx(c -> {
+            Set<String> ids = identities(c, principalId, asOf);
+            Set<String> out = new TreeSet<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT ra.role_id FROM role_assignments ra "
+                    + "WHERE ra.principal_id = ANY(?) AND ra.scope_path @> ?::ltree AND" + AT.formatted("ra"))) {
+                bind(ps, c.createArrayOf("text", ids.toArray()), node.ltree());
+                at(ps, 3, asOf);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getString(1));
                     }
                 }
             }
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) "
-                    + "VALUES (?, ?, ?::ltree, ?, ?) RETURNING assignment_id")) {
-                bind(ps, principalId, roleId, scope.ltree(), ts(validFrom), grantedBy);
+            return out;
+        });
+    }
+
+    @Override
+    public Set<String> holders(String roleId, AsOf asOf) {
+        return tx(c -> {
+            Set<String> out = new TreeSet<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT ra.principal_id FROM role_assignments ra JOIN principals p ON p.principal_id = ra.principal_id "
+                    + "WHERE ra.role_id = ? AND p.active AND" + AT.formatted("ra"))) {
+                ps.setString(1, roleId);
+                at(ps, 2, asOf);
                 try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    return new RoleAssignment((UUID) rs.getObject(1), principalId, roleId, scope, validFrom, null, grantedBy);
+                    while (rs.next()) {
+                        out.add(rs.getString(1));
+                    }
                 }
-            } catch (SQLException e) {
-                if ("23503".equals(e.getSQLState())) {
+            }
+            return out;
+        });
+    }
+
+    private static RoleLevel roleLevel(Connection c, String roleId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT level FROM roles WHERE role_id = ?")) {
+            ps.setString(1, roleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
                     throw new AccessException("no role " + roleId);
                 }
-                throw e;
+                return RoleLevel.valueOf(rs.getString(1));
             }
-        });
+        }
+    }
+
+    private static RoleAssignment assign(Connection c, String principalId, String roleId, CallNumber scope, Instant validFrom, String grantedBy,
+            UUID changeId) throws SQLException {
+        kind(c, principalId, true);                         // locks the principal: concurrent assignments to it are serialised
+        roleLevel(c, roleId);
+        String path = scope == null ? "" : scope.ltree();   // null: the whole installation (the empty path contains every node)
+        if (scope != null) {
+            nodeId(c, scope);
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT ra.role_id, ra.scope_path::text, rc.reason FROM role_assignments ra "
+                + "JOIN role_conflicts rc ON (rc.role_a = ? AND rc.role_b = ra.role_id) OR (rc.role_b = ? AND rc.role_a = ra.role_id) "
+                + "WHERE ra.principal_id = ? AND ra.tx_to IS NULL AND (ra.valid_to IS NULL OR ra.valid_to > ?) "
+                + "AND (ra.scope_path @> ?::ltree OR ra.scope_path <@ ?::ltree)")) {
+            bind(ps, roleId, roleId, principalId, ts(validFrom), path, path);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    throw new AccessException("separation of duties: " + principalId + " holds " + rs.getString(1) + " over an overlapping scope; "
+                            + rs.getString(3));
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by, change_id) "
+                + "VALUES (?, ?, ?::ltree, ?, ?, ?) RETURNING assignment_id")) {
+            bind(ps, principalId, roleId, path, ts(validFrom), grantedBy, changeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return new RoleAssignment((UUID) rs.getObject(1), principalId, roleId, scope, validFrom, null, grantedBy);
+            }
+        }
     }
 
     @Override

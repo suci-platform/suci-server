@@ -67,18 +67,30 @@ class SuciServerTest {
         }
         try (HikariDataSource ds = Database.open(new SuciConfig.Database(url, user, pw, 2), "seed")) {
             CallNumber bank = CallNumber.parse("o=Bank");
-            new PgDirectory(ds).add(bank, NodeType.LIBRARY, "Bank");
+            PgDirectory dir = new PgDirectory(ds);
+            dir.add(bank, NodeType.LIBRARY, "Bank");
+            dir.add(CallNumber.parse("ou=Risk,o=Bank"), NodeType.WING, "Risk");
+            dir.add(CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), NodeType.STACK, "Credit");
+            dir.add(CallNumber.parse("cn=Credit Policy,ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, "Credit Policy");
             PgAccessControl ac = new PgAccessControl(ds);
             ac.addPrincipal("priya", PrincipalKind.USER, "Priya Raman");
             ac.addPrincipal("root", PrincipalKind.USER, "Platform Admin");
             ac.addPrincipal("omar", PrincipalKind.USER, "Omar Haddad");
+            ac.addPrincipal("sys", PrincipalKind.USER, "System Admin");
+            ac.addPrincipal("nina", PrincipalKind.USER, "Nina Wing-Admin");
+            ac.addPrincipal("ted", PrincipalKind.USER, "Ted Newcomer");
+            ac.assignRole("sys", "system-admin", null, Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("nina", "admin", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("omar", "compliance-officer", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("priya", "reader", bank, Instant.now().minusSeconds(60), "setup");
-            ac.assignRole("root", "library-admin", bank, Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("root", "admin", bank, Instant.now().minusSeconds(60), "setup");
             PgIdentities ids = new PgIdentities(ds);
             ids.setPassword("priya", "priya-long-password", false);
             ids.setPassword("root", "root-long-password!", false);
             ids.setPassword("omar", "omar-long-password", false);
+            for (String u : List.of("sys", "nina", "ted")) {
+                ids.setPassword(u, u + "-long-password", false);
+            }
         }
         // the suci.* properties, as a settings file or the environment would give them
         registry.add("suci.node.id", () -> "test-1");
@@ -219,5 +231,59 @@ class SuciServerTest {
         } finally {
             System.clearProperty("suci.graph.provider");
         }
+    }
+
+    static final String VOLUME = "cn=Credit Policy,ou=Credit,ou=Risk,o=Bank";
+
+    static String grant(String principal, String role, String scope) {
+        return "{\"principal\":\"" + principal + "\",\"role\":\"" + role + "\",\"scope\":" + (scope == null ? "null" : "\"" + scope + "\"")
+                + ",\"reason\":\"test\"}";
+    }
+
+    @Test
+    void aWingAdminGrantsNodeRolesInItsWingOnly() throws Exception {
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("nina")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("ted", "writer", "ou=Credit,ou=Risk,o=Bank"))).andExpect(status().isCreated());
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("nina")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("ted", "reader", "o=Bank"))).andExpect(status().isForbidden());                    // outside her Wing
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("nina")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("ted", "system-admin", null))).andExpect(status().isForbidden());                  // a platform role
+        mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("sys")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("ted", "auditor", null))).andExpect(status().isCreated());                         // system-admin may
+    }
+
+    @Test
+    void aRoleForYourselfWaitsForASecondPerson() throws Exception {
+        String body = mvc.perform(post("/api/v1/admin/roles/assignments").header("Authorization", bearer("nina")).contentType(MediaType.APPLICATION_JSON)
+                .content(grant("nina", "reader", "ou=Risk,o=Bank"))).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("PROPOSED")).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).get("changeId").asText();
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("omar"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("APPLIED"));
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isOk());
+    }
+
+    @Test
+    void adminsSeeTheDirectoryNotTheContent() throws Exception {
+        mvc.perform(get("/api/v1/admin/directory").param("under", "ou=Risk,o=Bank").header("Authorization", bearer("root")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].callNumber").value("ou=Risk,o=Bank"))
+                .andExpect(jsonPath("$[1].name").value("Credit")).andExpect(jsonPath("$[0].children").value(1))
+                .andExpect(jsonPath("$[0].extractedMeta").doesNotExist());
+        mvc.perform(get("/api/v1/admin/directory").header("Authorization", bearer("root"))).andExpect(jsonPath("$[0].name").value("Bank"));
+        mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("root"))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void aSystemAdminReadsEverythingAndEveryReadIsFlagged() throws Exception {
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("priya"))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("sys"))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/admin/audit/privileged").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/audit/privileged").header("Authorization", bearer("omar"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reads[*].principal", hasItem("sys")))
+                .andExpect(jsonPath("$.reads[*].principal", not(hasItem("priya"))))
+                .andExpect(jsonPath("$.reads[0].target").value(VOLUME));
     }
 }

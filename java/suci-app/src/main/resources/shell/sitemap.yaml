@@ -24,12 +24,13 @@ menus:
       - {href: /receipts, icon: receipt, label: Answer Receipts, note: Verify and replay, requires: content.read}
   - label: Admin
     items:
+      - {href: /admin/directory, icon: library, label: Directory, note: "Nodes, editions, windows: never what a document says", requires: directory.manage}
       - {href: /admin/people, icon: users, label: People and groups, note: "", requires: role.assign}
-      - {href: /admin/roles, icon: key, label: Roles, note: "Scoped, dated, separated duties", requires: role.manage}
+      - {href: /admin/roles, icon: key, label: Roles, note: "Reader, writer, curator, admin at any node", requires: role.assign}
       - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, as of when", requires: acl.manage}
       - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve}
       - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage}
-      - {href: /admin/audit, icon: audit, label: Audit log, note: "", requires: audit.read}
+      - {href: /admin/audit, icon: audit, label: Audit log, note: "Privileged reads are flagged", requires: audit.read}
       - "-"
       - {href: /admin/cluster, icon: server, label: Cluster, note: "Members, leases, balance", requires: cluster.operate}
 tiles:

@@ -7,6 +7,8 @@ import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.identity.Identities;
 import com.ash.suci.app.settings.SecretFiles;
 import com.ash.suci.persistence.Database;
+import com.ash.suci.persistence.PgAudit;
+import com.ash.suci.persistence.PgCatalog;
 import com.ash.suci.persistence.PgConfigOverrides;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgCluster;
@@ -48,6 +50,16 @@ public class ServerConfiguration {
     @ConditionalOnMissingBean
     AccessControl accessControl(DataSource ds) {
         return new PgAccessControl(ds);
+    }
+
+    @Bean
+    PgAudit audit(DataSource ds, SuciConfig config) {
+        return new PgAudit(ds, config.node().id());
+    }
+
+    @Bean
+    PgCatalog catalog(DataSource ds) {
+        return new PgCatalog(ds);
     }
 
     @Bean

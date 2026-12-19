@@ -63,7 +63,7 @@ class PgAccessControlTest {
         dir.add(MINUTES.parent(), NodeType.STACK, "Minutes");
         dir.add(MINUTES, NodeType.VOLUME, "Board Minutes");
         ac = new PgAccessControl(db.ds);
-        for (String u : List.of("priya", "marc", "elena", "dan", "omar", "kim", "admin", "rita", "walt", "vic", "root-admin")) {
+        for (String u : List.of("priya", "marc", "elena", "dan", "omar", "kim", "admin", "rita", "walt", "vic", "root-admin", "cara", "nina", "nora")) {
             ac.addPrincipal(u, USER, u);
         }
         ac.addPrincipal("analysts", GROUP, "Analysts");
@@ -158,7 +158,7 @@ class PgAccessControlTest {
 
     @Test
     void anAdministratorRoleGivesAdministrationButNoContent() {
-        ac.assignRole("elena", "library-admin", BANK, T0, "admin");
+        ac.assignRole("elena", "admin", BANK, T0, "admin");
         assertTrue(ac.permissionsAt("elena", MINUTES, at(FEB)).contains("acl.manage"));
         assertTrue(ac.scope("elena", READ, at(FEB)).isEmpty(), "administering is not reading");
     }
@@ -190,12 +190,12 @@ class PgAccessControlTest {
         assertTrue(ac.aclLines("priya", at(FEB)).stream().anyMatch(l -> l.node().equals(BOARD) && l.permission() == WRITE));
     }
 
-    /** Owner's rule: a person may hold reader, writer (contributor) or admin at any node of the hierarchy; each covers that node's subtree. */
+    /** Owner's rule: a person may hold reader, writer, curator or admin at any node of the hierarchy; each covers that node's subtree. */
     @Test
     void readerWriterAndAdminRolesAtAnyLevel() {
         ac.assignRole("rita", "reader", MINUTES, T0, "admin");                  // a Volume
-        ac.assignRole("walt", "contributor", CREDIT, T0, "admin");              // a Stack
-        ac.assignRole("vic", "wing-admin", RISK, T0, "admin");                  // a Wing
+        ac.assignRole("walt", "writer", CREDIT, T0, "admin");              // a Stack
+        ac.assignRole("vic", "admin", RISK, T0, "admin");                  // a Wing
         AsOf now = at(T0.plusSeconds(10));                                       // known after the assignments were recorded
         assertTrue(ac.can("rita", READ, MINUTES, now));
         assertFalse(ac.can("rita", READ, POLICY, now), "only its own subtree");
@@ -215,5 +215,39 @@ class PgAccessControlTest {
             assertTrue(ac.can("root-admin", CURATE, n, now), "curate (so write and read) at " + n);
             assertTrue(ac.permissionsAt("root-admin", n, now).containsAll(List.of("acl.manage", "role.assign", "keys.manage", "cluster.operate", "audit.read")));
         }
+    }
+
+    @Test
+    void eachNodeRoleIncludesTheOneBeforeAndAdminReadsNothing() {
+        AsOf now;
+        ac.assignRole("cara", "curator", RISK, T0, "admin");
+        ac.assignRole("nina", "admin", RISK, T0, "admin");
+        now = at(T0.plusSeconds(10));
+        assertTrue(ac.can("cara", READ, POLICY, now) && ac.can("cara", WRITE, POLICY, now) && ac.can("cara", CURATE, POLICY, now));
+        assertFalse(ac.can("nina", READ, POLICY, now), "an admin manages without reading (need-to-know)");
+        assertEquals(com.ash.suci.core.access.RoleLevel.NODE, ac.roleLevel("admin"));
+        assertEquals(com.ash.suci.core.access.RoleLevel.PLATFORM, ac.roleLevel("system-admin"));
+        assertEquals(java.util.Set.of("admin"), ac.rolesAt("nina", POLICY, now));
+    }
+
+    @Test
+    void noOneGrantsThemselvesARoleASecondPersonApproves() {
+        assertThrows(AccessException.class, () -> ac.assignRole("nora", "reader", RISK, T0, "nora"), "four eyes");
+        java.util.UUID change = ac.proposeRole("nora", "reader", RISK, "needs to read the Risk policies", "nora");
+        assertThrows(AccessException.class, () -> ac.approveRole(change, "nora"), "not the proposer");
+        java.util.UUID forOther = ac.proposeRole("cara", "reader", RISK, "x", "nora");
+        assertThrows(AccessException.class, () -> ac.approveRole(forOther, "cara"), "not the person receiving it");
+        RoleAssignment r = ac.approveRole(change, "omar");
+        assertEquals("omar", r.grantedBy());
+        assertTrue(ac.can("nora", READ, POLICY, at(Instant.now().plusSeconds(1))));
+        assertThrows(AccessException.class, () -> ac.approveRole(change, "omar"), "applied once");
+    }
+
+    @Test
+    void anInstallationWideRoleAndItsHolders() {
+        ac.assignRole("root-admin", "system-admin", null, T0, "admin");
+        AsOf now = at(T0.plusSeconds(10));
+        assertTrue(ac.holders("system-admin", now).contains("root-admin"));
+        assertTrue(ac.can("root-admin", CURATE, MINUTES, now));
     }
 }

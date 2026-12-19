@@ -41,6 +41,20 @@
   The development administrator is now system-admin alone. Roles at any node (reader, contributor, wing-admin, ...) covering that node's
   subtree are pinned by tests. Fixed: a role over the whole installation (the empty path, as the seed admin holds) now reaches every
   Library in the Library Card scope.
+- Schema 0.8.0, **roles as the owner set them**:
+  - **Node roles** at any node, covering its subtree: `reader` < `writer` < `curator` (each includes the one before) and `admin`
+    (manages the subtree; reads no content unless also given a content role). `library-admin`, `wing-admin` and `contributor` are gone.
+    Whoever holds `role.assign` over a node grants node roles there.
+  - **Platform roles**: `system-admin`, `auditor`, `compliance-officer`, `key-custodian`, `examiner`, `agent`; granted only with `role.manage`.
+  - **Four eyes**: no one grants a role to themselves (`role_assignments` CHECK as well). `POST /api/v1/admin/roles/assignments` for
+    yourself records a proposal; `POST /api/v1/admin/roles/changes/{id}/approve` by someone with `change.approve` who is neither the
+    proposer nor the receiver.
+  - **Need-to-know**: `GET /api/v1/admin/directory` (needs `directory.manage` at the node) shows nodes, editions, windows, protection and
+    classification, never extracted metadata. Content (`GET /api/v1/catalog/editions?volume=`) needs the Library Card; readers see the
+    visible edition, curators every edition.
+  - **Privileged reads**: every content read is in the audit log; a read by a system-admin is flagged (`audit_log.privileged`) and listed at
+    `GET /api/v1/admin/audit/privileged` for compliance officers and auditors.
+  - Production warns when fewer than two people hold system-admin.
 - Example settings files: `config/settings.examples/{base,dev,secrets}.ini`.
 - The compiler keeps parameter names (`-parameters`), as Spring Boot's own parent does.
 

@@ -41,7 +41,7 @@ class PgIdentitiesTest {
         ac.addPrincipal("team", GROUP, "Team");
         Instant past = Instant.now().minusSeconds(60);
         ac.assignRole("priya", "reader", bank, past, "setup");
-        ac.assignRole("root", "library-admin", bank, past, "setup");
+        ac.assignRole("root", "admin", bank, past, "setup");
         ids = new PgIdentities(db.ds);
         ids.setPassword("priya", "priya-long-password", false);
         ids.setPassword("root", "root-long-password!", true);
@@ -62,7 +62,7 @@ class PgIdentitiesTest {
         assertEquals(List.of("content.read"), p.powers());
         assertFalse(p.admin());
         UserProfile r = ids.verify("root", "root-long-password!").orElseThrow();
-        assertTrue(r.admin(), "library-admin holds ADMIN-area permissions");
+        assertTrue(r.admin(), "admin holds ADMIN-area permissions");
         assertTrue(r.mustChangePassword());
     }
 

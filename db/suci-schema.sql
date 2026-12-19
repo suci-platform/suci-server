@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.7.0');
+INSERT INTO schema_info (version) VALUES ('0.8.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -103,9 +103,16 @@ INSERT INTO permissions VALUES
   ('audit.read','AUDIT','Search and export the audit log'),
   ('exam.host','AUDIT','Open and run an Exam Room');
 
+-- Roles come in two levels (the owner's model):
+--   NODE roles are held at any node of the hierarchy (Library, Wing, Stack or Volume) and cover its subtree. Each includes the one before:
+--     reader < writer < curator. admin manages the subtree (nodes, Library Cards, who holds which node role) but reads no content
+--     unless also given a content role (need-to-know). Whoever holds role.assign over a node may grant NODE roles there.
+--   PLATFORM roles run, audit or protect the installation; only a holder of role.manage (system-admin) may grant them.
+-- No one grants a role to themselves: that goes through admin_changes (kind role.assign) and a second person approves (four eyes).
 CREATE TABLE roles (
-  role_id       TEXT PRIMARY KEY,                     -- e.g. wing-admin, curator, auditor
+  role_id       TEXT PRIMARY KEY,                     -- e.g. reader, writer, curator, admin, system-admin
   display_name  TEXT NOT NULL,
+  level         TEXT NOT NULL CHECK (level IN ('NODE','PLATFORM')),
   built_in      BOOLEAN NOT NULL DEFAULT FALSE,
   description   TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -115,24 +122,22 @@ CREATE TABLE role_permissions (
   permission    TEXT NOT NULL REFERENCES permissions(permission),
   PRIMARY KEY (role_id, permission));
 
-INSERT INTO roles (role_id, display_name, built_in, description) VALUES
-  ('system-admin','System Administrator',TRUE,'Every right at every node: content and administration (owner''s rule)'),
-  ('library-admin','Library Administrator',TRUE,'Administers one Library'),
-  ('wing-admin','Wing Administrator',TRUE,'Administers a Wing and its subtree'),
-  ('curator','Curator',TRUE,'Curates content in its scope'),
-  ('contributor','Contributor',TRUE,'Adds content in its scope'),
-  ('reader','Reader',TRUE,'Reads content in its scope'),
-  ('auditor','Auditor',TRUE,'Reads the audit log'),
-  ('compliance-officer','Compliance Officer',TRUE,'Holds, retention, approvals'),
-  ('examiner','Examiner',TRUE,'External examiner in an Exam Room, time-boxed'),
-  ('key-custodian','Key Custodian',TRUE,'Key custody and crypto-shredding'),
-  ('agent','Agent',TRUE,'An AI agent; acts within the intersection with its principal');
+INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES
+  ('reader','Reader','NODE',TRUE,'Reads content in its subtree'),
+  ('writer','Writer','NODE',TRUE,'Reads and adds content in its subtree'),
+  ('curator','Curator','NODE',TRUE,'Reads, adds and curates content in its subtree'),
+  ('admin','Administrator','NODE',TRUE,'Manages its subtree: nodes, Library Cards, node roles, walls, ontologies; no content unless also granted'),
+  ('system-admin','System Administrator','PLATFORM',TRUE,'Every right at every node: content and administration (owner''s rule); its content reads are flagged in the audit log'),
+  ('auditor','Auditor','PLATFORM',TRUE,'Reads the audit log'),
+  ('compliance-officer','Compliance Officer','PLATFORM',TRUE,'Holds, retention, approvals'),
+  ('key-custodian','Key Custodian','PLATFORM',TRUE,'Key custody and crypto-shredding'),
+  ('examiner','Examiner','PLATFORM',TRUE,'External examiner in an Exam Room, time-boxed'),
+  ('agent','Agent','PLATFORM',TRUE,'An AI agent; acts within the intersection with its principal');
 INSERT INTO role_permissions VALUES
-  ('library-admin','directory.manage'),('library-admin','acl.manage'),('library-admin','role.assign'),('library-admin','wall.manage'),('library-admin','ontology.publish'),
-  ('wing-admin','directory.manage'),('wing-admin','acl.manage'),('wing-admin','role.assign'),
-  ('curator','content.read'),('curator','content.write'),('curator','content.curate'),
-  ('contributor','content.read'),('contributor','content.write'),
   ('reader','content.read'),
+  ('writer','content.read'),('writer','content.write'),
+  ('curator','content.read'),('curator','content.write'),('curator','content.curate'),
+  ('admin','directory.manage'),('admin','acl.manage'),('admin','role.assign'),('admin','wall.manage'),('admin','ontology.publish'),
   ('auditor','audit.read'),
   ('compliance-officer','hold.manage'),('compliance-officer','retention.manage'),('compliance-officer','change.approve'),('compliance-officer','audit.read'),
   ('examiner','content.read'),('examiner','audit.read'),
@@ -150,7 +155,7 @@ CREATE TABLE role_conflicts (
   CHECK (role_a < role_b));
 INSERT INTO role_conflicts VALUES
   ('key-custodian','system-admin','Who runs the platform must not hold the keys'),
-  ('auditor','library-admin','Who administers must not audit themselves'),
+  ('admin','auditor','Who administers must not audit themselves'),
   ('auditor','system-admin','Who runs the platform must not audit themselves');
 
 -- Role assignments: at a Call Number (its subtree), dated, bitemporal
@@ -163,6 +168,7 @@ CREATE TABLE role_assignments (
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   granted_by    TEXT NOT NULL,
   change_id     UUID,                                 -- the approved admin_changes row
+  CHECK (granted_by <> principal_id),                 -- no one grants a role to themselves (four eyes)
   CHECK (valid_to IS NULL OR valid_to > valid_from),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE INDEX role_assignments_principal ON role_assignments (principal_id) WHERE tx_to IS NULL;
@@ -209,8 +215,10 @@ CREATE TABLE audit_log (
   target        TEXT,                                 -- a Call Number, a role, a change id
   outcome       TEXT NOT NULL CHECK (outcome IN ('ALLOWED','DENIED','FAILED')),
   detail        JSONB,
+  privileged    BOOLEAN NOT NULL DEFAULT FALSE,       -- content reached through system-admin: shown to compliance and auditors
   node_id       TEXT NOT NULL);
 CREATE INDEX audit_log_principal ON audit_log (principal_id, at);
+CREATE INDEX audit_log_privileged ON audit_log (at) WHERE privileged;
 
 -- ACLs: an append-only bitemporal history (F-DIR-02, Time Machine)
 CREATE TABLE library_acl_history (
