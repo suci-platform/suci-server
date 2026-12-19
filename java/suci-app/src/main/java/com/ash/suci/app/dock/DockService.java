@@ -4,6 +4,8 @@ package com.ash.suci.app.dock;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.app.tier2.Tier2Client;
+import com.ash.suci.app.tier2.Tier2Step;
 import com.ash.suci.dock.extract.Extract;
 import com.ash.suci.dock.extract.Tier1;
 import com.ash.suci.persistence.PgDock;
@@ -31,8 +33,7 @@ import java.util.UUID;
  * <li>{@code commit}: the Edition, sealed, signed and in the lake (on arrival);</li>
  * <li>{@code resolve}: the ontology bindings in force where the Edition lives, as of its {@code committed_at} (never "now");</li>
  * <li>{@code extract}: Tier 1, deterministic;</li>
- * <li>{@code extract2}: Tier 2 entity mentions; off unless turned on for the subtree (Sprint 9 builds it; until then it records that it
- * was skipped);</li>
+ * <li>{@code extract2}: Tier 2 entity mentions (GLiNER); off unless turned on for the subtree, then it records that it was skipped;</li>
  * <li>{@code validate}: the front matter's data graph against the bound ontologies' SHACL shapes; an Edition that fails goes to the Hold
  * Shelf (the acquisition is HELD, the Edition QUARANTINED, nothing further is queued);</li>
  * <li>{@code graph}: the Edition graph with its provenance, through the graph store's transactional writer, in the step's own
@@ -75,6 +76,7 @@ public final class DockService {
     private volatile Runnable nudge = () -> {
     };
     private volatile Gate gate;
+    private volatile Tier2Step tier2;
 
     public DockService(EditionService editions, PgDock dock, Tier1 tier1, String nodeId) {
         this.editions = editions;
@@ -90,6 +92,11 @@ public final class DockService {
 
     public Gate gate() {
         return gate;
+    }
+
+    /** Wired at start (Tier2Configuration) when a subtree turns Tier 2 on; until then, and elsewhere, the extract2 step is skipped. */
+    public void tier2(Tier2Step step) {
+        this.tier2 = step;
     }
 
     /** Work was queued outside a step (the Hold Shelf): this node's workers look at once. */
@@ -203,7 +210,7 @@ public final class DockService {
                     Gate.resolveDetail(g.resolve(card.volume(), card.committedAt())), c -> {
                     }, next);
             case "extract" -> extract(work, acquisition, card, next);
-            case "extract2" -> skipped(work, acquisition, cardId, "extract2", "tier 2 is off", next);
+            case "extract2" -> extract2(work, acquisition, card, next);
             case "validate" -> validate(g, work, acquisition, card, next);
             case "graph" -> {
                 String validated = dock.stepDetail(cardId, "validate").orElseThrow(() -> new Permanent("the Edition was not validated"));
@@ -252,6 +259,30 @@ public final class DockService {
     private boolean skipped(PgDock.Work work, UUID acquisition, UUID cardId, String step, String why, String next) {
         return dock.finish(work, nodeId, acquisition, cardId, step, json(Map.of("skipped", why)), c -> {
         }, next);
+    }
+
+    /** Tier 2 (Sprint 9): off unless the Edition's subtree turns it on; then the step waits for the worker (retried), so publish waits too. */
+    private boolean extract2(PgDock.Work work, UUID acquisition, PgEditions.Card card, String next) {
+        Tier2Step t = tier2;
+        if (t == null || !t.enabledFor(card.volume())) {
+            return skipped(work, acquisition, card.cardId(), "extract2", "tier 2 is off", next);
+        }
+        EditionService.Opened opened;
+        try {
+            opened = editions.open(card);
+        } catch (SuciException e) {
+            if (e.errorCode() == ErrorCode.INTEGRITY || e.errorCode() == ErrorCode.GONE) {
+                throw new Permanent(e.getMessage());
+            }
+            throw e;
+        }
+        Tier2Step.Done done;
+        try {
+            done = t.run(card, opened.content(), opened.contentType());
+        } catch (Tier2Client.Refused e) {
+            throw new Permanent(e.getMessage());
+        }
+        return dock.finish(work, nodeId, acquisition, card.cardId(), "extract2", done.detailJson(), done.results(), next);
     }
 
     private boolean validate(Gate g, PgDock.Work work, UUID acquisition, PgEditions.Card card, String next) {

@@ -31,6 +31,7 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-shelves</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-mcp</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-eval</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-ml-client</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-admin</artifactId><version>${project.version}</version><scope>test</scope></dependency>
   </dependencies>
   <build>
