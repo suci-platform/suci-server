@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.llm;
+
+import com.ash.suci.llm.LlmGateway.Residency;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Function;
+
+/**
+ * The gateway's settings ({@code suci.llm.*}). Launch settings only: an Admin override row may not set them, because they say where a
+ * passage may be sent. With no provider named the gateway is off everywhere, whatever the policies say.
+ *
+ * <pre>
+ * llm.providers: local-vllm,bank-azure                 # ',' between names, in order of preference; empty: Tier 3 off
+ * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI) or stub (tests only)
+ * llm.provider.local-vllm.residency: local             # local, bank-cloud or external
+ * llm.provider.local-vllm.base-url: http://127.0.0.1:8000/v1
+ * llm.provider.local-vllm.path: /chat/completions      # Azure: /openai/deployments/&lt;name&gt;/chat/completions?api-version=...
+ * llm.provider.local-vllm.model: qwen2.5-7b-instruct
+ * llm.provider.local-vllm.model-digest:                # the digest or pinned version; part of the replay key
+ * llm.provider.local-vllm.api-key-file:                # a file holding the key (never the key itself in a setting)
+ * llm.provider.local-vllm.auth-header: Authorization   # Authorization (sent as Bearer) or api-key (Azure)
+ * llm.provider.local-vllm.seed: true                   # the provider honours a seed
+ * llm.provider.local-vllm.max-tokens: 2048  .concurrency: 4  .cost-in-per-1k: 0  .cost-out-per-1k: 0  .currency:
+ * llm.connect-timeout-seconds: 5  .request-timeout-seconds: 60  .attempts: 3  .backoff-millis: 500
+ * llm.breaker-failures: 5  .breaker-open-seconds: 30  .reservation-seconds: 300
+ * llm.passage-chars: 6000  .max-passages: 64
+ * llm.allow-external: false  .allow-external-signature:  .owner-public-key-file:
+ * </pre>
+ */
+public record LlmSettings(List<Provider> providers, Duration connectTimeout, Duration requestTimeout, int attempts, Duration backoff,
+        int breakerFailures, Duration breakerOpen, Duration reservation, int passageChars, int maxPassages, boolean allowExternal,
+        String allowExternalSignature, String ownerPublicKeyFile) {
+
+    public static final String PREFIX = "suci.llm.";
+    public static final String ALLOW_EXTERNAL = PREFIX + "allow-external";
+
+    /**
+     * One configured provider.
+     *
+     * @param costInPer1k  price of 1,000 request tokens in {@code currency} (zero: free, as a local model is)
+     */
+    public record Provider(String name, String kind, Residency residency, String baseUrl, String path, String model, String modelDigest,
+            String apiKeyFile, String authHeader, boolean seed, int maxTokens, int concurrency, BigDecimal costInPer1k, BigDecimal costOutPer1k,
+            String currency) {
+        public Provider {
+            require(name.matches("[a-z0-9][a-z0-9-]{0,62}"), "a provider name is lower-case letters, digits and '-': " + name);
+            require(kind.equals("openai") || kind.equals("stub"), "llm.provider." + name + ".kind is openai or stub");
+            require(kind.equals("stub") || baseUrl != null && baseUrl.matches("https?://.+"),
+                    "llm.provider." + name + ".base-url is an http or https URL");
+            require(model != null && !model.isBlank(), "llm.provider." + name + ".model is required");
+            require(maxTokens >= 16 && maxTokens <= 32_768, "llm.provider." + name + ".max-tokens must be between 16 and 32768");
+            require(concurrency >= 1 && concurrency <= 256, "llm.provider." + name + ".concurrency must be between 1 and 256");
+            require(costInPer1k.signum() >= 0 && costOutPer1k.signum() >= 0, "llm.provider." + name + " costs are not negative");
+            require(currency == null || currency.isEmpty() || currency.matches("[A-Z]{3}"), "llm.provider." + name + ".currency is ISO 4217");
+            require(authHeader.equals("Authorization") || authHeader.equals("api-key"),
+                    "llm.provider." + name + ".auth-header is Authorization or api-key");
+            currency = currency == null || currency.isEmpty() ? null : currency;
+        }
+
+        /** Whether it costs money: then a cost budget needs its currency. */
+        public boolean priced() {
+            return costInPer1k.signum() > 0 || costOutPer1k.signum() > 0;
+        }
+    }
+
+    public LlmSettings {
+        providers = List.copyOf(providers);
+        require(connectTimeout.toMillis() >= 100, "llm.connect-timeout-seconds is too short");
+        require(requestTimeout.toMillis() >= 100, "llm.request-timeout-seconds is too short");
+        require(attempts >= 1 && attempts <= 10, "llm.attempts must be between 1 and 10");
+        require(breakerFailures >= 1, "llm.breaker-failures must be at least 1");
+        require(passageChars >= 200 && passageChars <= 100_000, "llm.passage-chars must be between 200 and 100000");
+        require(maxPassages >= 1 && maxPassages <= 10_000, "llm.max-passages must be between 1 and 10000");
+        require(reservation.compareTo(requestTimeout) > 0, "llm.reservation-seconds must be longer than a request");
+    }
+
+    /** No provider: Tier 3 is off on this node. */
+    public static LlmSettings off() {
+        return from(k -> null);
+    }
+
+    public boolean enabled() {
+        return !providers.isEmpty();
+    }
+
+    /** From the server's properties ({@code get}: a property's value, or null). */
+    public static LlmSettings from(Function<String, String> get) {
+        List<Provider> providers = new ArrayList<>();
+        for (String name : new LinkedHashSet<>(List.of(opt(get, "providers", "").split(",")))) {
+            name = name.strip();
+            if (name.isEmpty()) {
+                continue;
+            }
+            String p = "provider." + name + ".";
+            providers.add(new Provider(name, opt(get, p + "kind", "openai").toLowerCase(Locale.ROOT), Residency.of(opt(get, p + "residency", "local")),
+                    opt(get, p + "base-url", null), opt(get, p + "path", "/chat/completions"), opt(get, p + "model", null),
+                    opt(get, p + "model-digest", null), opt(get, p + "api-key-file", null), opt(get, p + "auth-header", "Authorization"),
+                    Boolean.parseBoolean(opt(get, p + "seed", "true")), integer(get, p + "max-tokens", 2048), integer(get, p + "concurrency", 4),
+                    decimal(get, p + "cost-in-per-1k"), decimal(get, p + "cost-out-per-1k"), opt(get, p + "currency", null)));
+        }
+        return new LlmSettings(providers, Duration.ofSeconds(integer(get, "connect-timeout-seconds", 5)),
+                Duration.ofSeconds(integer(get, "request-timeout-seconds", 60)), integer(get, "attempts", 3),
+                Duration.ofMillis(integer(get, "backoff-millis", 500)), integer(get, "breaker-failures", 5),
+                Duration.ofSeconds(integer(get, "breaker-open-seconds", 30)), Duration.ofSeconds(integer(get, "reservation-seconds", 300)),
+                integer(get, "passage-chars", 6000), integer(get, "max-passages", 64), Boolean.parseBoolean(opt(get, "allow-external", "false")),
+                opt(get, "allow-external-signature", null), opt(get, "owner-public-key-file", null));
+    }
+
+    /** The providers a passage of residency {@code allowed} may go to, in order of preference. */
+    public List<Provider> within(Residency allowed) {
+        return providers.stream().filter(p -> p.residency().ordinal() <= allowed.ordinal()).toList();
+    }
+
+    /**
+     * What the production profile refuses, each one sentence: the stub (tests only), and any external provider unless the owner signed an
+     * allowance for exactly the external providers configured ({@link ExternalAllowance}). Empty when there is nothing to refuse.
+     */
+    public List<String> productionRefusals() {
+        List<String> out = new ArrayList<>();
+        for (Provider p : providers) {
+            if (p.kind().equals("stub")) {
+                out.add(PREFIX + "provider." + p.name() + " is the stub, which exists for tests");
+            }
+        }
+        List<Provider> external = providers.stream().filter(p -> p.residency() == Residency.EXTERNAL).toList();
+        if (!external.isEmpty()) {
+            String why = ExternalAllowance.refusal(this);
+            if (why != null) {
+                out.add(why);
+            }
+        }
+        return out;
+    }
+
+    private static String opt(Function<String, String> get, String key, String dflt) {
+        String v = get.apply(PREFIX + key);
+        return v == null || v.isBlank() ? dflt : v.strip();
+    }
+
+    private static int integer(Function<String, String> get, String key, int dflt) {
+        String v = opt(get, key, String.valueOf(dflt));
+        try {
+            return Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("llm." + key + " must be a whole number: " + v);
+        }
+    }
+
+    private static BigDecimal decimal(Function<String, String> get, String key) {
+        String v = opt(get, key, "0");
+        try {
+            return new BigDecimal(v);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("llm." + key + " must be a number: " + v);
+        }
+    }
+
+    private static void require(boolean ok, String message) {
+        if (!ok) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+}

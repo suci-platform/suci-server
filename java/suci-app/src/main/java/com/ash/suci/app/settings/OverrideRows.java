@@ -34,7 +34,8 @@ public class OverrideRows implements EnvironmentPostProcessor, Ordered {
     /** Keys a row may never set: where the node and its database are, who may sign in, the profile, and any secret. */
     static final List<String> PROTECTED = List.of("suci.home", "suci.profile", "suci.node.", "suci.database.", "suci.identity.", "suci.auth.", "suci.keys.", "suci.lake.s3.",
             "suci.admin.maker-checker.",                      // turning off the second person is never itself an override row
-            "suci.extract.tier2.");                           // the ML worker's address, its pinned model and plaintext: whom the Dock trusts
+            "suci.extract.tier2.",                            // the ML worker's address, its pinned model and plaintext: whom the Dock trusts
+            "suci.llm.");                                     // where a passage may be sent, and the owner's allowance for external providers
 
     private final Log log;
 

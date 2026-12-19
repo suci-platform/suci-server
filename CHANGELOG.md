@@ -3,6 +3,30 @@
 
 ## Sprint 10
 
+- **Tier 3 language-model gateway (Sprint 10, `suci-llm`).** Language-model extraction, off by default.
+  - **Providers:**
+    - configured, each with a residency class;
+    - OpenAI-compatible (vLLM, llama.cpp, Ollama, Azure OpenAI), plus a stub for tests;
+    - production refuses `external` providers without the owner's signed allowance.
+  - **Policies:**
+    - bitemporal, per subtree; the nearest policy wins;
+    - an MNPI lock turns a whole subtree off;
+    - encrypted (ENVELOPE) Editions go to local providers only;
+    - widening needs maker-checker (`llm.policy.set`).
+  - **Safeguards:**
+    - names and identifiers are redacted before text goes to a non-local provider;
+    - answers must fit a strict JSON Schema, and every extracted span must be found in the document;
+    - prompts use a fixed template and the model gets no tools;
+    - calls run at temperature 0 with a seed.
+  - **Budgets:**
+    - reserved before any call, then settled or released, and swept when a reservation expires;
+    - a spent budget answers 429 with Retry-After;
+    - budget changes need maker-checker (`llm.budget.set`).
+  - **Evidence:** every call is recorded in `llm_calls`, sealed under the Edition key for ENVELOPE Editions, with a per-Edition replay cache and generations.
+  - **New endpoints:**
+    - `POST /api/v1/editions/{id}/extract3`;
+    - `/api/v1/llm/policy`, `/api/v1/llm/policies` and `/api/v1/llm/budgets`;
+    - the `extract3` after-publish job, which writes tier 3 extractions, facts and the slice `urn:kg:tier3/<cardId>`.
 - **Graph explorer (Sprint 10):**
   - `GET /api/v1/graph/neighbourhood` (iri, hops up to 3, limit up to 2,000, under) and `GET /api/v1/graph/expand` (iri, group, cursor, limit). Both run through `GraphQueries`: same scope, agent intersection, limits, audit and errors.
   - Nodes, edges, labels, types, `degreeInScope` and group counts cover only graphs in the caller's scope. A hidden node answers the same 404 as a missing one, and `truncated` and `next` never reflect hidden data.

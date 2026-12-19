@@ -3,6 +3,7 @@ package com.ash.suci.llm;
 
 import com.ash.suci.core.CallNumber;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -12,10 +13,12 @@ import java.util.UUID;
  * lane; this is its contract with the Dock ({@code extract3}) and the API ({@code POST /api/v1/editions/{id}/extract3}, {@code llm.use}).
  *
  * <p>Whatever the implementation, a call goes through these steps in order, and each refusal is recorded in {@code llm_calls} with its
- * status: the policy nearest the Edition's node (off by default; {@code POLICY}), the budgets that cover it, reserved before any network call
- * ({@code OVER_BUDGET}, with when it resets), the replay cache of this Edition only, redaction for any provider that is not local, the
- * provider (no tools, a fixed template, temperature 0), the answer's JSON Schema ({@code INVALID_OUTPUT}) and span grounding (an item whose
- * quoted span is not in the passage verbatim, or whose value is not in its span, is dropped).
+ * status: the policy nearest the Edition's node (off by default; ENVELOPE Editions only {@code local}; {@code POLICY}), the replay cache of
+ * this Edition only (a replay costs nothing, so it is looked up before the budgets), the budgets that cover it, reserved before any network
+ * call ({@code OVER_BUDGET}, with when it resets), redaction for any provider that is not local, the provider (no tools, a fixed template,
+ * temperature 0; {@code TIMEOUT}, {@code PROVIDER_ERROR}, or {@code POLICY} when the model refuses), the answer's JSON Schema
+ * ({@code INVALID_OUTPUT}) and span grounding (an item whose quoted span is not in the passage verbatim, or whose value is not in its
+ * span, is dropped).
  */
 public interface LlmGateway {
 
@@ -64,8 +67,13 @@ public interface LlmGateway {
      * @param promptId      the template in {@code llm_prompts}, at its newest version
      * @param passage       the text the model reads; quoted spans must be found in it verbatim
      * @param outputSchema  the JSON Schema the answer must meet, derived from the bound shapes
+     * @param sealer        the Edition key's sealer for an ENVELOPE Edition (its evidence is sealed, and it may use only {@code local});
+     *                      null for protection NONE
+     * @param sensitive     texts a provider that is not local must never see (Tier 1 identifiers, Tier 2 PERSON mentions)
+     * @param generation    the run this call belongs to; a replayed answer keeps the generation it was recorded in
      */
-    record Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema) {
+    record Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema, Sealer sealer,
+            List<String> sensitive, int generation) {
         public Request {
             Objects.requireNonNull(cardId, "cardId");
             Objects.requireNonNull(at, "at");
@@ -73,6 +81,21 @@ public interface LlmGateway {
             Objects.requireNonNull(promptId, "promptId");
             Objects.requireNonNull(passage, "passage");
             Objects.requireNonNull(outputSchema, "outputSchema");
+            sensitive = sensitive == null ? List.of() : List.copyOf(sensitive);
+            if (generation < 1) {
+                throw new IllegalArgumentException("a generation is counted from 1");
+            }
+        }
+
+        /** A protection NONE request with nothing to redact, in the first generation. */
+        public Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema) {
+            this(cardId, at, principal, promptId, passage, outputSchema, null, List.of(), 1);
+        }
+
+        /** Never prints the passage or the sensitive texts. */
+        @Override
+        public String toString() {
+            return "Request[card=" + cardId + ", at=" + at + ", prompt=" + promptId + ", generation=" + generation + "]";
         }
     }
 
@@ -83,8 +106,18 @@ public interface LlmGateway {
      * @param outputJson the grounded items (JSON), only when {@code status} is OK
      * @param replayed   the answer came from the replay cache
      * @param retryAt    for OVER_BUDGET: when the tightest exhausted budget resets
+     * @param generation the generation of the answer (a replay keeps the recorded one)
+     * @param reason     for a refusal, one plain sentence (never quoting the passage or the answer)
      */
-    record Result(UUID callId, Status status, String outputJson, boolean replayed, Optional<Instant> retryAt) {
+    record Result(UUID callId, Status status, String outputJson, boolean replayed, Optional<Instant> retryAt, int generation, String reason) {
+        public Result(UUID callId, Status status, String outputJson, boolean replayed, Optional<Instant> retryAt) {
+            this(callId, status, outputJson, replayed, retryAt, 0, null);
+        }
+
+        @Override
+        public String toString() {
+            return "Result[" + callId + " " + status + (replayed ? " replayed" : "") + "]";
+        }
     }
 
     /** Whether the policy nearest {@code at} lets Tier 3 run there at all (off by default). */
@@ -102,7 +135,7 @@ public interface LlmGateway {
 
         @Override
         public Result extract(Request request) {
-            return new Result(null, Status.POLICY, null, false, Optional.empty());
+            return new Result(null, Status.POLICY, null, false, Optional.empty(), 0, "Tier 3 is not configured on this node.");
         }
     };
 }
