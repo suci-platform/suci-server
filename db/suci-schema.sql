@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.17.0');
+INSERT INTO schema_info (version) VALUES ('0.17.1');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -597,14 +597,8 @@ $$
                         AND NOT visible_at(w.effective_at, w.expires_at, at))
 $$;
 
--- The current Edition of each Volume: derived from the cards and their events (refreshed, never edited)
-CREATE MATERIALIZED VIEW current_editions AS
-  SELECT DISTINCT ON (c.volume_node_id) c.volume_node_id, c.card_id, c.version_num, c.edition_dn
-  FROM catalog_cards c
-  WHERE NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = c.card_id AND e.kind IN ('SUPERSEDED','QUARANTINED','SHREDDED'))
-  ORDER BY c.volume_node_id, c.version_num DESC
-WITH NO DATA;
-CREATE UNIQUE INDEX current_editions_volume ON current_editions (volume_node_id);
+-- (No materialised "current Edition" view: what a reader sees depends on who, when and what they knew, so it is always
+-- answered by reader_edition() / edition_readable() and never cached in a view that could drift from the publication rule.)
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Chunks and vectors: several embedding models side by side

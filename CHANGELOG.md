@@ -83,6 +83,16 @@
 - **Request bodies are bounded**: an Edition upload and an ontology bundle are read only after the right is checked, and never beyond
   their limit (refused by Content-Length, or once one byte too many has arrived when it is chunked); Spring buffered the whole body
   first, of any size. A write sent with an `Idempotency-Key` is held for hashing only up to the endpoint's own limit.
+- **SHACL gate and Hold Shelf** (Sprint 8):
+  - **The Dock** now runs commit, resolve, extract, validate, graph, publish.
+  - **resolve** records the ontology bindings in force at the Edition's `committed_at`.
+  - **validate** builds the Edition's data graph from its front matter, deterministic with `graphSha256`. It checks that graph against each bound ontology's SHACL Core shapes, together with the ontology's subclass closure, and writes a canonical report with its SHA-256.
+  - **On failure** the Edition goes on the Hold Shelf. Its acquisition is `HELD`, the Edition is `QUARANTINED`, and readers stay on the previous Edition.
+  - **graph** writes the Edition graph and its PROV-O, with no wall-clock time, in the step's own transaction.
+  - **Hold Shelf API** (`/api/v1/holdshelf`): list, read, revalidate, release and withdraw. Release needs a reason of at least 10 characters and may not be done by the person who uploaded the Edition.
+  - **Ontologies** whose shapes use `sh:sparql` or `sh:js` are refused.
+  - **Shredding** an Edition drops its graph, erases its outbox bodies and empties its hold report.
+  - The unused `current_editions` view is removed (schema 0.17.1).
 - **SCIM 2.0** (Sprint 8) at `/api/v1/scim/v2`:
   - **Endpoints:** ServiceProviderConfig, ResourceTypes, Schemas, Users and Groups, with GET, POST, PUT, PATCH and DELETE.
   - **Requests:** `eq` filters joined by `and`; paging; Entra's `"False"`; `application/scim+json` errors.
