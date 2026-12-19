@@ -9,7 +9,10 @@ import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.AccessException;
 import com.ash.suci.core.access.RoleAssignment;
 import com.ash.suci.core.access.RoleLevel;
+import com.ash.suci.app.changes.AdminChangesController;
+import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgAudit;
+import com.ash.suci.persistence.RoleAssignChange;
 import com.ash.suci.persistence.PgRoleViews;
 import java.util.LinkedHashMap;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,8 +30,10 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Granting roles. NODE roles (reader, writer, curator, admin) at any node, by whoever holds role.assign there; PLATFORM roles
- * (system-admin, auditor, ...) only with role.manage. Asking for a role for yourself records a proposal that a second person holding
- * change.approve approves (four eyes); neither the proposer nor the person receiving the role may approve it.
+ * (system-admin, auditor, ...) only with role.manage. Every grant is a proposal (maker-checker, Sprint 9) that a second person holding
+ * change.approve over the node approves; neither the proposer nor the person receiving the role may approve it. With maker-checker off
+ * (development only) a grant to someone else applies at once, and only a role for yourself waits, as before Sprint 9. Ending a role
+ * narrows access and applies at once.
  */
 @RestController
 public class RolesController {
@@ -42,8 +47,11 @@ public class RolesController {
     private final Entitlements entitlements;
     private final PgAudit audit;
     private final PgRoleViews views;
+    private final PgAdminChanges changes;
 
-    public RolesController(AccessControl access, Authority authority, Entitlements entitlements, PgAudit audit, PgRoleViews views) {
+    public RolesController(AccessControl access, Authority authority, Entitlements entitlements, PgAudit audit, PgRoleViews views,
+            PgAdminChanges changes) {
+        this.changes = changes;
         this.access = access;
         this.authority = authority;
         this.entitlements = entitlements;
@@ -68,7 +76,7 @@ public class RolesController {
         out.put("at", node == null ? null : node.toString());
         out.put("holders", views.holders(node == null ? "" : node.ltree()));
         out.put("roles", views.roles());
-        out.put("requests", views.requests());
+        out.put("requests", views.requests(node == null ? "" : node.ltree()));
         out.put("you", Map.of("user", who, "grantPlatform", platform, "approve", powers.contains("change.approve") || powers.contains("*")));
         return out;
     }
@@ -107,26 +115,31 @@ public class RolesController {
         } else {
             authority.require(who, "role.assign", scope);
         }
-        if (who.equals(g.principal())) {
-            UUID id = call(() -> access.proposeRole(g.principal(), g.role(), scope, g.reason(), who));
-            audit.record(who, "role.proposed", g.role() + " @ " + (scope == null ? "installation" : scope), "ALLOWED", false);
+        if (changes.enabled() || changes.samePerson(who, g.principal())) {
+            UUID id = AdminChangesController.call(() -> changes.propose(RoleAssignChange.KIND, RoleAssignChange.payload(g.principal(), g.role(), scope),
+                    g.reason(), who));
+            audit.record(who, "role.proposed", g.principal() + ": " + g.role() + " @ " + (scope == null ? "installation" : scope), "ALLOWED", false);
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("changeId", id, "state", "PROPOSED",
-                    "note", "a role for yourself needs a second person: someone holding change.approve approves it"));
+                    "note", "a grant needs a second person: someone holding change.approve over " + (scope == null ? "the installation" : scope) + " approves it"));
         }
         RoleAssignment r = call(() -> access.assignRole(g.principal(), g.role(), scope, Instant.now(), who));
         audit.record(who, "role.assigned", g.principal() + ": " + g.role() + " @ " + (scope == null ? "installation" : scope), "ALLOWED", false);
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("assignmentId", r.id(), "state", "ASSIGNED"));
     }
 
+    /** Kept for one sprint (Sprint 9) beside {@code POST /api/v1/admin/changes/{id}/approve}, which it now is, for role grants only. */
     @PostMapping("/api/v1/admin/roles/changes/{id}/approve")
     public Map<String, Object> approve(@PathVariable("id") UUID id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         if (!authority.profile(who).powers().contains("change.approve") && !authority.profile(who).powers().contains("*")) {
             throw new SuciException(ErrorCode.FORBIDDEN, "approving a change needs change.approve");
         }
-        RoleAssignment r = call(() -> access.approveRole(id, who));
-        audit.record(who, "role.approved", r.principalId() + ": " + r.roleId(), "ALLOWED", false);
-        return Map.of("changeId", id, "state", "APPLIED", "assignmentId", r.id());
+        var done = AdminChangesController.call(() -> changes.approve(id, who, null, RoleAssignChange.KIND));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("changeId", id);
+        out.put("state", done.change().state());
+        views.assignmentOf(id).ifPresent(a -> out.put("assignmentId", a));
+        return out;
     }
 
     public static CallNumber scope(String s) {

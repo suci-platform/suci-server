@@ -71,11 +71,21 @@ public final class PgRoleViews {
         return out.stream().findFirst();
     }
 
-    public List<Request> requests() {
+    /** The change that made an assignment (an approved role.assign), if it is still current. */
+    public Optional<UUID> assignmentOf(UUID changeId) {
+        List<UUID> out = new ArrayList<>();
+        query("SELECT assignment_id FROM role_assignments WHERE change_id = ? AND tx_to IS NULL ORDER BY tx_from DESC LIMIT 1",
+                rs -> out.add(rs.getObject(1, UUID.class)), changeId);
+        return out.stream().findFirst();
+    }
+
+    /** Role grants waiting for a second person at or below the node ({@code ""}: everywhere); none that has expired. */
+    public List<Request> requests(String ltree) {
         List<Request> out = new ArrayList<>();
         query("SELECT change_id, payload->>'principal', payload->>'role', payload->>'scope', proposed_by, proposed_at, reason FROM admin_changes "
-                + "WHERE kind = 'role.assign' AND state = 'PROPOSED' ORDER BY proposed_at", rs -> out.add(new Request(rs.getObject(1, UUID.class),
-                rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), instant(rs, 6), rs.getString(7))));
+                + "WHERE kind = 'role.assign' AND state = 'PROPOSED' AND expires_at > now() AND (scope_path IS NULL OR scope_path <@ ?::ltree) "
+                + "ORDER BY proposed_at", rs -> out.add(new Request(rs.getObject(1, UUID.class),
+                rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), instant(rs, 6), rs.getString(7))), ltree);
         return out;
     }
 

@@ -133,9 +133,8 @@ public final class PgScim {
                     "SCIM provisioner " + name) != 1) {
                 throw new Refusal(409, "uniqueness", "there is a principal " + name + " already");
             }
-            return UUID.fromString(one(c, "INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('role.assign', jsonb_build_object("
-                    + "'principal', ?::text, 'role', 'provisioner', 'scope', NULL::text), ?, 'SCIM provisioner for the identity provider') "
-                    + "RETURNING change_id::text", name, by).orElseThrow());
+            return PgAdminChanges.record(c, new RoleAssignChange(), RoleAssignChange.payload(name, "provisioner", null),
+                    "SCIM provisioner for the identity provider", by);
         });
     }
 
@@ -355,8 +354,8 @@ public final class PgScim {
             exec(c, "UPDATE auth_sessions SET ended_at = now() WHERE principal_id = ? AND ended_at IS NULL", agent);
         }
         List<String> withdrawn = strings(c, "UPDATE admin_changes SET state = 'WITHDRAWN', decided_at = now(), decision_note = 'the person left' "
-                + "WHERE state = 'PROPOSED' AND (proposed_by = ? OR payload->>'principal' = ? OR payload->>'member' = ? OR payload->>'group' = ?) "
-                + "RETURNING change_id::text", id, id, id, id);
+                + "WHERE state = 'PROPOSED' AND (proposed_by = ? OR subject_principal = ? OR payload->>'principal' = ? OR payload->>'member' = ? "
+                + "OR payload->>'group' = ?) RETURNING change_id::text", id, id, id, id, id);
         bump(c);
         audit(c, by, group ? "scim.group.delete" : "scim.user.leave", id, "ALLOWED", "sessions ended " + sessions + ", keys revoked " + keys
                 + ", memberships ended " + memberships + ", roles ended " + roles + ", ACL lines ended " + acl + ", agents suspended " + agents
@@ -436,9 +435,8 @@ public final class PgScim {
                 // SCIM never grants rights: joining a group with a platform role is a right, so a second person decides
                 Optional<UUID> open = one(c, "SELECT change_id FROM admin_changes WHERE kind = 'scim.member.add' AND state = 'PROPOSED' "
                         + "AND payload->>'group' = ? AND payload->>'member' = ?", group, member).map(UUID::fromString);
-                pending.add(open.isPresent() ? open.get() : UUID.fromString(one(c, "INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES "
-                        + "('scim.member.add', jsonb_build_object('group', ?::text, 'member', ?::text), ?, 'SCIM: membership of a group that holds a platform role') "
-                        + "RETURNING change_id::text", group, member, by).orElseThrow()));
+                pending.add(open.isPresent() ? open.get() : PgAdminChanges.record(c, new ScimMemberAddChange(), ScimMemberAddChange.payload(group, member),
+                        "SCIM: membership of a group that holds a platform role", by));
                 return;
             }
             exec(c, "INSERT INTO group_members (group_id, member_id, valid_from, source) VALUES (?, ?, now(), 'SCIM')", group, member);

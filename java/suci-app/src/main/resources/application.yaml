@@ -91,6 +91,11 @@ suci:
     provider: ${SUCI_GRAPH_PROVIDER:postgres}            # postgres (built in) | a plugin's name (neo4j, neptune, ...)
     plugins-dir: ${SUCI_GRAPH_PLUGINS_DIR:}              # absolute folder of graph plugins (blank: none)
     # options: { endpoint: ... }                         # the provider's own settings ([suci.graph.options] in a settings file)
+  admin:
+    maker-checker:
+      # Whatever grants or widens access waits for a second person who holds change.approve over its scope (Admin > Approvals).
+      # false is for development only: a grant to someone else then applies at once. The production profile refuses false.
+      enabled: ${SUCI_ADMIN_MAKER_CHECKER_ENABLED:true}
   identity:
     # On first start with no account that has a password, create a development administrator (as Drishti's drishti-dev-admin):
     # system-admin (every right at every node) over the whole installation. Change its password at once.
