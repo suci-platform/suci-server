@@ -165,7 +165,7 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         allow(root, "", SECTIONS);
         Map<String, Object> n = section(root, "node", Set.of("id", "address"));
         Map<String, Object> d = section(root, "database", Set.of("url", "user", "password", "pool-size"));
-        Map<String, Object> l = section(root, "lake", Set.of("root", "format"));
+        Map<String, Object> l = section(root, "lake", Set.of("root", "format", "s3", "s3.endpoint", "s3.region", "s3.path-style", "s3.access-key", "s3.secret-key"));
         Map<String, Object> c = root.containsKey("cluster") ? section(root, "cluster", Set.of("heartbeat-seconds", "lease-seconds")) : Map.of();
         Map<String, Object> a = root.containsKey("auth") ? section(root, "auth", Set.of("enabled", "token-secret", "session-hours")) : Map.of();
         return new SuciConfig(

@@ -101,13 +101,33 @@ public class ServerConfiguration {
     }
 
     @Bean
-    LakeEditions lakeEditions(SuciConfig config, EditionSettings settings) {
-        return new LakeEditions(config.lake().root(), config.lake().format(), settings.workDir().resolve("lake-handover").resolve(config.node().id()));
+    LakeEditions lakeEditions(SuciConfig config, EditionSettings settings, Environment env) {
+        java.util.Map<String, String> options = new java.util.TreeMap<>();
+        for (String k : java.util.List.of("endpoint", "region", "path-style")) {
+            String v = env.getProperty("suci.lake.s3." + k, "").strip();
+            if (!v.isEmpty()) {
+                options.put("lake.s3." + k, v);
+            }
+        }
+        // the store's keys, when given (a secrets file): otherwise the AWS default chain (environment, profile, the machine's role)
+        String access = env.getProperty("suci.lake.s3.access-key", "").strip();
+        String secret = env.getProperty("suci.lake.s3.secret-key", "").strip();
+        if (!access.isEmpty() && !secret.isEmpty()) {
+            System.setProperty("aws.accessKeyId", access);
+            System.setProperty("aws.secretAccessKey", secret);
+        }
+        LakeEditions lake = new LakeEditions(config.lake().root(), config.lake().format(),
+                settings.workDir().resolve("lake-handover").resolve(config.node().id()), options);
+        var store = lake.files().storeLock();
+        LOG.info("Lake {} ({}): {}", lake.root(), config.lake().format(), store.objectLock()
+                ? "Object Lock is on" + (store.defaultMode() == null ? "" : ", default " + store.defaultMode() + " " + store.defaultDays() + " days")
+                : store.detail());
+        return lake;
     }
 
     @Bean
     EditionService editionService(PgEditions editions, PgEditionKeys keys, LakeEditions lake, SigningKey signer, SuciConfig config,
-            EditionSettings settings, Environment env) {
+            EditionSettings settings, Environment env, DataSource ds) {
         if (ProductionProfile.production(env)) {
             if (keys.activeProviders().contains("LOCAL")) {
                 LOG.warn("Production uses a LOCAL key ring: its master key is a file under {}. Use the bank's KMS or HSM for master keys",
@@ -117,7 +137,13 @@ public class ServerConfiguration {
         } else if (settings.seedRing() && keys.seedInstallationRing("dev-local", "LOCAL", "dev-local", "suci")) {
             LOG.info("Created the development key ring 'dev-local' over the whole installation (master key {}/dev-local.key)", settings.keysDir());
         }
-        return new EditionService(editions, keys, lake, signer, config.node().id(), settings.maxBytes(), java.time.Clock.systemUTC());
+        return new EditionService(editions, keys, lake, signer, config.node().id(), settings.maxBytes(), java.time.Clock.systemUTC(),
+                new com.ash.suci.persistence.PgLakeProtection(ds));
+    }
+
+    @Bean
+    com.ash.suci.app.lake.LakeAudit lakeAudit(PgEditions editions, LakeEditions lake, SigningKey signer, SuciConfig config) {
+        return new com.ash.suci.app.lake.LakeAudit(editions, lake.files(), signer, config.node().id(), java.time.Clock.systemUTC());
     }
 
     @Bean

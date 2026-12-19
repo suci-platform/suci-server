@@ -49,17 +49,38 @@ public final class LakeEditions {
     private final String root;
     private final String format;
     private final Path work;
+    private final LakeFiles files;
+
+    /** One Edition's commit: the table version that holds it and every file the commit wrote (relative to the lake root). */
+    public record Appended(long version, List<String> files) {
+    }
+
+    public LakeEditions(String root, String format, Path work) {
+        this(root, format, work, Map.of());
+    }
 
     /**
      * {@code root}: a folder (made absolute) or a URI; {@code format}: delta or iceberg; {@code work}: this node's own folder for hand-over
-     * files (swept at start, so never one shared by nodes).
+     * files (swept at start, so never one shared by nodes); {@code options}: the lake's options ({@code lake.s3.endpoint}, ...).
      */
-    public LakeEditions(String root, String format, Path work) {
-        this.runtime = LakeRuntime.builder().build();
+    public LakeEditions(String root, String format, Path work, Map<String, String> options) {
+        var o = com.ash.suci.lake.LakeOptions.builder();
+        options.forEach(o::set);
+        this.runtime = LakeRuntime.builder().options(o.build()).build();
         this.root = root.contains("://") ? root : Path.of(root).toAbsolutePath().normalize().toString();
         this.format = format;
         this.work = work;
+        this.files = LakeFiles.of(this.root, options);
         sweep(work);
+    }
+
+    /** The lake's files, for write protection and the lake audit. */
+    public LakeFiles files() {
+        return files;
+    }
+
+    public String root() {
+        return root;
     }
 
     /** Hand-over folders a stopped node left behind (each holds one sealed row, already committed or not): removed at start. */
@@ -100,6 +121,11 @@ public final class LakeEditions {
      * Appends one Edition row ({@code document} holds every field; {@code card_id} is its id) and returns the table version that holds it.
      */
     public long append(UUID libraryId, Map<String, Object> document) {
+        return appendFiles(libraryId, document).version();
+    }
+
+    /** As {@link #append}, with the files the commit wrote: the data file and the table format's commit files. */
+    public Appended appendFiles(UUID libraryId, Map<String, Object> document) {
         Object id = document.get("card_id");
         if (!(id instanceof String) || ((String) id).isBlank()) {
             throw new IllegalArgumentException("an Edition row needs its card_id");
@@ -136,7 +162,23 @@ public final class LakeEditions {
             if (!commit.has("nativeVersion")) {
                 throw new LakeEditionException("the lake reported no commit for the Edition: " + commit);
             }
-            return commit.get("nativeVersion").asLong();
+            long version = commit.get("nativeVersion").asLong();
+            List<String> written = new java.util.ArrayList<>();
+            JsonNode s = JSON.readTree(summary.toFile());
+            String manifest = s.path("manifestFile").asText("");
+            if (!manifest.isEmpty() && Files.isRegularFile(Path.of(manifest))) {
+                for (JsonNode f : JSON.readTree(Path.of(manifest).toFile()).path("dates").path(day.toString()).path("files")) {
+                    String rel = relativeToRoot(libraryId, f.path("path").asText());
+                    if (rel != null) {
+                        written.add(rel);
+                    }
+                }
+            }
+            if (written.isEmpty()) {
+                throw new LakeEditionException("the lake did not say which data file holds the Edition");
+            }
+            written.addAll(commitFiles(libraryId, version));
+            return new Appended(version, List.copyOf(written));
         } catch (IOException e) {
             throw new LakeEditionException("cannot hand the Edition to the lake: " + e.getMessage(), e);
         } finally {
@@ -158,6 +200,55 @@ public final class LakeEditions {
         } catch (IOException e) {
             throw new LakeEditionException("cannot read the Edition from the lake: " + e.getMessage(), e);
         }
+    }
+
+    private String tablePath(UUID libraryId) {
+        return domainOf(libraryId) + "/" + TABLE;
+    }
+
+    /** A path the loader reported, relative to the lake root (it may be absolute, a URI, or relative to the table). */
+    private String relativeToRoot(UUID libraryId, String given) {
+        if (given.isEmpty()) {
+            return null;
+        }
+        String r = files.relative(given);
+        if (given.startsWith("/") || given.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) {
+            return r;                                           // absolute: inside the root, or nothing
+        }
+        return tablePath(libraryId) + "/" + given.replaceFirst("^/+", "");
+    }
+
+    /** The table format's own record of the commit: Delta's log entry; Iceberg's metadata file, manifest list and manifest. */
+    private List<String> commitFiles(UUID libraryId, long version) throws IOException {
+        String t = tablePath(libraryId);
+        List<String> out = new java.util.ArrayList<>();
+        if ("delta".equals(format)) {
+            String log = t + "/_delta_log/%020d.json".formatted(version);
+            if (!files.exists(log)) {
+                throw new LakeEditionException("the lake's commit file is missing: " + log);
+            }
+            out.add(log);
+            return out;
+        }
+        String hint = new String(files.read(t + "/metadata/version-hint.text"), StandardCharsets.UTF_8).strip();
+        String meta = t + "/metadata/v" + hint + ".metadata.json";
+        out.add(meta);
+        for (JsonNode snap : JSON.readTree(files.read(meta)).path("snapshots")) {
+            if (snap.path("snapshot-id").asLong() == version) {
+                String list = files.relative(snap.path("manifest-list").asText());
+                if (list != null) {
+                    out.add(list);
+                    Matcher m = Pattern.compile("snap-\\d+-\\d+-([0-9a-f-]{36})\\.avro$").matcher(list);
+                    if (m.find()) {
+                        String manifest = t + "/metadata/" + m.group(1) + "-m0.avro";
+                        if (files.exists(manifest)) {
+                            out.add(manifest);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     TableRef table(UUID libraryId) {

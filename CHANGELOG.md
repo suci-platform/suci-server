@@ -66,6 +66,12 @@
 - **Cluster epoch fixed** (found with the 3-node kit): it was the newest start time plus the count, so it fell when a node left, and it
   was sent only by `/api/v1/cluster`. Now `ClusterView` keeps an epoch that only grows (on any change of members), read from the
   database at most once a second, and every answer carries it (`Suci-Cluster-Epoch`), so a console learns of a departure at once.
+- **Write protection of the lake** (Sprint 5: F-LAKE-03; schema 0.12.0): Object Lock in compliance mode per Wing (an Edition's data and
+  commit files locked until its signed retain-until date; tested against MinIO, where even the store's root cannot delete them), or the
+  audit trail: catalogue cards hash-chained per Library by the database, lake files' SHA-256 recorded, files read-only on a folder. The
+  strictest requirement on the path applies, is never loosened over Editions, and the catalogue refuses an Edition below it. The lake
+  audit (`/api/v1/lake/audit`) recomputes the chain outside the database, re-hashes every file, checks the locks, and returns a signed
+  head that later shows a cut tail or a fork. S3 settings `suci.lake.s3.*`.
 - **The Receiving Dock** (Sprint 4: F-DOCK-01, F-EXT-01; schema 0.11.0): every Edition arrives as an acquisition and runs the saga
   (authorize, resolve, commit, extract, validate, graph, index, publish). Authorize and commit happen on arrival, in the card's
   transaction with the acquisition and its first queued step; extract and publish are shared work (`work_queue`, `FOR UPDATE SKIP

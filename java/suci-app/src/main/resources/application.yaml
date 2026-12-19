@@ -50,6 +50,13 @@ suci:
   lake:
     root: ${lake.editions.root:${SUCI_LAKE_ROOT:./data/lake}}   # the named lake "editions" ([lake.editions] root=): a folder, s3://, abfss://, gs://
     format: ${SUCI_LAKE_FORMAT:delta}                    # delta | iceberg
+    s3:
+      # An S3 store (AWS, or any with Object Lock: MinIO, Ceph, StorageGRID, ECS). Keys: suci.lake.s3.access-key and secret-key in the
+      # secrets file, else the AWS default chain. For Object Lock, make the bucket with Object Lock on (a default COMPLIANCE retention is
+      # advised: it covers every file the lake writes); Editions are then locked per their Wing's requirement.
+      endpoint: ${SUCI_LAKE_S3_ENDPOINT:}                # blank: AWS
+      region: ${SUCI_LAKE_S3_REGION:}
+      path-style: ${SUCI_LAKE_S3_PATH_STYLE:}            # blank: true when an endpoint is given
   keys:
     # Development key files (a KMS or HSM in production): the LOCAL master key of each LOCAL key ring (<ref>.key, made on first use) and
     # this node's signing key (signing-<node id>.key, ML-DSA-65 + Ed25519). Every node of a cluster must see the same folder.

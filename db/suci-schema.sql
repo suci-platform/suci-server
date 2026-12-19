@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.11.0');
+INSERT INTO schema_info (version) VALUES ('0.12.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -330,7 +330,60 @@ CREATE TABLE catalog_cards (
   edition_graph_uri  TEXT NOT NULL,
   domain_kg_uris     TEXT[] NOT NULL DEFAULT '{}',
   CHECK (expires_at IS NULL OR effective_at IS NULL OR expires_at > effective_at),
+  -- Write protection of the lake (F-LAKE-03): OBJECT_LOCK (the Edition's lake files are locked in the object store in compliance mode until
+  -- retain_until: nobody, not even the store's administrator, can change or delete them) or AUDIT_TRAIL (SEC 17a-4's alternative: every
+  -- change shows). Both keep the files' sizes and SHA-256 (lake_files), re-checked by the lake audit.
+  lake_protection    TEXT NOT NULL DEFAULT 'AUDIT_TRAIL' CHECK (lake_protection IN ('OBJECT_LOCK','AUDIT_TRAIL')),
+  retain_until       TIMESTAMPTZ,
+  CHECK ((lake_protection = 'OBJECT_LOCK') = (retain_until IS NOT NULL)),
+  lake_files         JSONB NOT NULL DEFAULT '[]',        -- [{path, bytes, sha256}], relative to the lake root
+  -- The audit trail: each Library's cards form one hash chain (set by catalog_cards_chain, never by callers). A changed card no longer
+  -- matches its hash, a removed one leaves a gap in chain_seq, and a removed tail is caught against a signed head kept elsewhere.
+  chain_library      UUID NOT NULL REFERENCES library_nodes(node_id),
+  chain_seq          BIGINT NOT NULL CHECK (chain_seq > 0),
+  chain_hash         TEXT NOT NULL CHECK (chain_hash ~ '^[0-9a-f]{64}$'),
+  UNIQUE (chain_library, chain_seq),
   UNIQUE (volume_node_id, version_num));
+
+-- What a card's chain hash covers, joined by '|': the previous hash (64 zeros for the first), card id, Edition name, content SHA-256, signature
+-- (hex), signing key, lake reference, lake protection, retain-until and committed-at (microseconds since 1970; empty when null), and the lake
+-- files (JSONB text). The lake audit recomputes it outside the database.
+CREATE FUNCTION catalog_card_link(prev TEXT, c catalog_cards) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT encode(sha256(convert_to(concat_ws('|', prev, c.card_id::text, c.edition_dn, c.sha256, encode(c.signature, 'hex'), c.signing_key_id,
+    c.lake_snapshot_ref, c.lake_protection, COALESCE((extract(epoch FROM c.retain_until) * 1000000)::bigint::text, ''),
+    (extract(epoch FROM c.committed_at) * 1000000)::bigint::text, c.lake_files::text), 'UTF8')), 'hex')
+$$;
+
+CREATE FUNCTION catalog_cards_chain() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE prev TEXT; seq BIGINT; lock_required BOOLEAN; days INT;
+BEGIN
+  SELECT l.node_id INTO NEW.chain_library FROM library_nodes v JOIN library_nodes l ON l.ltree_path = subpath(v.ltree_path, 0, 1)
+    WHERE v.node_id = NEW.volume_node_id;
+  -- one writer per Library at a time (the same lock the lake commit holds), so the chain never forks
+  PERFORM pg_advisory_xact_lock(hashtextextended('suci-lake-editions:' || NEW.chain_library::text, 0));
+  SELECT chain_seq, chain_hash INTO seq, prev FROM catalog_cards WHERE chain_library = NEW.chain_library ORDER BY chain_seq DESC LIMIT 1;
+  NEW.chain_seq := COALESCE(seq, 0) + 1;
+  NEW.committed_at := date_trunc('microseconds', COALESCE(NEW.committed_at, now()));
+  -- never less protection than the Volume's nodes require (policies change under the same lock)
+  SELECT bool_or(p.mode = 'OBJECT_LOCK'), max(p.retain_days) INTO lock_required, days FROM lake_protection_policies p
+    JOIN library_nodes n USING (node_id) WHERE n.ltree_path @> (SELECT ltree_path FROM library_nodes WHERE node_id = NEW.volume_node_id);
+  IF lock_required AND (NEW.lake_protection <> 'OBJECT_LOCK' OR NEW.retain_until < NEW.committed_at + make_interval(days => days)) THEN
+    RAISE EXCEPTION 'suci: % needs Object Lock for % days', NEW.edition_dn, days USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.chain_hash := catalog_card_link(COALESCE(prev, repeat('0', 64)), NEW);
+  RETURN NEW;
+END $$;
+
+-- The protection each node requires, inherited down the tree: the strictest on the path decides (OBJECT_LOCK if any node above or at the
+-- Volume requires it, for the longest retain_days among them; otherwise AUDIT_TRAIL), so a requirement set on a Wing cannot be undone
+-- lower down. OBJECT_LOCK needs an object store whose bucket has Object Lock on. A requirement is never loosened where Editions already are.
+CREATE TABLE lake_protection_policies (
+  node_id       UUID PRIMARY KEY REFERENCES library_nodes(node_id),
+  mode          TEXT NOT NULL CHECK (mode IN ('OBJECT_LOCK','AUDIT_TRAIL')),
+  retain_days   INT CHECK (retain_days BETWEEN 1 AND 36500),
+  CHECK ((mode = 'OBJECT_LOCK') = (retain_days IS NOT NULL)),
+  set_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  set_by        TEXT NOT NULL);
 
 -- The Receiving Dock (F-DOCK-01, §8.7): every Edition arrives as an acquisition and runs the saga's steps. Committing the Edition to the lake
 -- is the point of truth and happens on arrival; the later steps are rows in work_queue that any node takes. A step done is recorded once in
@@ -594,6 +647,7 @@ CREATE TRIGGER signing_keys_retire_only BEFORE UPDATE OR DELETE ON signing_keys 
 CREATE TRIGGER answer_receipts_append_only BEFORE UPDATE OR DELETE ON answer_receipts FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER merkle_tree_heads_append_only BEFORE UPDATE OR DELETE ON merkle_tree_heads FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_cards FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER catalog_cards_chain BEFORE INSERT ON catalog_cards FOR EACH ROW EXECUTE FUNCTION catalog_cards_chain();
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
 

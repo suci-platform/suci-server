@@ -163,3 +163,33 @@ extract step's detail). Measured: about 3,700 pages a second on one thread and 3
 | `suci.dock.max-attempts` | `5` | Tries before an acquisition fails (an Edition failing its checks fails at once) |
 | `suci.dock.control-ids` | `\b(?:CTRL\|CTL\|KC)-\d{2,6}\b` | The bank's control-id pattern |
 | `suci.dock.terms-file` | | More Tier 1 terms: `term<TAB>concept` lines |
+
+## Write protection of the lake
+
+Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:
+
+- **OBJECT_LOCK**: the Edition's lake files (its data file and the table format's commit files) are locked in the object store in
+  **compliance mode** until a date: nobody, not the bucket's owner nor the cloud's root account, can delete or overwrite them before
+  then (SEC 17a-4(f) WORM). Needs an S3 store whose bucket was made with Object Lock on; a default COMPLIANCE retention on the bucket
+  is advised, so every file the lake writes is covered too. Tested against MinIO; AWS S3, Ceph, NetApp StorageGRID and Dell ECS work alike.
+- **AUDIT_TRAIL** (the default; SEC 17a-4's alternative): every change shows. The catalogue's cards form one hash chain per Library
+  (set by the database, recomputed by the audit outside it), each card keeps its lake files' sizes and SHA-256, and on a folder the
+  files are made read-only.
+
+The strictest requirement on a Volume's path applies: Object Lock set on a Wing holds for every Stack and Volume in it, for the longest
+retention set above. A requirement is never loosened where Editions already are, and the catalogue itself refuses an Edition with less
+protection than its nodes require.
+
+`GET /api/v1/lake/protection?at=<node>`; `PUT /api/v1/lake/protection` `{"at", "mode": "OBJECT_LOCK"|"AUDIT_TRAIL"|"INHERIT", "retainDays"}`
+(retention.manage at the node). `GET /api/v1/lake/audit?library=<Library>` (audit.read): the chain recomputed (changed cards, gaps), every
+lake file re-hashed (`files=false` to skip), Object Lock dates checked; it returns a head signed by the node (ML-DSA-65 + Ed25519). Keep
+it elsewhere, and give it back later (`seq`, `hash`) to show nothing was cut from the end.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `suci.lake.s3.endpoint` | (AWS) | The S3 store's address |
+| `suci.lake.s3.region` | | Its region |
+| `suci.lake.s3.path-style` | true with an endpoint | Path-style addressing |
+| `suci.lake.s3.access-key`, `secret-key` | (AWS default chain) | In the secrets file; otherwise the environment, profile or machine role |
+
+Azure Blob immutability and Google Cloud Storage retention locks come with those stores' support; a lake on them is refused at start.

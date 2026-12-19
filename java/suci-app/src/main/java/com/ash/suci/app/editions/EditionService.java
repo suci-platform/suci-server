@@ -10,6 +10,8 @@ import com.ash.suci.core.keys.Envelope;
 import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.core.keys.Protection;
 import com.ash.suci.dock.lake.LakeEditions;
+import com.ash.suci.dock.lake.LakeEditionException;
+import com.ash.suci.dock.lake.LakeFiles;
 import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.trust.sign.Canonical;
 import com.ash.suci.trust.sign.SigningKey;
@@ -19,6 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -69,8 +73,13 @@ public final class EditionService {
     private final String nodeId;
     private final long maxBytes;
     private final Clock clock;
+    private final com.ash.suci.persistence.PgLakeProtection protections;
+    private volatile LakeFiles.StoreLock storeLock;
+    private volatile Instant storeLockAt = Instant.EPOCH;
 
-    public EditionService(PgEditions editions, EditionKeys keys, LakeEditions lake, SigningKey signer, String nodeId, long maxBytes, Clock clock) {
+    public EditionService(PgEditions editions, EditionKeys keys, LakeEditions lake, SigningKey signer, String nodeId, long maxBytes, Clock clock,
+            com.ash.suci.persistence.PgLakeProtection protections) {
+        this.protections = protections;
         this.editions = editions;
         this.keys = keys;
         this.lake = lake;
@@ -78,6 +87,30 @@ public final class EditionService {
         this.nodeId = nodeId;
         this.maxBytes = maxBytes;
         this.clock = clock;
+    }
+
+    /** What the lake's store enforces (looked at again every five minutes). */
+    public LakeFiles.StoreLock storeLock() {
+        Instant now = clock.instant();
+        LakeFiles.StoreLock s = storeLock;
+        if (s == null || storeLockAt.isBefore(now.minusSeconds(300))) {
+            s = lake.files().storeLock();
+            storeLock = s;
+            storeLockAt = now;
+        }
+        return s;
+    }
+
+    public com.ash.suci.persistence.PgLakeProtection protections() {
+        return protections;
+    }
+
+    public LakeEditions lake() {
+        return lake;
+    }
+
+    public PgEditions store() {
+        return editions;
     }
 
     public long maxBytes() {
@@ -133,6 +166,12 @@ public final class EditionService {
         } catch (KeyException e) {
             throw new SuciException(ErrorCode.BAD_REQUEST, e.getMessage());
         }
+        var writeProtection = protections.at(at);
+        boolean objectLock = writeProtection.mode() == com.ash.suci.persistence.PgLakeProtection.Mode.OBJECT_LOCK;
+        if (objectLock && !storeLock().objectLock()) {
+            throw new SuciException(ErrorCode.CONFLICT, at + " requires Object Lock (set at " + String.join("; ", writeProtection.requiredAt())
+                    + "), and the lake's store has none: " + storeLock().detail());
+        }
         String sha256 = sha256(u.content());
         UUID cardId = UUID.randomUUID();
         try {
@@ -159,7 +198,12 @@ public final class EditionService {
                 m.put("expiresAt", u.expiresAt() == null ? null : u.expiresAt().toString());
                 m.put("classification", classification);
                 m.put("acquiredBy", who);
-                m.put("signedAt", clock.instant().toString());
+                Instant signedAt = clock.instant();
+                // a whole second after: the store keeps retention to the second, and never before what the policy requires
+                Instant retainUntil = objectLock ? signedAt.plus(Duration.ofDays(writeProtection.retainDays())).truncatedTo(ChronoUnit.SECONDS).plusSeconds(1) : null;
+                m.put("lakeProtection", writeProtection.mode().name());
+                m.put("retainUntil", retainUntil == null ? null : retainUntil.toString());
+                m.put("signedAt", signedAt.toString());
                 m.put("signedBy", nodeId);
                 m.put("signingKey", signer.keyId());
                 String manifest = Canonical.json(m);
@@ -175,7 +219,20 @@ public final class EditionService {
                 row.put("manifest", manifest);
                 row.put("signature", Base64.getEncoder().encodeToString(signature));
                 row.put("payload", Base64.getEncoder().encodeToString(stored));
-                long lakeVersion = lake.append(volume.libraryId(), row);
+                LakeEditions.Appended appended = lake.appendFiles(volume.libraryId(), row);
+                long lakeVersion = appended.version();
+                List<Map<String, Object>> lakeFiles = new ArrayList<>();
+                for (String f : appended.files()) {
+                    LakeFiles.Facts facts = lake.files().facts(f).orElseThrow(() -> new LakeEditionException("the lake did not keep " + f));
+                    Map<String, Object> lf = new LinkedHashMap<>();
+                    lf.put("path", f);
+                    lf.put("bytes", facts.bytes());
+                    lf.put("sha256", facts.sha256());
+                    lakeFiles.add(lf);
+                }
+                if (objectLock || lake.files() instanceof LakeFiles.Local) {
+                    lake.files().protect(appended.files(), retainUntil);      // locked in the store, or read-only on a folder
+                }
                 String meta;
                 try {
                     Map<String, Object> collected = new LinkedHashMap<>();
@@ -189,10 +246,25 @@ public final class EditionService {
                 }
                 return new PgEditions.NewCard(cardId, dn, u.effectiveAt(), u.expiresAt(), sha256, signature, signer.keyId(), manifest,
                         protection.name(), key == null ? null : key.keyId(), lake.format(), LakeEditions.ref(volume.libraryId(), lakeVersion),
-                        classification, graphUri(dn), meta);
+                        classification, graphUri(dn), meta, writeProtection.mode().name(), retainUntil, json(lakeFiles));
             }, after);
         } catch (KeyException e) {
             throw new SuciException(ErrorCode.UNAVAILABLE, "the Edition's key could not be made: " + e.getMessage());
+        } catch (LakeEditionException e) {
+            throw new SuciException(ErrorCode.UNAVAILABLE, "the lake did not take the Edition: " + e.getMessage());
+        } catch (IllegalStateException e) {
+            if (e.getMessage() != null && e.getMessage().contains("needs Object Lock")) {      // the catalogue's own check: the policy changed meanwhile
+                throw new SuciException(ErrorCode.CONFLICT, e.getMessage().replaceAll(".*suci: ", "").replaceAll("\\s*Where:.*", ""));
+            }
+            throw e;
+        }
+    }
+
+    private static String json(Object o) {
+        try {
+            return JSON.writeValueAsString(o);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
         }
     }
 

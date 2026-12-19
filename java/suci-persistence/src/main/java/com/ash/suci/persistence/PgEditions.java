@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -33,13 +34,22 @@ public final class PgEditions {
     /** What a new Edition's card records; made by the publisher once it knows the version number. */
     public record NewCard(UUID cardId, String editionDn, Instant effectiveAt, Instant expiresAt, String sha256, byte[] signature, String signingKeyId,
             String signedManifest, String protection, String keyId, String lakeFormat, String lakeSnapshotRef, String classification,
-            String editionGraphUri, String collectedMetaJson) {
+            String editionGraphUri, String collectedMetaJson, String lakeProtection, Instant retainUntil, String lakeFilesJson) {
+
+        /** Without write protection details (tests and tools): the audit trail only, no lake files recorded. */
+        public NewCard(UUID cardId, String editionDn, Instant effectiveAt, Instant expiresAt, String sha256, byte[] signature, String signingKeyId,
+                String signedManifest, String protection, String keyId, String lakeFormat, String lakeSnapshotRef, String classification,
+                String editionGraphUri, String collectedMetaJson) {
+            this(cardId, editionDn, effectiveAt, expiresAt, sha256, signature, signingKeyId, signedManifest, protection, keyId, lakeFormat,
+                    lakeSnapshotRef, classification, editionGraphUri, collectedMetaJson, "AUDIT_TRAIL", null, "[]");
+        }
     }
 
     /** A recorded card. */
     public record Card(UUID cardId, UUID volumeId, CallNumber volume, UUID libraryId, int version, String editionDn, Instant committedAt,
             Instant effectiveAt, Instant expiresAt, String sha256, byte[] signature, String signingKeyId, String signedManifest, String protection,
-            String keyId, String lakeFormat, String lakeSnapshotRef, String classification, String editionGraphUri) {
+            String keyId, String lakeFormat, String lakeSnapshotRef, String classification, String editionGraphUri, String lakeProtection,
+            Instant retainUntil, String lakeFilesJson, long chainSeq, String chainHash) {
         @Override
         public boolean equals(Object o) {
             return o instanceof Card c && c.cardId.equals(cardId) && Arrays.equals(c.signature, signature);
@@ -53,7 +63,8 @@ public final class PgEditions {
 
     private static final String CARD = "SELECT c.card_id, c.volume_node_id, v.call_number, l.node_id, c.version_num, c.edition_dn, c.committed_at, "
             + "c.effective_at, c.expires_at, c.sha256, c.signature, c.signing_key_id, c.signed_manifest, c.protection, c.key_id, c.lake_format, "
-            + "c.lake_snapshot_ref, c.classification, c.edition_graph_uri FROM catalog_cards c JOIN library_nodes v ON v.node_id = c.volume_node_id "
+            + "c.lake_snapshot_ref, c.classification, c.edition_graph_uri, c.lake_protection, c.retain_until, c.lake_files::text, c.chain_seq, c.chain_hash "
+            + "FROM catalog_cards c JOIN library_nodes v ON v.node_id = c.volume_node_id "
             + "JOIN library_nodes l ON l.ltree_path = subpath(v.ltree_path, 0, 1) ";
 
     private final DataSource ds;
@@ -120,10 +131,11 @@ public final class PgEditions {
             NewCard n = make.apply(version);
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_cards (card_id, volume_node_id, version_num, edition_dn, effective_at, expires_at, sha256, "
                     + "signature, signing_key_id, signed_manifest, protection, key_id, lake_format, lake_snapshot_ref, classification, edition_graph_uri, "
-                    + "collected_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING card_id")) {
+                    + "collected_meta, lake_protection, retain_until, lake_files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?::jsonb) "
+                    + "RETURNING card_id")) {
                 bind(ps, n.cardId(), volume.nodeId(), version, n.editionDn(), ts(n.effectiveAt()), ts(n.expiresAt()), n.sha256(), n.signature(), n.signingKeyId(),
                         n.signedManifest(), n.protection(), n.keyId(), n.lakeFormat(), n.lakeSnapshotRef(), n.classification(), n.editionGraphUri(),
-                        n.collectedMetaJson());
+                        n.collectedMetaJson(), n.lakeProtection(), ts(n.retainUntil()), n.lakeFilesJson());
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                 }
@@ -132,6 +144,45 @@ public final class PgEditions {
             return n.cardId();
         });
         return card(id).orElseThrow();
+    }
+
+    /** A card as its chain link covers it (the fields in the order catalog_card_link joins them). */
+    public record Link(long seq, String hash, UUID cardId, String editionDn, String sha256, byte[] signature, String signingKeyId,
+            String lakeSnapshotRef, String lakeProtection, String retainUntilMicros, String committedAtMicros, String lakeFilesJson, Instant retainUntil) {
+    }
+
+    /** A Library's chain, from {@code afterSeq} on, in order. */
+    public List<Link> chain(UUID libraryId, long afterSeq, int limit) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT chain_seq, chain_hash, card_id, edition_dn, sha256, signature, signing_key_id, "
+                    + "lake_snapshot_ref, lake_protection, COALESCE((extract(epoch FROM retain_until) * 1000000)::bigint::text, ''), "
+                    + "(extract(epoch FROM committed_at) * 1000000)::bigint::text, lake_files::text, retain_until FROM catalog_cards "
+                    + "WHERE chain_library = ? AND chain_seq > ? ORDER BY chain_seq LIMIT ?")) {
+                bind(ps, libraryId, afterSeq, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Link> out = new ArrayList<>();
+                    while (rs.next()) {
+                        out.add(new Link(rs.getLong(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getString(4), rs.getString(5), rs.getBytes(6),
+                                rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12),
+                                instant(rs.getTimestamp(13))));
+                    }
+                    return out;
+                }
+            }
+        });
+    }
+
+    /** The Library a node is in (its root), if the node exists. */
+    public Optional<UUID> libraryOf(CallNumber at) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT l.node_id FROM library_nodes n JOIN library_nodes l ON l.ltree_path = subpath(n.ltree_path, 0, 1) "
+                    + "WHERE n.call_number = ?")) {
+                bind(ps, at.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(rs.getObject(1, UUID.class)) : Optional.empty();
+                }
+            }
+        });
     }
 
     public Optional<Card> card(UUID cardId) {
@@ -206,7 +257,7 @@ public final class PgEditions {
         return new Card(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), CallNumber.parse(rs.getString(3)), rs.getObject(4, UUID.class),
                 rs.getInt(5), rs.getString(6), instant(rs.getTimestamp(7)), instant(rs.getTimestamp(8)), instant(rs.getTimestamp(9)), rs.getString(10),
                 rs.getBytes(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17),
-                rs.getString(18), rs.getString(19));
+                rs.getString(18), rs.getString(19), rs.getString(20), instant(rs.getTimestamp(21)), rs.getString(22), rs.getLong(23), rs.getString(24));
     }
 
     private static Timestamp ts(Instant i) {

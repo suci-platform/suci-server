@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -47,6 +48,7 @@ class SuciServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-xyz";
     static String admin, name, url;
+    static java.nio.file.Path lakeRoot;
     static com.ash.suci.app.oidc.FakeIdp idp;
 
     @Autowired
@@ -85,12 +87,23 @@ class SuciServerTest {
             for (String v : List.of("Limits Policy", "Staff File", "Shred Me", "Tampered", "Counterparty Policy", "Scanned Policy", "Twice")) {
                 dir.add(CallNumber.parse("cn=" + v + ",ou=Credit,ou=Risk,o=Bank"), NodeType.VOLUME, v);
             }
+            // a Library of its own for the lake audit (the tests above tamper with o=Bank on purpose)
+            dir.add(CallNumber.parse("o=Vault"), NodeType.LIBRARY, "Vault");
+            dir.add(CallNumber.parse("ou=Records,o=Vault"), NodeType.WING, "Records");
+            dir.add(CallNumber.parse("ou=Ledgers,ou=Records,o=Vault"), NodeType.STACK, "Ledgers");
+            for (String v : List.of("General Ledger", "Trade Ledger", "Cash Ledger")) {
+                dir.add(CallNumber.parse("cn=" + v + ",ou=Ledgers,ou=Records,o=Vault"), NodeType.VOLUME, v);
+            }
+            dir.add(CallNumber.parse("ou=Archive,o=Vault"), NodeType.WING, "Archive");
             ac.addPrincipal("wes", PrincipalKind.USER, "Wes Writer");
             ac.addPrincipal("cora", PrincipalKind.USER, "Cora Curator");
             ac.addPrincipal("aud", PrincipalKind.USER, "Ada Auditor");
             ac.assignRole("wes", "writer", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("cora", "curator", CallNumber.parse("ou=Credit,ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("aud", "auditor", null, Instant.now().minusSeconds(60), "setup");
+            ac.assignRole("wes", "writer", CallNumber.parse("ou=Records,o=Vault"), Instant.now().minusSeconds(60), "setup");
+            ac.addPrincipal("cleo", PrincipalKind.USER, "Cleo Compliance");
+            ac.assignRole("cleo", "compliance-officer", CallNumber.parse("o=Vault"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("suci-dev-admin", "reader", CallNumber.parse("ou=Risk,o=Bank"), Instant.now().minusSeconds(60), "setup");
             ac.assignRole("lib-sys", "system-admin", bank, Instant.now().minusSeconds(60), "setup");
             ac.assignRole("sys", "system-admin", null, Instant.now().minusSeconds(60), "setup");
@@ -116,6 +129,7 @@ class SuciServerTest {
         java.nio.file.Path home = java.nio.file.Files.createTempDirectory("suci-test-home");
         registry.add("suci.home", home::toString);
         registry.add("suci.lake.root", () -> home.resolve("lake").toString());
+        lakeRoot = home.resolve("lake");
         registry.add("suci.editions.max-bytes", () -> "1048576");
         registry.add("suci.cluster.heartbeat-seconds", () -> "1");
         registry.add("suci.cluster.lease-seconds", () -> "3");
@@ -680,5 +694,113 @@ class SuciServerTest {
         mvc.perform(get("/api/v1/acquisitions").header("Authorization", bearer("wes"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].acquisitionId", hasItem(acq)));
         mvc.perform(get("/api/v1/acquisitions").param("volume", COUNTERPARTY).header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
+    }
+
+    // -------------------------------------------------------------------------------------------------------- Write protection of the lake
+
+    static final String GL = "cn=General Ledger,ou=Ledgers,ou=Records,o=Vault";
+
+    com.fasterxml.jackson.databind.JsonNode lakeAudit(String... params) throws Exception {
+        var req = get("/api/v1/lake/audit").param("library", "o=Vault").header("Authorization", bearer("aud"));
+        for (int i = 0; i < params.length; i += 2) {
+            req.param(params[i], params[i + 1]);
+        }
+        return json.readTree(mvc.perform(req).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    static void asDba(String... sql) throws Exception {
+        try (Connection c = DriverManager.getConnection(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"),
+                System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "")); Statement st = c.createStatement()) {
+            st.execute("SET session_replication_role = replica");          // every trigger and foreign key off: a DBA rewriting history
+            for (String q : sql) {
+                st.execute(q);
+            }
+        }
+    }
+
+    static java.util.List<String> kinds(com.fasterxml.jackson.databind.JsonNode audit) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        audit.get("problems").forEach(p -> out.add(p.get("kind").asText()));
+        return out;
+    }
+
+    @Test
+    void theLakeAuditFindsEveryChangeToTheCatalogueOrTheLake() throws Exception {
+        var a = publish("wes", GL, "Ledger close, January.");
+        publish("wes", "cn=Trade Ledger,ou=Ledgers,ou=Records,o=Vault", "Trades, January.");
+        var c = publish("wes", "cn=Cash Ledger,ou=Ledgers,ou=Records,o=Vault", "Cash, January.");
+        var first = lakeAudit();
+        org.junit.jupiter.api.Assertions.assertEquals("INTACT", first.get("verdict").asText(), first.toString());
+        org.junit.jupiter.api.Assertions.assertEquals(3, first.get("cards").asInt());
+        org.junit.jupiter.api.Assertions.assertEquals(6, first.get("filesChecked").asInt(), "a data file and a commit file each");
+        String seq = first.get("head").get("seq").asText(), hash = first.get("head").get("hash").asText();
+        org.junit.jupiter.api.Assertions.assertTrue(first.get("signedHead").get("signature").asText().length() > 3000, "signed with ML-DSA-65 + Ed25519");
+
+        // the Edition's lake files were recorded and made read-only
+        var card = json.readTree(mvc.perform(get("/api/v1/editions/" + a.get("cardId").asText() + "/verify").header("Authorization", bearer("aud")))
+                .andReturn().getResponse().getContentAsString());
+        java.nio.file.Path data;
+        try (var files = java.nio.file.Files.walk(lakeRoot)) {
+            data = files.filter(f -> f.toString().endsWith(".parquet")).filter(f -> !java.nio.file.Files.isWritable(f)).findFirst().orElseThrow();
+        }
+        org.junit.jupiter.api.Assertions.assertNotNull(card);
+
+        // 1. a card changed by a DBA no longer matches its link
+        String cardA = a.get("cardId").asText();
+        asDba("UPDATE suci.catalog_cards SET lake_snapshot_ref = lake_snapshot_ref || '0' WHERE card_id = '" + cardA + "'");
+        var changed = lakeAudit("files", "false");
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("CHANGED"), kinds(changed), changed.toString());
+        asDba("UPDATE suci.catalog_cards SET lake_snapshot_ref = left(lake_snapshot_ref, -1) WHERE card_id = '" + cardA + "'");
+        org.junit.jupiter.api.Assertions.assertEquals("INTACT", lakeAudit("files", "false").get("verdict").asText(), "put back, it holds again");
+
+        // 2. a lake file changed behind the catalogue's back
+        byte[] original = java.nio.file.Files.readAllBytes(data);
+        data.toFile().setWritable(true);
+        java.nio.file.Files.write(data, "x".getBytes(), java.nio.file.StandardOpenOption.APPEND);
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("MODIFIED"), kinds(lakeAudit()));
+        java.nio.file.Files.delete(data);
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("MISSING"), kinds(lakeAudit()));
+        java.nio.file.Files.write(data, original);
+        org.junit.jupiter.api.Assertions.assertEquals("INTACT", lakeAudit().get("verdict").asText());
+
+        // 3. the newest card removed: the chain alone cannot tell, the head kept from before can
+        String cardC = c.get("cardId").asText();
+        asDba("DELETE FROM suci.catalog_cards WHERE card_id = '" + cardC + "'");
+        org.junit.jupiter.api.Assertions.assertEquals("INTACT", lakeAudit("files", "false").get("verdict").asText());
+        var cut = lakeAudit("files", "false", "seq", seq, "hash", hash);
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("TRUNCATED"), kinds(cut), cut.toString());
+
+        // 4. a card published after the cut takes the freed number: the head kept from before shows the chain forked
+        publish("wes", "cn=Cash Ledger,ou=Ledgers,ou=Records,o=Vault", "Cash, January, again.");
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("FORKED"), kinds(lakeAudit("files", "false", "seq", seq, "hash", hash)));
+
+        // 5. a card removed from the middle leaves a gap
+        String middle = json.readTree(mvc.perform(get("/api/v1/editions").param("volume", "cn=Trade Ledger,ou=Ledgers,ou=Records,o=Vault")
+                .header("Authorization", bearer("wes"))).andReturn().getResponse().getContentAsString()).get(0).get("cardId").asText();
+        asDba("DELETE FROM suci.catalog_cards WHERE card_id = '" + middle + "'");
+        org.junit.jupiter.api.Assertions.assertTrue(kinds(lakeAudit("files", "false")).contains("GAP"));
+
+        // only auditors audit
+        mvc.perform(get("/api/v1/lake/audit").param("library", "o=Vault").header("Authorization", bearer("wes"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/lake/audit").param("library", "ou=Records,o=Vault").header("Authorization", bearer("aud")))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void objectLockIsRequiredOnlyWhereTheStoreHasIt() throws Exception {
+        var view = json.readTree(mvc.perform(get("/api/v1/lake/protection").param("at", GL).header("Authorization", bearer("wes")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        org.junit.jupiter.api.Assertions.assertEquals("AUDIT_TRAIL", view.get("mode").asText());
+        org.junit.jupiter.api.Assertions.assertFalse(view.get("store").get("objectLock").asBoolean(), "the test lake is a folder");
+        String lock = "{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"OBJECT_LOCK\",\"retainDays\":2555}";
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON).content(lock))
+                .andExpect(status().isForbidden());                                       // retention.manage
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON).content(lock))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("no Object Lock")));
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"AUDIT_TRAIL\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.own.mode").value("AUDIT_TRAIL"));
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"FOREVER\"}")).andExpect(status().isBadRequest());
     }
 }
