@@ -3,6 +3,8 @@
 
 ## Sprint 10
 
+- **Benchmark (Sprint 10), `suci-eval/bin/bench.sh`.** Builds a synthetic bank KG in a database of its own (up to 10M vertices, 40M quads, 100k Editions with slices, 1,000 Wings) and measures bulk-load rate; 1–3 hop and path latency for SQL and the Graph Lens under random readers; Lens build time, memory and publish-to-Lens lag; epoch propagation across three nodes; Tier 3 gateway overhead against the local stub; and facts query latency. It runs under heavy.sh and nice with a disk guard, writes JSON and cleans up. A small run is part of the build (`BenchTest`). The 10M-vertex figures are in `docs/LIMITS.md` ("Benchmark (S10)").
+  - **Known issue recorded.** A bulk load whose worker fails mid-COPY hangs instead of reporting the error.
 - **Graph Lens (Sprint 10), off by default (`suci.graph.lens.enabled`).** An in-memory, off-heap copy of the object edges answers the explorer's 2–3 hop neighbourhood reads.
   - **Confirm.** Every answer is confirmed in one SQL statement (scope, publication, the outbox and publication-log heads, the graph-bulk epoch) and computed again in SQL if anything fails, or if the Lens errs, is busy, or runs out of its work budget or the request's deadline.
   - **Cost.** A read skips hidden graphs without reading them, so it costs the same however many statements its anchor has in hidden graphs (pooled K-S at 1M hidden statements: D = 0.04).

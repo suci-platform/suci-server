@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# suci-eval bench (Sprint 10, section 6): a synthetic bank KG in a PostgreSQL database of its own, loaded, read through SQL and the Graph Lens, and
+# dropped again. Writes the figures as JSON. Run under heavy.sh and nice; a disk guard stops it below --min-free-gb (default 40) and cleans up.
+#
+#   suci-eval/bin/bench.sh --small --out ~/suci-bench-scratch/bench-small.json
+#   suci-eval/bin/bench.sh --vertices 1000000 --quads 4000000 --editions 10000 --wings 100 --out ~/suci-bench-scratch/bench-1m.json
+#   suci-eval/bin/bench.sh --out ~/suci-bench-scratch/bench-10m.json       # 10M vertices, ~40M quads, 100k Editions, 1,000 Wings
+#
+# The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
+# MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.
+# Check the machine first: free -g, df -h ~, uptime, and run a 1M-vertex run to estimate the database size (sizesAtEnd.databaseGb in the JSON).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/../.." && pwd)"            # the java/ folder
+cd "$HERE"
+mkdir -p build-tmp
+export JAVA_HOME="${SUCI_JAVA_HOME:-/usr/lib/jvm/java-25-openjdk-amd64}"
+export TMPDIR="$HERE/build-tmp"
+export JAVA_TOOL_OPTIONS="-Xmx${BENCH_HEAP:-16g} ${JAVA_TOOL_OPTIONS:-}"
+export SUCI_TEST_DB_URL="${SUCI_TEST_DB_URL:-jdbc:postgresql://localhost:55432/postgres}"
+export SUCI_TEST_DB_USER="${SUCI_TEST_DB_USER:-postgres}"
+export SUCI_TEST_DB_PASSWORD="${SUCI_TEST_DB_PASSWORD:-t}"
+HEAVY="${HEAVY:-$HOME/.cache/drishti-lanes/heavy.sh}"
+HEAVY_TIMEOUT="${HEAVY_TIMEOUT:-8h}" exec "$HEAVY" nice -n 10 ./mvnw -q -o -Dmaven.repo.local="${MAVEN_REPO:-$HOME/suci-bench-scratch/lake-m2}" \
+  -pl suci-eval -am test -Dtest=BenchRun -Dsurefire.failIfNoSpecifiedTests=false -Dsuci.bench.args="$*"
