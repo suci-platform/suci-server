@@ -16,8 +16,9 @@ import java.util.Set;
  * default.
  *
  * <p>An {@link Answer} is not final. The caller confirms it in one SQL statement at that statement's {@code now()}: every graph the Lens used
- * must be in the reader's scope and published, and the heads of {@code graph_outbox} and {@code publication_log} must not be past the
- * positions the Lens had applied. If any check fails, the query runs in SQL instead. The answer is byte-equal to SQL's, order and the
+ * must be in the reader's scope and published, the heads of {@code graph_outbox} and {@code publication_log} must not be past the
+ * positions the Lens had applied, the {@code graph-bulk} epoch must be the one its snapshot was built at, and the statement's {@code now()}
+ * must be before the answer's {@code visibleUntil}. If any check fails, the query runs in SQL instead. The answer is byte-equal to SQL's, order and the
  * truncated flag included.
  */
 public interface LensRouter {
@@ -30,8 +31,12 @@ public interface LensRouter {
      * @param graphsUsed         every graph a row was read from (the confirm step checks each)
      * @param outboxApplied      the {@code graph_outbox} position the Lens had applied
      * @param publicationApplied the {@code publication_log} position the Lens had applied
+     * @param visibleUntil       the first instant (database clock) at which the visible Editions the Lens used may change without a log
+     *                           row (a window or effective date); null when none is known
+     * @param bulkEpoch          the {@code graph-bulk} epoch the Lens's snapshot was built at
      */
-    record Answer(List<Map<String, Term>> rows, boolean truncated, Set<Term.Iri> graphsUsed, long outboxApplied, long publicationApplied) {
+    record Answer(List<Map<String, Term>> rows, boolean truncated, Set<Term.Iri> graphsUsed, long outboxApplied, long publicationApplied,
+            java.time.Instant visibleUntil, long bulkEpoch) {
         public Answer {
             rows = List.copyOf(rows);
             graphsUsed = Set.copyOf(graphsUsed);

@@ -136,6 +136,9 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
             if (parts[0].equals("auth") && parts[1].startsWith("oidc.")) {
                 continue;                                    // sign-in with a provider: the server's OidcSettings reads and checks these
             }
+            if (parts[0].equals("graph") && (parts[1].startsWith("lens.") || parts[1].startsWith("query."))) {
+                continue;                                    // the Graph Lens and the query limits: their own components read these
+            }
             @SuppressWarnings("unchecked")
             Map<String, Object> section = (Map<String, Object>) root.computeIfAbsent(parts[0], k -> new LinkedHashMap<String, Object>());
             if (parts[0].equals("graph") && parts[1].startsWith("options.")) {
