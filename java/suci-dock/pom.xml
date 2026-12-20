@@ -10,6 +10,10 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-ontology</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-api</artifactId></dependency>
-    <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-load</artifactId></dependency>
+    <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-load</artifactId>
+      <!-- the Aerospike client (with gnu-crypto, GPL-labelled, and luaj) stays out: Sūci Server refuses aerospike lakes. The lake's
+           aerospike store loads the client only when an aerospike lake is used; the build's enforcer bans it on every class path -->
+      <exclusions><exclusion><groupId>com.aerospike</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
   </dependencies>
 </project>

@@ -69,19 +69,64 @@
               <failOnMissing>true</failOnMissing>
               <includedScopes>compile,runtime</includedScopes>
               <licenseMerges>
-                <licenseMerge>Apache-2.0|Apache License, Version 2.0|The Apache Software License, Version 2.0|Apache License 2.0|Apache 2.0|Apache-2.0 License</licenseMerge>
-                <licenseMerge>MIT|MIT License|The MIT License|The MIT License (MIT)</licenseMerge>
+                <licenseMerge>Apache-2.0|Apache License, Version 2.0|The Apache Software License, Version 2.0|Apache License 2.0|Apache 2.0|Apache-2.0 License|Apache 2|The Apache License, Version 2.0|Apache License Version 2.0</licenseMerge>
+                <licenseMerge>MIT|MIT License|The MIT License|The MIT License (MIT)|MIT license</licenseMerge>
                 <licenseMerge>BSD-2-Clause|BSD-2-Clause License|BSD 2-Clause License|The BSD 2-Clause License</licenseMerge>
                 <licenseMerge>BSD-3-Clause|BSD License 3|The BSD 3-Clause License|BSD 3-Clause License|New BSD License|BSD-3-Clause License|Revised BSD</licenseMerge>
+                <licenseMerge>EPL-2.0|EPL 2.0|Eclipse Public License - v 2.0|Eclipse Public License v2.0</licenseMerge>
               </licenseMerges>
+              <!-- An allow-list (a licence matched by name is not enough: gnu-crypto's pom says "The GNU General Public License", a spelling
+                   no deny-list had). A dependency passes when one of its licences is listed here (logback is EPL-2.0 or LGPL-2.1: EPL-2.0).
+                   A new licence is a reviewed addition to this list. -->
+              <includedLicenses>
+                <includedLicense>Apache-2.0</includedLicense>
+                <includedLicense>MIT</includedLicense>
+                <includedLicense>MIT-0</includedLicense>
+                <includedLicense>BSD-2-Clause</includedLicense>
+                <includedLicense>BSD-3-Clause</includedLicense>
+                <includedLicense>EPL-2.0</includedLicense>
+                <includedLicense>Eclipse Distribution License - v 1.0</includedLicense>
+                <includedLicense>Public Domain, per Creative Commons CC0</includedLicense>
+                <!-- javax.annotation-api 1.3.2: CDDL, or GPLv2 with the classpath exception -->
+                <includedLicense>CDDL + GPLv2 with classpath exception</includedLicense>
+              </includedLicenses>
+              <!-- and a deny-list on top, in the spellings poms use -->
               <excludedLicenses>
                 <excludedLicense>GPL</excludedLicense>
+                <excludedLicense>GPLv2</excludedLicense>
+                <excludedLicense>GPLv3</excludedLicense>
+                <excludedLicense>GPL-2.0</excludedLicense>
+                <excludedLicense>GPL-2.0-only</excludedLicense>
+                <excludedLicense>GPL-2.0-or-later</excludedLicense>
+                <excludedLicense>GPL-3.0</excludedLicense>
+                <excludedLicense>GPL-3.0-only</excludedLicense>
+                <excludedLicense>GPL-3.0-or-later</excludedLicense>
                 <excludedLicense>GNU General Public License</excludedLicense>
+                <excludedLicense>The GNU General Public License</excludedLicense>
+                <excludedLicense>GNU General Public License, version 2</excludedLicense>
+                <excludedLicense>GNU General Public License, version 3</excludedLicense>
+                <excludedLicense>GNU General Public License v2.0</excludedLicense>
+                <excludedLicense>GNU General Public License v3.0</excludedLicense>
+                <excludedLicense>GNU GENERAL PUBLIC LICENSE</excludedLicense>
                 <excludedLicense>AGPL</excludedLicense>
+                <excludedLicense>AGPLv3</excludedLicense>
+                <excludedLicense>AGPL-3.0</excludedLicense>
+                <excludedLicense>AGPL-3.0-only</excludedLicense>
+                <excludedLicense>AGPL-3.0-or-later</excludedLicense>
                 <excludedLicense>GNU Affero General Public License</excludedLicense>
+                <excludedLicense>GNU Affero General Public License, version 3</excludedLicense>
+                <excludedLicense>GNU Affero General Public License v3.0</excludedLicense>
                 <excludedLicense>LGPL</excludedLicense>
+                <excludedLicense>LGPLv2.1</excludedLicense>
+                <excludedLicense>LGPLv3</excludedLicense>
+                <excludedLicense>LGPL-2.1</excludedLicense>
+                <excludedLicense>LGPL-3.0</excludedLicense>
+                <excludedLicense>LGPL-3.0-only</excludedLicense>
                 <excludedLicense>GNU Lesser General Public License</excludedLicense>
+                <excludedLicense>GNU Lesser General Public License, version 2.1</excludedLicense>
+                <excludedLicense>GNU Lesser General Public License, version 3</excludedLicense>
                 <excludedLicense>SSPL</excludedLicense>
+                <excludedLicense>SSPL-1.0</excludedLicense>
                 <excludedLicense>Server Side Public License</excludedLicense>
               </excludedLicenses>
             </configuration>

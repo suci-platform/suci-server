@@ -106,6 +106,15 @@ class SuciConfigTest {
     }
 
     @Test
+    void anAerospikeLakeIsRefusedInOneSentence() {
+        for (String lake : new String[] {"lake: { root: \"s3://bank-suci-lake/\", format: aerospike }", "lake: { root: \"aerospike://as:3000/suci\" }"}) {
+            var e = assertThrows(SuciConfigException.class, () -> SuciConfig.parse(GOOD.replace("lake: { root: \"s3://bank-suci-lake/\", format: iceberg }", lake), ENV::get));
+            assertEquals("Sūci Server does not support aerospike lakes (the Aerospike client is left out of its build for licence reasons): "
+                    + "use a delta or iceberg lake.", e.getMessage(), lake);
+        }
+    }
+
+    @Test
     void theSchemaIsSuciAndNotConfigurable() {
         assertEquals("suci", SuciConfig.SCHEMA);
     }

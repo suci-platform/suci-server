@@ -46,6 +46,11 @@ public final class LakeEditions {
     public static final List<String> PROMOTED = List.of("edition_dn", "volume", "version_num", "sha256", "protection", "key_id");
     private static final Pattern REF = Pattern.compile("^(library-[0-9a-f-]{36})/" + TABLE + "@(\\d+)$");
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** The lake folder the runtime is pinned to (under the node's hand-over folder; never made, so it holds no lake file). */
+    static final String NO_LAKE_FILES = "no-lake-files";
+    /** Why an aerospike lake is refused: one sentence, for the configuration check and the Dock. */
+    public static final String AEROSPIKE_REFUSED = "Sūci Server does not support aerospike lakes (the Aerospike client is left out of its build "
+            + "for licence reasons): use a delta or iceberg lake.";
 
     private final LakeRuntime runtime;
     private final String root;
@@ -66,14 +71,32 @@ public final class LakeEditions {
      * files (swept at start, so never one shared by nodes); {@code options}: the lake's options ({@code lake.s3.endpoint}, ...).
      */
     public LakeEditions(String root, String format, Path work, Map<String, String> options) {
+        refuseAerospike(root, format);
         var o = com.ash.suci.lake.LakeOptions.builder();
         options.forEach(o::set);
+        // Pinned: the lake's loader reads no lake file. Every load that names a table's folder (target.path, as appendRows does) reads the
+        // runtime's lake files to refuse a folder inside an unmanaged lake (Sūci Lake 0.2.0); the Dock's tables are its own, so the lake
+        // folder is one of this node's that is never made (removed at start if something made it) and no other lake source is named.
+        // The options read nothing from the process (LakeOptions.builder), and the runtime has no settings, so no environment variable,
+        // -D property or stray config/lakes folder reaches a load.
+        Path noLakeFiles = work.toAbsolutePath().normalize().resolve(NO_LAKE_FILES);
+        delete(noLakeFiles);
+        o.set(com.ash.suci.lake.LakeOptions.LAKES_DIR, noLakeFiles.toString());
+        o.set(com.ash.suci.lake.LakeOptions.LAKES_FILES, "");
         this.runtime = LakeRuntime.builder().options(o.build()).build();
         this.root = root.contains("://") ? root : Path.of(root).toAbsolutePath().normalize().toString();
         this.format = format;
         this.work = work;
         this.files = LakeFiles.of(this.root, options);
         sweep(work);
+    }
+
+    /** An aerospike lake ({@code format: aerospike} or an {@code aerospike://} root) is refused in one sentence ({@link #AEROSPIKE_REFUSED}). */
+    public static void refuseAerospike(String root, String format) {
+        if ("aerospike".equalsIgnoreCase(format == null ? "" : format.strip())
+                || (root != null && root.strip().toLowerCase(java.util.Locale.ROOT).startsWith("aerospike:"))) {
+            throw new IllegalArgumentException(AEROSPIKE_REFUSED);
+        }
     }
 
     /** The lake's files, for write protection and the lake audit. */

@@ -3,6 +3,7 @@
 
 ## Sprint 10
 
+- **Sūci Tools 0.2.0 and Sūci Lake 0.2.0 (ported from Drishti Tools 1.3.0 and Drishti Lake 0.10.0).** `suci.tools.version` and `suci.lake.version` are 0.2.0. The Aerospike client (with gnu-crypto, GPL-labelled, and luaj) is excluded from `lake-load` in suci-dock, the enforcer bans it on every class path, and `lake.format: aerospike` (or an `aerospike://` root) is refused at start in one sentence. The licence scan of suci-app is now an allow-list (plus a longer deny-list of GPL, AGPL and LGPL spellings). The Dock's lake runtime is pinned to an empty lake folder, so the lake's new unmanaged-lake check on every append sees no lake file (`LakeEditionsTest.noLakeFileOutsideTheDockRefusesAnAppend`).
 - **Epoch caches (Sprint 10).** A cache never serves an answer the database would refuse at that moment.
   - **Listener.** `PgEpochClock` listens on its own connection. While that connection is down, every cache is bypassed, and a reconnect drops every entry.
   - **`EpochCache`.**

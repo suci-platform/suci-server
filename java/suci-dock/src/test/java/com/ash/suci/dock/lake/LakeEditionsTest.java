@@ -51,6 +51,81 @@ class LakeEditionsTest {
         }
     }
 
+    /**
+     * Since Sūci Lake 0.2.0 every load that names a table's folder reads the runtime's lake files (to refuse a folder inside an unmanaged
+     * lake). The Dock pins its runtime to a lake folder that holds none: an unmanaged lake whose root covers the Dock's lake, in a stray
+     * folder there, in the -D properties or in the lake's environment variable names, never refuses an append.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"delta", "iceberg"})
+    void noLakeFileOutsideTheDockRefusesAnAppend(String format, @TempDir Path tmp) throws Exception {
+        Path root = tmp.resolve("lake");
+        String unmanaged = "lake: elsewhere\nmanaged: false\nroot: " + root.toAbsolutePath() + "\n";
+        Path stray = Files.createDirectories(tmp.resolve("work").resolve(LakeEditions.NO_LAKE_FILES));
+        Files.writeString(stray.resolve("elsewhere.yaml"), unmanaged);
+        Path other = Files.createDirectories(tmp.resolve("other-lakes"));
+        Files.writeString(other.resolve("elsewhere.yaml"), unmanaged);
+        String[] keys = {"lake.lakes.dir", "lake.lakes.files", "lake.home"};
+        try {
+            System.setProperty(keys[0], other.toString());
+            System.setProperty(keys[1], other.resolve("elsewhere.yaml").toString());
+            System.setProperty(keys[2], tmp.toString());
+            // even when the caller's options name them
+            LakeEditions lake = new LakeEditions(root.toString(), format, tmp.resolve("work"),
+                    Map.of("lake.lakes.dir", other.toString(), "lake.lakes.files", other.resolve("elsewhere.yaml").toString(), "lake.home", tmp.toString()));
+            assertTrue(Files.notExists(stray), "the pinned lake folder is removed at start");
+            UUID lib = UUID.randomUUID();
+            String card = UUID.randomUUID().toString();
+            long v = lake.append(lib, row(card, 1));
+            assertTrue(lake.read(lib, card, v).isPresent());
+            var lakes = com.ash.suci.lake.config.Lakes.read(lake.runtime(), com.ash.suci.lake.config.Lakes.sources(lake.runtime()));
+            assertTrue(lakes.all().isEmpty(), "the Dock's runtime sees no lake file: " + lakes.all().keySet());
+        } finally {
+            for (String k : keys) {
+                System.clearProperty(k);
+            }
+        }
+    }
+
+    @Test
+    void anAerospikeLakeIsRefusedInOneSentence(@TempDir Path tmp) {
+        for (String[] c : new String[][] {{tmp.resolve("lake").toString(), "aerospike"}, {"aerospike://as:3000/suci", "delta"}}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> new LakeEditions(c[0], c[1], tmp.resolve("work")));
+            assertEquals(LakeEditions.AEROSPIKE_REFUSED, e.getMessage());
+        }
+    }
+
+    /** What one append costs (the loader now reads the runtime's lake files on each): printed, for the port's record; no bound asserted. */
+    @Test
+    void perAppendCost(@TempDir Path tmp) {
+        LakeEditions lake = new LakeEditions(tmp.resolve("lake").toString(), "delta", tmp.resolve("work"));
+        UUID lib = UUID.randomUUID();
+        int warm = 20, n = Integer.getInteger("suci.test.append.count", 60);
+        for (int i = 0; i < warm; i++) {
+            lake.append(lib, row(UUID.randomUUID().toString(), i));
+        }
+        long[] ms = new long[n];
+        for (int i = 0; i < n; i++) {
+            long t0 = System.nanoTime();
+            lake.append(lib, row(UUID.randomUUID().toString(), i));
+            ms[i] = (System.nanoTime() - t0) / 1000;
+        }
+        java.util.Arrays.sort(ms);
+        long t0 = System.nanoTime();
+        int refusals = 2000;
+        for (int i = 0; i < refusals; i++) {
+            var rt = lake.runtime();
+            try {
+                com.ash.suci.lake.config.Lakes.read(rt, com.ash.suci.lake.config.Lakes.sources(rt));
+            } catch (RuntimeException e) {
+                // as LoadConfig.refuseUnmanagedRoot: unreadable lake files are skipped
+            }
+        }
+        long lakeFilesMicros = (System.nanoTime() - t0) / 1000 / refusals;
+        System.out.println("PER-APPEND-COST delta appends=" + n + " median_us=" + ms[n / 2] + " p90_us=" + ms[n * 9 / 10]
+                + " lake_files_read_us=" + lakeFilesMicros);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"delta", "iceberg"})
     void aCommitReportsEveryFileItWroteAndTheyAreMadeReadOnly(String format, @TempDir Path tmp) throws Exception {
