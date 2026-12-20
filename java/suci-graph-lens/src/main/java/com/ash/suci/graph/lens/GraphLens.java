@@ -900,7 +900,7 @@ public final class GraphLens implements LensRouter, AutoCloseable {
     public Map<String, Object> publicHealth() {
         Map<String, Object> h = new LinkedHashMap<>();
         h.put("state", state.name());
-        String r = reason;
+        String r = publicReason();
         if (r != null) {
             h.put("reason", r);
         }
@@ -908,9 +908,25 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         return h;
     }
 
+    /** A fixed sentence per state: the detailed reason can carry a size estimate, so it is for administrators only. */
+    private String publicReason() {
+        if (reason == null) {
+            return null;
+        }
+        return switch (state) {
+            case DISABLED_MEMORY -> "the Lens would be above the ceiling of " + opt.maxMemoryMb() + " MB";
+            case FAILED -> "an error stopped the Lens";
+            default -> null;
+        };
+    }
+
     /** Everything, for administrators only ({@code GET /api/v1/admin/graph-lens}). */
     public Map<String, Object> health() {
         Map<String, Object> h = publicHealth();
+        String detail = reason;
+        if (detail != null) {
+            h.put("detail", detail);
+        }
         if (!lock.readLock().tryLock()) {
             h.put("busy", true);                      // the worker holds the lock: sizes next time
         } else {
