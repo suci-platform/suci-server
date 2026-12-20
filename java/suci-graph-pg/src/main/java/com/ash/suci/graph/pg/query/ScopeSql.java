@@ -49,6 +49,19 @@ public final class ScopeSql {
     }
 
     /**
+     * The scope's condition on graph alias {@code g} at the statement's own {@code now()}: the subtrees, the selectors and the publication
+     * rule of {@link #cte}, with the reader's times replaced by {@code now()}. The Graph Lens's confirm step (Sprint 10, §4) checks the
+     * graphs an answer used with it.
+     */
+    public static String admitsNow(GraphScope.Rule.Subtrees s) {
+        if (s.allowed().isEmpty()) {
+            return "false";
+        }
+        return "g.dropped_at IS NULL AND (" + under(s.allowed()) + ")" + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
+                + " AND " + selectors(s) + " AND ((g.tier <> 'EDITION' AND g.card_id IS NULL) OR " + ReaderSql.publishedNow("g") + ")";
+    }
+
+    /**
      * The tier and Domain KG selectors of a subtree scope, as conditions beside the subtrees (never instead of them), so they only narrow.
      * A DOMAIN graph's KG is the one the database derived from its IRI ({@code kg_id}). The built-in slices (Tier 2's mentions, the facts,
      * Tier 3's output: DOMAIN graphs of no KG) are evidence read out of a document, not what a Domain KG states, so they are left out unless

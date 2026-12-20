@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.graph;
 
+import com.ash.suci.graph.lens.LensPlans;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.plan.Expr;
 import com.ash.suci.graph.plan.QueryPlan;
@@ -263,11 +264,12 @@ final class Explorer {
 
     /** The edges (not types or labels) between IRIs that leave ({@code out}) or enter the nodes, in a fixed order. */
     private Rows edgeRows(List<String> nodes, boolean out) {
-        Expr.Var g = new Expr.Var("g"), n = new Expr.Var("n"), p = new Expr.Var("p"), x = new Expr.Var("x");
-        QueryPlan pattern = out ? new QueryPlan.Pattern(g, n, p, x) : new QueryPlan.Pattern(g, x, p, n);
-        QueryPlan joined = new QueryPlan.Join(values(nodes), pattern);
-        QueryPlan plan = new QueryPlan.Slice(new QueryPlan.Distinct(new QueryPlan.Project(
-                new QueryPlan.OrderBy(joined, List.of(n, p, x), List.of(true, true, true)), List.of("n", "p", "x"))), 0, ROW_CAP + 1L);
+        // the one plan the Graph Lens answers (Sprint 10, §4): only drawn edges are read, so the cap counts what is drawn
+        List<Term.Iri> iris = new ArrayList<>();
+        for (String i : nodes) {
+            iris.add(new Term.Iri(i));
+        }
+        QueryPlan plan = LensPlans.edges(iris, out, ROW_CAP + 1L);
         Rows r = source.select(plan, ROW_CAP + 1);
         boolean over = r.rows().size() > ROW_CAP;
         return new Rows(over ? r.rows().subList(0, ROW_CAP) : r.rows(), r.cut() || over);

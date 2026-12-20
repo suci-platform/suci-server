@@ -18,11 +18,13 @@ public class HealthController {
     private final NodeLifecycle node;
     private final SuciConfig config;
     private final StartChecks checks;
+    private final com.ash.suci.graph.spi.LensRouter lens;
 
-    public HealthController(NodeLifecycle node, SuciConfig config, StartChecks checks) {
+    public HealthController(NodeLifecycle node, SuciConfig config, StartChecks checks, com.ash.suci.graph.spi.LensRouter lens) {
         this.node = node;
         this.config = config;
         this.checks = checks;
+        this.lens = lens;
     }
 
     @GetMapping("/live")
@@ -40,6 +42,8 @@ public class HealthController {
         body.put("node", config.node().id());
         body.put("schema", schema ? "ok" : "mismatch or unreachable");
         body.put("keys", keys.isEmpty() ? "ok" : keys);
+        // reported, never DOWN: without the Lens every graph query runs in SQL (Sprint 10, §4)
+        body.put("graphLens", com.ash.suci.app.lens.LensConfiguration.health(lens));
         java.util.List<String> warnings = checks.productionProblems();
         if (!warnings.isEmpty()) {
             body.put("warnings", warnings);          // reported, not DOWN: the node serves, but production should not run so

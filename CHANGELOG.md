@@ -3,6 +3,12 @@
 
 ## Sprint 10
 
+- **Graph Lens (Sprint 10), off by default (`suci.graph.lens.enabled`).** An in-memory, off-heap copy of the object edges answers the explorer's 2–3 hop neighbourhood reads.
+  - **Confirm.** Every answer is confirmed in one SQL statement (scope, publication, the outbox and publication-log heads, the graph-bulk epoch) and computed again in SQL if anything fails, or if the Lens errs, is busy, or runs out of its work budget or the request's deadline.
+  - **Cost.** A read skips hidden graphs without reading them, so it costs the same however many statements its anchor has in hidden graphs (pooled K-S at 1M hidden statements: D = 0.04).
+  - **Health.** `/api/v1/health/ready` shows only the Lens's state, a fixed reason and its ceiling; sizes and counters are at `GET /api/v1/admin/graph-lens` (administrators).
+  - **Memory.** Above `suci.graph.lens.max-memory-mb` it disables itself, checked before each allocation. A graph-bulk change rebuilds it in full.
+  - **Explorer.** The row cap now counts drawn edges only.
 - **Epoch caches (Sprint 10).** A cache never serves an answer the database would refuse at that moment.
   - **Listener.** `PgEpochClock` listens on its own connection. While that connection is down, every cache is bypassed, and a reconnect drops every entry.
   - **`EpochCache`.**

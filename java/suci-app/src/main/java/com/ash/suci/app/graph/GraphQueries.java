@@ -13,6 +13,7 @@ import com.ash.suci.graph.plan.Expr;
 import com.ash.suci.graph.plan.QueryPlan;
 import com.ash.suci.graph.spi.GraphException;
 import com.ash.suci.graph.spi.GraphScope;
+import com.ash.suci.graph.spi.LensRouter;
 import com.ash.suci.graph.spi.QueryLimits;
 import com.ash.suci.graph.spi.Solutions;
 import com.ash.suci.graph.pg.query.ScopeSql;
@@ -126,10 +127,13 @@ public class GraphQueries {
     private final DataSource ds;
     private final String nodeId;
     private final Semaphore nodePermits;
+    /** The Graph Lens (Sprint 10, §4), or SQL only (the default). */
+    private final LensRouter lens;
     private final ConcurrentHashMap<String, AtomicInteger> running = new ConcurrentHashMap<>();
 
     public GraphQueries(GraphStores stores, GraphScopes scopes, PgStacks stacks, Authority authority, DataSource ds, SuciConfig config,
-            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency) {
+            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency, LensRouter lens) {
+        this.lens = lens;
         this.stores = stores;
         this.scopes = scopes;
         this.stacks = stacks;
@@ -375,8 +379,7 @@ public class GraphQueries {
                 if (!explorerNodeThere(scope, iri, queryId, audit, reader)) {
                     return cutExplorer(iri, now, queryId, "neighbourhood");
                 }
-                Explorer.Neighbourhood n = new Explorer(explorerSource(scope), Instant.now().plus(EXPLORER_BUDGET), Instant::now).neighbourhood(iri.value(),
-                        hops, limit);
+                Explorer.Neighbourhood n = neighbourhood(scope, iri, hops, limit);
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("root", iri.value());
                 out.put("nodes", nodesJson(n.nodes()));
@@ -405,6 +408,26 @@ public class GraphQueries {
         } catch (RuntimeException e) {
             throw refused(e, audit, reader);
         }
+    }
+
+    /**
+     * The neighbourhood's nodes and edges. Routing (Sprint 10, §4) is decided by the request's shape alone: a neighbourhood of two or three
+     * hops, "now" (as every explorer request is), may have its edges read by the Lens, which answers only while it is ready and current;
+     * {@link LensReads} confirms the answer in one statement and anything else is computed here in SQL. A node the caller cannot see never
+     * gets here (it has had its 404), so whether the Lens was asked tells nothing about hidden data.
+     */
+    Explorer.Neighbourhood neighbourhood(GraphScope scope, Term.Iri iri, int hops, int limit) {
+        Explorer.Source sql = explorerSource(scope);
+        // one budget for the whole answer: a fallback to SQL after a Lens attempt has what is left of it, not a fresh one
+        Instant deadline = Instant.now().plus(EXPLORER_BUDGET);
+        if (hops >= 2 && lens != LensRouter.SQL_ONLY) {
+            Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, deadline,
+                    src -> new Explorer(src, deadline, Instant::now).neighbourhood(iri.value(), hops, limit));
+            if (viaLens.isPresent()) {
+                return viaLens.get();
+            }
+        }
+        return new Explorer(sql, deadline, Instant::now).neighbourhood(iri.value(), hops, limit);
     }
 
     /** One group of a node's leaves (see {@link #neighbourhood}), a page at a time: {@code cursor} is the {@code next} of the page before. */
@@ -510,8 +533,13 @@ public class GraphQueries {
     }
 
     private Explorer.Source explorerSource(GraphScope scope) {
+        return explorerSource(stores.reader(), scope);
+    }
+
+    /** The explorer's reads in SQL, with the caller's scope (the differential test of the Graph Lens compares with these). */
+    static Explorer.Source explorerSource(com.ash.suci.graph.spi.GraphReader reader, GraphScope scope) {
         return (plan, max) -> {
-            try (Solutions s = stores.reader().select(plan, scope, new QueryLimits(max, Duration.ofMillis(DEFAULT_TIMEOUT_MS)))) {
+            try (Solutions s = reader.select(plan, scope, new QueryLimits(max, Duration.ofMillis(DEFAULT_TIMEOUT_MS)))) {
                 List<Map<String, Term>> rows = new ArrayList<>();
                 while (s.hasNext()) {
                     rows.add(s.next());
