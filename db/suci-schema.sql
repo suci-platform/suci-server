@@ -629,6 +629,7 @@ CREATE TABLE extractions (
   label       TEXT NOT NULL,                          -- the key, identifier scheme, concept or currency
   value       JSONB NOT NULL,
   span_ref    TEXT NOT NULL,                          -- char=start,end into the Edition's text (RFC 5147)
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),     -- Sprint 10: when the row was recorded (see the Tier 3 note below)
   PRIMARY KEY (card_id, tier, ordinal));
 CREATE INDEX extractions_find ON extractions (kind, label);
 -- Sprint 9: Tier 2 finds ENTITY mentions (label: the entity label asked for; value: {text, score}).
@@ -638,7 +639,6 @@ ALTER TABLE extractions DROP CONSTRAINT extractions_kind_check, ADD CONSTRAINT e
 -- filters recorded_at <= knownAt (otherwise a read as of before the run would show them). A re-run appends; it never replaces rows.
 ALTER TABLE extractions DROP CONSTRAINT extractions_kind_check, ADD CONSTRAINT extractions_kind_check
   CHECK (kind IN ('FRONTMATTER','TABLE','IDENTIFIER','TERM','AMOUNT','ENTITY','FACT','RELATION'));
-ALTER TABLE extractions ADD COLUMN recorded_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 -- Visibility windows (owner's rule): a document (Volume) and each Edition may have an optional effective time, before which readers do not
 -- see it, and an optional expiry, after which they do not see it. Nothing is deleted: Curators, auditors, the Time Machine and Exam Rooms
