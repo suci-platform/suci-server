@@ -418,14 +418,16 @@ public class GraphQueries {
      */
     Explorer.Neighbourhood neighbourhood(GraphScope scope, Term.Iri iri, int hops, int limit) {
         Explorer.Source sql = explorerSource(scope);
+        // one budget for the whole answer: a fallback to SQL after a Lens attempt has what is left of it, not a fresh one
+        Instant deadline = Instant.now().plus(EXPLORER_BUDGET);
         if (hops >= 2 && lens != LensRouter.SQL_ONLY) {
-            Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, DEFAULT_TIMEOUT_MS,
-                    src -> new Explorer(src, Instant.now().plus(EXPLORER_BUDGET), Instant::now).neighbourhood(iri.value(), hops, limit));
+            Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, deadline,
+                    src -> new Explorer(src, deadline, Instant::now).neighbourhood(iri.value(), hops, limit));
             if (viaLens.isPresent()) {
                 return viaLens.get();
             }
         }
-        return new Explorer(sql, Instant.now().plus(EXPLORER_BUDGET), Instant::now).neighbourhood(iri.value(), hops, limit);
+        return new Explorer(sql, deadline, Instant::now).neighbourhood(iri.value(), hops, limit);
     }
 
     /** One group of a node's leaves (see {@link #neighbourhood}), a page at a time: {@code cursor} is the {@code next} of the page before. */

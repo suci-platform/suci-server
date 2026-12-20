@@ -61,7 +61,8 @@ class LensScaleTest {
     @Test
     void memorySpeedAndTheCeiling() throws Exception {
         String main = System.getenv("SUCI_TEST_DB_URL");
-        String admin = System.getenv().getOrDefault("SUCI_TEST_RELAY_DB_URL", main);
+        // the main test server, not the relay's: the relay's container has a small memory ceiling, and this much data does not belong there
+        String admin = main;
         Assumptions.assumeTrue(admin != null);
         String user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), pw = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
         String name = "suci_lens_scale_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
@@ -179,7 +180,7 @@ class LensScaleTest {
                     Explorer.Source sql = GraphQueries.explorerSource(reader, scope);
                     Instant far = Instant.now().plusSeconds(600);
                     long a = System.nanoTime();
-                    Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, 30_000,
+                    Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, Instant.now().plusSeconds(30),
                             src -> new Explorer(src, far, Instant::now).neighbourhood(root, hops, 500));
                     long b = System.nanoTime();
                     Explorer.Neighbourhood bySql = new Explorer(sql, far, Instant::now).neighbourhood(root, hops, 500);

@@ -6,7 +6,6 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -31,11 +30,14 @@ import org.postgresql.copy.PGCopyInputStream;
  */
 final class SnapshotLoader {
 
-    /** The counts a build is sized from (estimates for the statements), read before anything large is allocated. */
-    record Sizes(long iris, long iriBytes, long quads) {
-        /** What the snapshot will hold, roughly: both CSRs per edge, and per IRI its text, offsets, two runs' starts and its slot. */
+    /**
+     * The counts a build is sized from, read before anything large is allocated: the IRIs exactly, and the object edges as the last build
+     * and its overlay counted them (0 at the first build, when only the copy itself can tell).
+     */
+    record Sizes(long iris, long iriBytes, long edges) {
+        /** The peak of a build: the copy (and the room it reserves for the snapshot), the dictionary and its lookup, the snapshot's IRIs. */
         long estimate() {
-            return quads * 24 + iris * 40 + iriBytes;
+            return edges * (16 + Staging.SNAPSHOT_BYTES_PER_EDGE) + iris * 72 + iriBytes * 2;
         }
     }
 
@@ -61,7 +63,11 @@ final class SnapshotLoader {
         this.threads = threads;
     }
 
-    Loaded load(long maxBytes) throws SQLException, IOException, TooLarge, InterruptedException {
+    /**
+     * Copies the object edges, every allocation charged to {@code budget}: an estimate above it refuses at once ({@link TooLarge}); a copy
+     * that grows past it stops with {@link Mem.Exceeded}. {@code expectedEdges}: the object edges the Lens last held, or 0.
+     */
+    Loaded load(Mem.Budget budget, long expectedEdges) throws SQLException, IOException, TooLarge, InterruptedException {
         try (Connection main = ds.getConnection()) {
             boolean auto = main.getAutoCommit();
             main.setAutoCommit(false);
@@ -75,12 +81,9 @@ final class SnapshotLoader {
                     s.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
                     snapshot = one(s, "SELECT pg_export_snapshot()");
                     epoch = Long.parseLong(one(s, "SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'"));
-                    // the statements are estimated from the planner's figures (a count would read them all once more)
-                    long quads = Long.parseLong(one(s, "SELECT COALESCE(sum(GREATEST(c.reltuples, 0)), 0)::bigint FROM pg_inherits i "
-                            + "JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'rdf_quads'::regclass"));
                     try (ResultSet rs = s.executeQuery("SELECT count(*), COALESCE(sum(octet_length(lexical)), 0) FROM rdf_terms WHERE kind = 1")) {
                         rs.next();
-                        sizes = new Sizes(rs.getLong(1), rs.getLong(2), quads);
+                        sizes = new Sizes(rs.getLong(1), rs.getLong(2), expectedEdges);
                     }
                     try (ResultSet rs = s.executeQuery("SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
                             + "WHERE i.inhparent = 'rdf_quads'::regclass ORDER BY 1")) {
@@ -89,20 +92,29 @@ final class SnapshotLoader {
                         }
                     }
                 }
-                if (sizes.estimate() > maxBytes) {
-                    throw new TooLarge(sizes.estimate());
+                if (sizes.estimate() > budget.max() - budget.used()) {
+                    throw new TooLarge(sizes.estimate() + budget.used());
                 }
-                st = new Staging();
+                st = new Staging(budget);
                 Map<Long, Integer> graphs = graphs(main, st);
                 st.vertices(sizes.iris(), sizes.iriBytes());
-                LongIntMap terms = new LongIntMap(st.arena, sizes.iris());
+                LongIntMap terms = new LongIntMap(st.mem, sizes.iris());
+                List<byte[]> skipped = LensPlans.skipped().stream().map(x -> x.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toList();
+                int[] skip = new int[skipped.size()];
+                java.util.Arrays.fill(skip, -1);
                 PGConnection pg = main.unwrap(PGConnection.class);
                 try (DataInputStream in = copy(pg, "COPY (SELECT term_id, lexical FROM rdf_terms WHERE kind = 1 ORDER BY lexical COLLATE \"C\") TO STDOUT (FORMAT binary)")) {
                     for (byte[][] row = row(in); row != null; row = row(in)) {
-                        terms.put(longOf(row[0]), st.vertex(row[1]));
+                        int v = st.vertex(row[1]);
+                        terms.put(longOf(row[0]), v);
+                        for (int k = 0; k < skip.length; k++) {
+                            if (java.util.Arrays.equals(skipped.get(k), row[1])) {
+                                skip[k] = v;
+                            }
+                        }
                     }
                 }
-                copyQuads(snapshot, partitions, st, terms, graphs);
+                copyQuads(snapshot, partitions, st, terms, graphs, skip);
                 main.commit();
                 Staging done = st;
                 st = null;
@@ -143,7 +155,7 @@ final class SnapshotLoader {
                 GraphInfo.labels(rs.getString(6)));
     }
 
-    private void copyQuads(String snapshot, List<String> partitions, Staging st, LongIntMap terms, Map<Long, Integer> graphs)
+    private void copyQuads(String snapshot, List<String> partitions, Staging st, LongIntMap terms, Map<Long, Integer> graphs, int[] skip)
             throws SQLException, IOException, InterruptedException {
         int n = Math.max(1, Math.min(threads, partitions.size()));
         ExecutorService pool = Executors.newFixedThreadPool(n, Thread.ofPlatform().daemon().name("suci-graph-lens-copy-", 0).factory());
@@ -155,7 +167,7 @@ final class SnapshotLoader {
                     mine.add(partitions.get(k));
                 }
                 work.add(pool.submit(() -> {
-                    copyPartitions(snapshot, mine, st.newEdges(), terms, graphs);
+                    copyPartitions(snapshot, mine, st.newEdges(), terms, graphs, skip);
                     return null;
                 }));
             }
@@ -169,6 +181,9 @@ final class SnapshotLoader {
                     if (e.getCause() instanceof IOException q) {
                         throw q;
                     }
+                    if (e.getCause() instanceof Mem.Exceeded q) {
+                        throw q;
+                    }
                     throw new IllegalStateException(e.getCause());
                 }
             }
@@ -177,7 +192,7 @@ final class SnapshotLoader {
         }
     }
 
-    private void copyPartitions(String snapshot, List<String> partitions, Staging.Edges out, LongIntMap terms, Map<Long, Integer> graphs)
+    private void copyPartitions(String snapshot, List<String> partitions, Staging.Edges out, LongIntMap terms, Map<Long, Integer> graphs, int[] skip)
             throws SQLException, IOException {
         try (Connection c = ds.getConnection()) {
             boolean auto = c.getAutoCommit();
@@ -196,8 +211,9 @@ final class SnapshotLoader {
                         for (byte[][] row = row(in); row != null; row = row(in)) {
                             Integer g = graphs.get(longOf(row[0]));
                             int s = terms.get(longOf(row[1])), p = terms.get(longOf(row[2])), o = terms.get(longOf(row[3]));
-                            // a literal or blank node at either end is not an object edge; a dropped graph has no statements
-                            if (g != null && s >= 0 && p >= 0 && o >= 0) {
+                            // a literal or blank node at either end is not an object edge; a dropped graph has no statements; rdf:type and
+                            // the labels are never drawn, so the Lens does not hold them
+                            if (g != null && s >= 0 && p >= 0 && o >= 0 && !skipped(skip, p)) {
                                 out.add(g, s, p, o);
                             }
                         }
@@ -209,6 +225,15 @@ final class SnapshotLoader {
                 c.setAutoCommit(auto);
             }
         }
+    }
+
+    static boolean skipped(int[] skip, int p) {
+        for (int k : skip) {
+            if (k == p) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ----------------------------------------------------------------------------------------------------------------- binary COPY
@@ -267,10 +292,10 @@ final class SnapshotLoader {
         private final MemorySegment keys, values;
         private final long mask;
 
-        LongIntMap(Arena arena, long expected) {
+        LongIntMap(Mem mem, long expected) {
             long cap = Long.highestOneBit(Math.max(4, expected * 2 - 1)) << 1;
-            keys = arena.allocate(Mem.LONG, cap);
-            values = arena.allocate(Mem.INT, cap);
+            keys = mem.longs(cap);
+            values = mem.ints(cap);
             values.fill((byte) 0);
             mask = cap - 1;
         }

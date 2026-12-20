@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.PriorityQueue;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -49,7 +51,12 @@ import org.roaringbitmap.buffer.ImmutableRoaringBitmap;
  *       new one. What readers see now comes from {@link VisibleNow}.</li>
  *   <li><b>Scope.</b> The path cover (each allowed or denied subtree is one run of graph numbers) with the tier and KG selectors, cached
  *       per epoch in an {@link EpochCache}; then the card of each graph against {@code VisibleNow}.</li>
- *   <li><b>Memory.</b> Above {@code maxMemoryMb} the Lens drops what it holds, disables itself and says so in {@link #health()}.</li>
+ *   <li><b>Memory.</b> Every build and compaction allocates against {@code maxMemoryMb}, checked before each allocation (a compaction
+ *       counts the snapshot it folds as well). When one would pass it, the Lens frees what it holds, disables itself and says so in
+ *       {@link #publicHealth()}. A retired snapshot's memory is freed at once, under the write lock, so no reader is inside it.</li>
+ *   <li><b>Cost.</b> A read touches only the graph runs the reader may read (found by binary search), streams them merged in order and
+ *       stops at what it needs. It has a fixed budget of steps and the request's deadline; past either it declines and SQL answers. It
+ *       never waits for the lock: when the worker holds it, the read declines.</li>
  * </ul>
  *
  * <p>Nothing here is the leak boundary: every answer names the graphs it used and the positions it had applied, and the caller confirms
@@ -77,13 +84,14 @@ public final class GraphLens implements LensRouter, AutoCloseable {
     private volatile Snapshot base;
     private Overlay ov;
     private long applied;
+    private volatile long generation;
 
     private volatile State state = State.BUILDING;
     private volatile String reason;
     private volatile long caughtUpNanos;
     private volatile boolean rebuild = true;
     private volatile boolean running;
-    private volatile long lastBuildMs, lastBuildEdges, lastBuildBytes;
+    private volatile long lastBuildMs, lastBuildEdges, lastBuildBytes, knownEdges;
     private boolean woken;
     private Thread worker;
     private final AtomicLong builds = new AtomicLong(), compactions = new AtomicLong(), answered = new AtomicLong(), declined = new AtomicLong();
@@ -119,6 +127,8 @@ public final class GraphLens implements LensRouter, AutoCloseable {
 
     @Override
     public Optional<Answer> route(QueryPlan plan, GraphScope scope, QueryLimits limits, long readYourWrites) {
+        QueryLimits lim = limits == null ? QueryLimits.DEFAULT : limits;
+        long deadline = System.nanoTime() + Math.max(0, lim.timeout().toNanos());
         Optional<LensPlans.Edges> shape = LensPlans.match(plan);
         if (shape.isEmpty() || scope == null || !(scope.rule() instanceof GraphScope.Rule.Subtrees rule) || state != State.READY || !clock.listening()) {
             declined.incrementAndGet();
@@ -130,7 +140,8 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             declined.incrementAndGet();
             return Optional.empty();
         }
-        // the path cover is computed outside the lock (it reads the epochs once); it is for this snapshot only
+        // the path cover is computed outside the lock (it reads the epochs once, and the snapshot's graph list, which is on the heap); it
+        // is for this snapshot only
         ImmutableRoaringBitmap cover;
         try {
             cover = covers.get(CoverKey.of(b.generation, rule), r -> new EpochCache.Computed<>(cover(b, rule), null));
@@ -138,16 +149,25 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             declined.incrementAndGet();               // the epochs could not be read: SQL answers, as it does whenever the Lens cannot
             return Optional.empty();
         }
-        lock.readLock().lock();
+        // never queue behind the worker: a read that cannot have the lock at once goes to SQL
+        if (!lock.readLock().tryLock()) {
+            declined.incrementAndGet();
+            return Optional.empty();
+        }
         try {
+            // readYourWrites is only a hint here: the confirm step's head check subsumes it (an answer read before the caller's own write
+            // is behind the graph_outbox head, and is not used)
             if (base != b || state != State.READY || applied < readYourWrites || System.nanoTime() - caughtUpNanos > opt.maxLag().toNanos()
                     || caughtUpNanos == 0) {
                 declined.incrementAndGet();
                 return Optional.empty();
             }
-            Answer a = new Query(b, ov, rule, cover, view.cards()).edges(shape.get(), limits, applied, view);
+            Answer a = new Query(b, ov, rule, cover, view.cards(), opt.workBudget(), deadline).edges(shape.get(), lim, applied, view);
             answered.incrementAndGet();
             return Optional.of(a);
+        } catch (Over o) {
+            declined.incrementAndGet();               // past the work budget or the deadline: SQL answers
+            return Optional.empty();
         } finally {
             lock.readLock().unlock();
         }
@@ -215,7 +235,87 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         }
     }
 
-    /** One evaluation, under the read lock. */
+    /** A read ran past its work budget or its deadline. */
+    static final class Over extends RuntimeException {
+        static final Over INSTANCE = new Over();
+
+        private Over() {
+            super("over budget", null, false, false);
+        }
+    }
+
+    /** The order of two vertices: their numbers in the snapshot, their text when the overlay added either. */
+    static int compare(Snapshot b, Overlay ov, int x, int y) {
+        if (x < b.vertices && y < b.vertices) {
+            return Integer.compare(x, y);
+        }
+        return Mem.compare(ov.bytes(b, x), ov.bytes(b, y));
+    }
+
+    /** One graph's run of an anchor's edges, in (predicate, other end) order. */
+    private abstract static class Run {
+        int p, x;
+        final int g;
+
+        Run(int g) {
+            this.g = g;
+        }
+
+        /** Moves to the next edge; false at the end. */
+        abstract boolean next();
+    }
+
+    private static final class BaseRun extends Run {
+        private final Snapshot.Csr cs;
+        private long k;
+        private final long to;
+
+        BaseRun(Snapshot.Csr cs, long entry) {
+            super(cs.graph(entry));
+            this.cs = cs;
+            this.k = cs.from(entry);
+            this.to = cs.to(entry);
+        }
+
+        @Override
+        boolean next() {
+            if (k >= to) {
+                return false;
+            }
+            p = Mem.i(cs.pred, k);
+            x = Mem.i(cs.end, k);
+            k++;
+            return true;
+        }
+    }
+
+    private static final class OverlayRun extends Run {
+        private final int[] a;
+        private int i;
+
+        OverlayRun(int g, int[] a) {
+            super(g);
+            this.a = a;
+        }
+
+        @Override
+        boolean next() {
+            if (i >= a.length) {
+                return false;
+            }
+            p = a[i];
+            x = a[i + 1];
+            i += 2;
+            return true;
+        }
+    }
+
+    /**
+     * One evaluation, under the read lock. Per anchor it opens the runs of the graphs the reader may read (a graph outside the cover is
+     * skipped with the rest of its stretch by one binary search, never read), merges them in (predicate, other end, graph) order and stops
+     * as soon as it has the rows the slice needs. Every run opened or skipped and every edge read is a step; past the budget or the
+     * deadline it gives up ({@link Over}).
+     */
     private static final class Query {
         final Snapshot b;
         final Overlay ov;
@@ -224,24 +324,32 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         final GraphScope.Rule.Subtrees rule;
         final Set<String> kgs;
         final Map<Integer, Boolean> extra = new HashMap<>();
+        final long budget, deadline;
+        long work;
 
-        Query(Snapshot b, Overlay ov, GraphScope.Rule.Subtrees rule, ImmutableRoaringBitmap cover, ImmutableRoaringBitmap cards) {
+        Query(Snapshot b, Overlay ov, GraphScope.Rule.Subtrees rule, ImmutableRoaringBitmap cover, ImmutableRoaringBitmap cards, long budget, long deadline) {
             this.b = b;
             this.ov = ov;
             this.rule = rule;
             this.cover = cover;
             this.cards = cards;
             this.kgs = kgs(rule);
+            this.budget = budget;
+            this.deadline = deadline;
             rule.allowed().forEach(a -> allowed.add(GraphInfo.labels(a)));
             rule.denied().forEach(d -> denied.add(GraphInfo.labels(d)));
         }
 
-        boolean admitted(int g) {
+        void step() {
+            if (++work > budget || ((work & 255) == 0 && System.nanoTime() - deadline > 0)) {
+                throw Over.INSTANCE;
+            }
+        }
+
+        /** An overlay graph the reader may read now (the snapshot's are decided by the cover and the cards). */
+        boolean admittedOverlay(int g) {
             if (ov.masked.contains(g)) {
                 return false;
-            }
-            if (g < b.graphs.length) {
-                return cover.contains(g) && b.graphs[g].publishedIn(cards);
             }
             return extra.computeIfAbsent(g, k -> {
                 GraphInfo gi = ov.graphs.get(k - b.graphs.length);
@@ -250,84 +358,96 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         }
 
         int compare(int x, int y) {
-            if (x < b.vertices && y < b.vertices) {
-                return Integer.compare(x, y);
+            return GraphLens.compare(b, ov, x, y);
+        }
+
+        int order(Run u, Run w) {
+            int c = compare(u.p, w.p);
+            if (c != 0) {
+                return c;
             }
-            return Mem.compare(ov.bytes(b, x), ov.bytes(b, y));
+            c = compare(u.x, w.x);
+            return c != 0 ? c : Integer.compare(u.g, w.g);
+        }
+
+        /** The runs of {@code a} the reader may read, each at its first edge. */
+        PriorityQueue<Run> open(int a, boolean out) {
+            PriorityQueue<Run> runs = new PriorityQueue<>(this::order);
+            if (a < b.vertices) {
+                Snapshot.Csr cs = out ? b.fwd : b.rev;
+                long k = cs.first(a), hi = cs.last(a);
+                while (k < hi) {
+                    step();
+                    int g = cs.graph(k);
+                    if (cover.contains(g)) {
+                        if (!ov.masked.contains(g) && b.graphs[g].publishedIn(cards)) {
+                            Run r = new BaseRun(cs, k);
+                            if (r.next()) {
+                                runs.add(r);
+                            }
+                        }
+                        k++;
+                    } else {
+                        long next = cover.nextValue(g + 1);
+                        if (next < 0) {
+                            break;
+                        }
+                        k = cs.seek(k + 1, hi, (int) next);
+                    }
+                }
+            }
+            TreeMap<Integer, int[]> more = (out ? ov.fwd : ov.rev).get(a);
+            if (more != null) {
+                for (Map.Entry<Integer, int[]> m : more.entrySet()) {
+                    step();
+                    if (admittedOverlay(m.getKey())) {
+                        Run r = new OverlayRun(m.getKey(), m.getValue());
+                        if (r.next()) {
+                            runs.add(r);
+                        }
+                    }
+                }
+            }
+            return runs;
         }
 
         Answer edges(LensPlans.Edges e, QueryLimits limits, long outboxApplied, VisibleNow.View view) {
             List<Integer> anchors = new ArrayList<>();
             Set<Integer> seen = new java.util.HashSet<>();
             for (Term.Iri n : e.nodes()) {
+                step();
                 int v = ov.vertex(b, n.value().getBytes(StandardCharsets.UTF_8));
                 if (v >= 0 && seen.add(v)) {
                     anchors.add(v);
                 }
             }
             anchors.sort(this::compare);
-            Set<Integer> skip = new java.util.HashSet<>();
-            for (String s : LensPlans.skipped()) {
-                int v = ov.vertex(b, s.getBytes(StandardCharsets.UTF_8));
-                if (v >= 0) {
-                    skip.add(v);
-                }
-            }
-            long want = e.offset() + e.limit();
+            long want = e.offset() + e.limit() < 0 ? Long.MAX_VALUE : e.offset() + e.limit();
             List<int[]> rows = new ArrayList<>();
             long skipped = 0;
             for (int a : anchors) {
                 if (rows.size() + skipped >= want) {
                     break;
                 }
-                List<int[]> cand = new ArrayList<>();
-                if (a < b.vertices) {
-                    var off = e.out() ? b.fOff : b.rOff;
-                    var pred = e.out() ? b.fPred : b.rPred;
-                    var end = e.out() ? b.fDst : b.rSrc;
-                    var graph = e.out() ? b.fGraph : b.rGraph;
-                    for (long k = Mem.l(off, a), to = Mem.l(off, a + 1); k < to; k++) {
-                        int p = Mem.i(pred, k);
-                        if (skip.contains(p)) {
-                            continue;
-                        }
-                        int g = Mem.i(graph, k);
-                        if (admitted(g)) {
-                            cand.add(new int[] {p, Mem.i(end, k), g});
-                        }
+                PriorityQueue<Run> runs = open(a, e.out());
+                int lastP = -1, lastX = -1;
+                while (!runs.isEmpty() && rows.size() + skipped < want) {
+                    step();
+                    Run r = runs.poll();
+                    int p = r.p, x = r.x, g = r.g;
+                    if (r.next()) {
+                        runs.add(r);
                     }
-                }
-                Overlay.IntList more = (e.out() ? ov.fwd : ov.rev).get(a);
-                if (more != null) {
-                    for (int k = 0; k < more.n; k += 3) {
-                        int p = more.a[k], x = more.a[k + 1], g = more.a[k + 2];
-                        if (!skip.contains(p) && admitted(g)) {
-                            cand.add(new int[] {p, x, g});
-                        }
-                    }
-                    cand.sort((u, w) -> {
-                        int c = compare(u[0], w[0]);
-                        if (c != 0) {
-                            return c;
-                        }
-                        c = compare(u[1], w[1]);
-                        return c != 0 ? c : Integer.compare(u[2], w[2]);
-                    });
-                }
-                int[] last = null;
-                for (int[] c : cand) {
-                    if (last != null && last[0] == c[0] && last[1] == c[1]) {
+                    if (p == lastP && x == lastX) {
                         continue;                       // DISTINCT: one row per (predicate, other end), from its first admitted graph
                     }
-                    last = c;
-                    if (rows.size() + skipped >= want) {
-                        break;
-                    }
+                    lastP = p;
+                    lastX = x;
                     if (skipped < e.offset()) {
                         skipped++;
                         continue;
                     }
-                    rows.add(new int[] {a, c[0], c[1], c[2]});
+                    rows.add(new int[] {a, p, x, g});
                 }
             }
             // every row read counts, also one past the caller's cap: the truncated flag is said from it
@@ -339,7 +459,7 @@ public final class GraphLens implements LensRouter, AutoCloseable {
                 }
             }
             boolean truncated = false;
-            long max = Math.max(0, limits == null ? QueryLimits.DEFAULT.maxRows() : limits.maxRows());
+            long max = Math.max(0, limits.maxRows());
             if (rows.size() > max) {
                 rows = rows.subList(0, (int) max);
                 truncated = true;
@@ -365,13 +485,12 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             int[] a = new int[6];
             int n;
 
-            void add(int x, int y, int z) {
-                if (n + 3 > a.length) {
+            void add(int x, int y) {
+                if (n + 2 > a.length) {
                     a = Arrays.copyOf(a, a.length * 2);
                 }
                 a[n++] = x;
                 a[n++] = y;
-                a[n++] = z;
             }
         }
 
@@ -381,7 +500,8 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         final Map<String, Integer> graphByIri = new HashMap<>();
         final Map<String, Integer> vertexByIri = new HashMap<>();
         final List<byte[]> vertexBytes = new ArrayList<>();
-        final Map<Integer, IntList> fwd = new HashMap<>(), rev = new HashMap<>();
+        /** Per vertex, per overlay graph: (predicate, other end) pairs in order, as the snapshot's runs are. */
+        final Map<Integer, TreeMap<Integer, int[]>> fwd = new HashMap<>(), rev = new HashMap<>();
         long edges;
         long vertexBytesTotal;
         int maskedBase;
@@ -473,12 +593,13 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         }
     }
 
-    /** A full build: the cursor first, then the copy, then the swap. */
+    /**
+     * A full build: the old snapshot is retired first (a rebuilding Lens answers nothing, so nothing needs it, and its memory is not held
+     * beside the new one), then the cursor, then the copy, then the swap. Everything is allocated against the ceiling.
+     */
     private void build() throws Exception {
         rebuild = false;
-        if (base != null) {
-            state = State.REBUILDING;
-        }
+        retire(base != null ? State.REBUILDING : State.BUILDING, null);
         long start = System.nanoTime();
         long upTo;
         try (Connection c = ds.getConnection()) {
@@ -489,25 +610,25 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             }
         }
         long max = opt.maxMemoryMb() * 1024 * 1024;
+        Mem.Budget budget = new Mem.Budget(max, 0);
         SnapshotLoader.Loaded loaded;
-        try {
-            loaded = loader.load(max);
-        } catch (SnapshotLoader.TooLarge t) {
-            disable("estimated " + t.estimate / (1024 * 1024) + " MB is above the ceiling of " + opt.maxMemoryMb() + " MB");
-            return;
-        }
         Snapshot nb;
-        try (Staging st = loaded.staging()) {
-            long generation = base == null ? 1 : base.generation + 1;
-            nb = Snapshot.build(generation, loaded.bulkEpoch(), st);
-        }
-        if (nb.bytes() > max) {
-            disable(nb.bytes() / (1024 * 1024) + " MB is above the ceiling of " + opt.maxMemoryMb() + " MB");
+        try {
+            loaded = loader.load(budget, knownEdges);
+            try (Staging st = loaded.staging()) {
+                nb = Snapshot.build(generation + 1, loaded.bulkEpoch(), st, budget);
+            }
+        } catch (SnapshotLoader.TooLarge t) {
+            disable("estimated " + Mem.mb(t.estimate) + " MB is above the ceiling of " + opt.maxMemoryMb() + " MB");
+            return;
+        } catch (Mem.Exceeded x) {
+            disable("a build would hold " + Mem.mb(x.wanted) + " MB, above the ceiling of " + opt.maxMemoryMb() + " MB");
             return;
         }
         lock.writeLock().lock();
         try {
             base = nb;
+            generation = nb.generation;
             ov = new Overlay();
             applied = upTo;
             caughtUpNanos = 0;                       // not current until the next round reads an empty outbox
@@ -516,12 +637,34 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         } finally {
             lock.writeLock().unlock();
         }
+        knownEdges = nb.edges;
         lastBuildMs = (System.nanoTime() - start) / 1_000_000;
         lastBuildEdges = nb.edges;
         lastBuildBytes = nb.bytes();
         builds.incrementAndGet();
         LOG.log(System.Logger.Level.INFO, "Graph Lens built: " + nb.vertices + " IRIs, " + nb.edges + " edges, " + nb.graphs.length + " graphs, "
-                + nb.bytes() / (1024 * 1024) + " MB in " + lastBuildMs + " ms");
+                + Mem.mb(nb.bytes()) + " MB in " + lastBuildMs + " ms");
+    }
+
+    /** Takes the snapshot and overlay away under the write lock (readers drain first), then frees the snapshot's memory. */
+    private void retire(State next, String why) {
+        Snapshot old;
+        lock.writeLock().lock();
+        try {
+            old = base;
+            if (old != null) {
+                knownEdges = old.edges + (ov == null ? 0 : ov.edges);
+            }
+            base = null;
+            ov = null;
+            state = next;
+            reason = why;
+        } finally {
+            lock.writeLock().unlock();
+        }
+        if (old != null) {
+            old.close();
+        }
     }
 
     /** Reads the outbox once; true when there may be more to read at once. */
@@ -560,7 +703,7 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             }
             long max = opt.maxMemoryMb() * 1024 * 1024;
             if (b.bytes() + ov.bytes() > max) {
-                disable((b.bytes() + ov.bytes()) / (1024 * 1024) + " MB with the overlay is above the ceiling of " + opt.maxMemoryMb() + " MB");
+                disable(Mem.mb(b.bytes() + ov.bytes()) + " MB with the overlay is above the ceiling of " + opt.maxMemoryMb() + " MB");
                 return false;
             }
             if (ov.edges > Math.max(opt.compactFloor(), opt.compactRatio() * b.edges)
@@ -601,8 +744,9 @@ public final class GraphLens implements LensRouter, AutoCloseable {
             if (!live.isEmpty()) {
                 try (PreparedStatement ps = c.prepareStatement("SELECT q.g, ts.lexical, tp.lexical, tob.lexical FROM rdf_quads q "
                         + "JOIN rdf_terms ts ON ts.term_id = q.s JOIN rdf_terms tp ON tp.term_id = q.p JOIN rdf_terms tob ON tob.term_id = q.o "
-                        + "WHERE q.g = ANY(?) AND q.tx_to IS NULL AND ts.kind = 1 AND tob.kind = 1")) {
+                        + "WHERE q.g = ANY(?) AND q.tx_to IS NULL AND ts.kind = 1 AND tob.kind = 1 AND tp.lexical <> ALL(?)")) {
                     ps.setArray(1, c.createArrayOf("bigint", live.keySet().toArray()));
+                    ps.setArray(2, c.createArrayOf("text", LensPlans.skipped().toArray()));
                     ps.setFetchSize(10_000);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -639,21 +783,52 @@ public final class GraphLens implements LensRouter, AutoCloseable {
                 now.put(iri, n);
             }
         }
+        Map<Integer, Map<Integer, Overlay.IntList>> f = new HashMap<>(), rv = new HashMap<>();
         for (Object[] q : r.quads()) {
             int g = now.get((String) q[0]);
             int s = ov.vertexOrAdd(b, (String) q[1]), p = ov.vertexOrAdd(b, (String) q[2]), o = ov.vertexOrAdd(b, (String) q[3]);
-            ov.fwd.computeIfAbsent(s, k -> new Overlay.IntList()).add(p, o, g);
-            ov.rev.computeIfAbsent(o, k -> new Overlay.IntList()).add(p, s, g);
+            f.computeIfAbsent(s, k -> new HashMap<>()).computeIfAbsent(g, k -> new Overlay.IntList()).add(p, o);
+            rv.computeIfAbsent(o, k -> new HashMap<>()).computeIfAbsent(g, k -> new Overlay.IntList()).add(p, s);
             ov.edges++;
         }
+        place(b, ov, f, ov.fwd);
+        place(b, ov, rv, ov.rev);
     }
 
-    /** Folds the overlay into a new snapshot, from memory. Readers use the old one meanwhile; only this thread changes either. */
+    /** Sorts each new run by (predicate, other end) and files it under its vertex and graph. */
+    private static void place(Snapshot b, Overlay ov, Map<Integer, Map<Integer, Overlay.IntList>> runs, Map<Integer, TreeMap<Integer, int[]>> into) {
+        runs.forEach((v, byGraph) -> byGraph.forEach((g, l) -> {
+            int n = l.n / 2;
+            Integer[] idx = new Integer[n];
+            for (int k = 0; k < n; k++) {
+                idx[k] = k;
+            }
+            int[] a = l.a;
+            Arrays.sort(idx, (u, w) -> {
+                int c = compare(b, ov, a[2 * u], a[2 * w]);
+                return c != 0 ? c : compare(b, ov, a[2 * u + 1], a[2 * w + 1]);
+            });
+            int[] sorted = new int[2 * n];
+            for (int k = 0; k < n; k++) {
+                sorted[2 * k] = a[2 * idx[k]];
+                sorted[2 * k + 1] = a[2 * idx[k] + 1];
+            }
+            into.computeIfAbsent(v, k -> new TreeMap<>()).put(g, sorted);
+        }));
+    }
+
+    /**
+     * Folds the overlay into a new snapshot, from memory. Readers use the old one meanwhile; only this thread changes either. The old
+     * snapshot and the overlay count against the ceiling with everything the fold allocates; when the fold would pass it, the Lens disables
+     * itself instead.
+     */
     private void compact() {
         Snapshot b = base;
         Overlay o = ov;
+        long max = opt.maxMemoryMb() * 1024 * 1024;
+        Mem.Budget budget = new Mem.Budget(max, b.bytes() + o.bytes());
         Snapshot nb;
-        try (Staging st = new Staging()) {
+        try (Staging st = new Staging(budget)) {
             long lexBytes = Mem.l(b.lexOff, b.vertices) + o.vertexBytesTotal;
             st.vertices((long) b.vertices + o.vertexBytes.size(), lexBytes);
             for (int v = 0; v < b.vertices; v++) {
@@ -673,73 +848,88 @@ public final class GraphLens implements LensRouter, AutoCloseable {
                 }
             }
             Staging.Edges e = st.newEdges();
+            Snapshot.Csr cs = b.fwd;
             for (int v = 0; v < b.vertices; v++) {
-                for (long k = Mem.l(b.fOff, v), to = Mem.l(b.fOff, v + 1); k < to; k++) {
-                    int g = gmap[Mem.i(b.fGraph, k)];
+                for (long k = cs.first(v), hi = cs.last(v); k < hi; k++) {
+                    int g = gmap[cs.graph(k)];
                     if (g >= 0) {
-                        e.add(g, v, Mem.i(b.fPred, k), Mem.i(b.fDst, k));
+                        for (long j = cs.from(k), to = cs.to(k); j < to; j++) {
+                            e.add(g, v, Mem.i(cs.pred, j), Mem.i(cs.end, j));
+                        }
                     }
                 }
             }
-            o.fwd.forEach((s, l) -> {
-                for (int k = 0; k < l.n; k += 3) {
-                    int g = gmap[l.a[k + 2]];
-                    if (g >= 0) {
-                        e.add(g, s, l.a[k], l.a[k + 1]);
+            o.fwd.forEach((s, byGraph) -> byGraph.forEach((og, pairs) -> {
+                int g = gmap[og];
+                if (g >= 0) {
+                    for (int k = 0; k < pairs.length; k += 2) {
+                        e.add(g, s, pairs[k], pairs[k + 1]);
                     }
                 }
-            });
-            nb = Snapshot.build(b.generation + 1, b.bulkEpoch, st);
+            }));
+            nb = Snapshot.build(b.generation + 1, b.bulkEpoch, st, budget);
+        } catch (Mem.Exceeded x) {
+            disable("a compaction would hold " + Mem.mb(x.wanted) + " MB, above the ceiling of " + opt.maxMemoryMb() + " MB");
+            return;
         }
         lock.writeLock().lock();
         try {
             base = nb;
+            generation = nb.generation;
             ov = new Overlay();
         } finally {
             lock.writeLock().unlock();
         }
+        b.close();                                     // no reader can be in it: they all took the read lock, and the swap had the write lock
+        knownEdges = nb.edges;
         compactions.incrementAndGet();
     }
 
     private void disable(String why) {
-        lock.writeLock().lock();
-        try {
-            base = null;
-            ov = null;
-            state = State.DISABLED_MEMORY;
-            reason = why;
-        } finally {
-            lock.writeLock().unlock();
-        }
+        retire(State.DISABLED_MEMORY, why);
         LOG.log(System.Logger.Level.WARNING, "The Graph Lens disabled itself: " + why + "; SQL answers every graph query.");
     }
 
     // ------------------------------------------------------------------------------------------------------------------------ health
 
-    /** What {@code /health} reports. */
-    public Map<String, Object> health() {
+    /**
+     * What the unauthenticated readiness check may say: whether the Lens is answering, or why not, and its ceiling. Nothing that moves with
+     * the data (sizes, positions, counters) is in it: a delta of those would tell anyone that something was written or shredded somewhere,
+     * and the counters would tell whether a request was answered by the Lens.
+     */
+    public Map<String, Object> publicHealth() {
         Map<String, Object> h = new LinkedHashMap<>();
-        lock.readLock().lock();
-        try {
-            h.put("state", state.name());
-            if (reason != null) {
-                h.put("reason", reason);
-            }
-            Snapshot b = base;
-            if (b != null) {
-                h.put("generation", b.generation);
-                h.put("iris", b.vertices);
-                h.put("edges", b.edges);
-                h.put("graphs", b.graphs.length);
-                h.put("overlayEdges", ov.edges);
-                h.put("memoryMb", (b.bytes() + ov.bytes()) / (1024 * 1024));
-            }
-            h.put("maxMemoryMb", opt.maxMemoryMb());
-            h.put("outboxApplied", applied);
-            h.put("lagMs", caughtUpNanos == 0 ? null : (System.nanoTime() - caughtUpNanos) / 1_000_000);
-        } finally {
-            lock.readLock().unlock();
+        h.put("state", state.name());
+        String r = reason;
+        if (r != null) {
+            h.put("reason", r);
         }
+        h.put("maxMemoryMb", opt.maxMemoryMb());
+        return h;
+    }
+
+    /** Everything, for administrators only ({@code GET /api/v1/admin/graph-lens}). */
+    public Map<String, Object> health() {
+        Map<String, Object> h = publicHealth();
+        if (!lock.readLock().tryLock()) {
+            h.put("busy", true);                      // the worker holds the lock: sizes next time
+        } else {
+            try {
+                Snapshot b = base;
+                if (b != null) {
+                    h.put("generation", b.generation);
+                    h.put("iris", b.vertices);
+                    h.put("edges", b.edges);
+                    h.put("graphs", b.graphs.length);
+                    h.put("overlayEdges", ov.edges);
+                    h.put("memoryMb", Mem.mb(b.bytes() + ov.bytes()));
+                }
+                h.put("outboxApplied", applied);
+            } finally {
+                lock.readLock().unlock();
+            }
+        }
+        h.put("lagMs", caughtUpNanos == 0 ? null : (System.nanoTime() - caughtUpNanos) / 1_000_000);
         h.put("builds", builds.get());
         h.put("compactions", compactions.get());
         h.put("lastBuildMs", lastBuildMs);
@@ -755,8 +945,7 @@ public final class GraphLens implements LensRouter, AutoCloseable {
 
     /** Snapshot generation (each build and compaction adds one); 0 before the first. */
     public long generation() {
-        Snapshot b = base;
-        return b == null ? 0 : b.generation;
+        return generation;
     }
 
     public long builds() {
@@ -794,10 +983,13 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         if (t != null) {
             t.interrupt();
             try {
-                t.join(500);
+                t.join(5_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+        if (t == null || !t.isAlive()) {
+            retire(State.CLOSED, null);              // the worker has stopped: nothing else frees the snapshot
         }
     }
 }

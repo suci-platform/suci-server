@@ -41,7 +41,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /**
- * The Graph Lens in the server (Sprint 10, §4), turned on: it is wired behind the explorer, {@code /health} reports it, a two-hop
+ * The Graph Lens in the server (Sprint 10, §4), turned on: it is wired behind the explorer, {@code /health} reports its state only (its
+ * counters are for administrators), a two-hop
  * neighbourhood is answered through it, and a hidden anchor cannot be told from a missing one by time (K-S, 600 a side, pooled; fails at
  * p ≤ 0.01 with D ≥ 0.1). Both get their 404 before the Lens is asked, which is what makes them the same.
  */
@@ -73,6 +74,8 @@ class LensServerTest {
             PgAccessControl ac = new PgAccessControl(ds);
             ac.addPrincipal("priya", PrincipalKind.USER, "priya");
             ac.assignRole("priya", "reader", CallNumber.parse(RISK), Instant.now().minusSeconds(60), "setup");
+            ac.addPrincipal("root", PrincipalKind.USER, "root");
+            ac.assignRole("root", "admin", CallNumber.parse(BANK), Instant.now().minusSeconds(60), "setup");
             try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
                 for (String[] kg : List.of(new String[] {"risk", RISK}, new String[] {"tre", TREASURY})) {
                     st.execute("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) SELECT '" + kg[0] + "', 'urn:kg:" + kg[0] + "', '"
@@ -131,6 +134,20 @@ class LensServerTest {
         JsonNode ready = F.json.readTree(mvc.perform(get("/api/v1/health/ready")).andReturn().getResponse().getContentAsString());
         assertTrue(ready.path("graphLens").path("enabled").asBoolean(), ready.toString());
         assertEquals("READY", ready.path("graphLens").path("state").asText(), ready.toString());
+        // the open check says only whether the Lens answers: nothing that moves with the data
+        Set<String> keys = new HashSet<>();
+        ready.path("graphLens").fieldNames().forEachRemaining(keys::add);
+        assertEquals(Set.of("enabled", "state", "maxMemoryMb"), keys, ready.toString());
+    }
+
+    @Test
+    void theLensCountersAreForAdministratorsOnly() throws Exception {
+        world();
+        JsonNode d = F.json.readTree(mvc.perform(get("/api/v1/admin/graph-lens").header("Authorization", F.bearer("root"))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        assertTrue(d.has("edges") && d.has("answered") && d.has("outboxApplied"), d.toString());
+        mvc.perform(get("/api/v1/admin/graph-lens").header("Authorization", F.bearer("priya"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/admin/graph-lens")).andExpect(status().isUnauthorized());
     }
 
     @Test

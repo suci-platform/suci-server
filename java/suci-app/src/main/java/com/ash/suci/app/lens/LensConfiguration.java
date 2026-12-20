@@ -32,8 +32,22 @@ public class LensConfiguration {
         return new GraphLens(ds, clock, visible, o).start();
     }
 
-    /** What {@code /api/v1/health/ready} says of the Lens: off, or its state (a Lens that disabled itself says why). */
+    /**
+     * What the unauthenticated {@code /api/v1/health/ready} says of the Lens: off, or its state, why it is not answering, and its ceiling.
+     * Nothing that moves with the data: sizes, positions and counters are for administrators ({@link #details}).
+     */
     public static Map<String, Object> health(LensRouter router) {
+        if (router instanceof GraphLens lens) {
+            Map<String, Object> h = new LinkedHashMap<>();
+            h.put("enabled", true);
+            h.putAll(lens.publicHealth());
+            return h;
+        }
+        return Map.of("enabled", false);
+    }
+
+    /** Everything the Lens reports, for {@code GET /api/v1/admin/graph-lens} (administrators only). */
+    public static Map<String, Object> details(LensRouter router) {
         if (router instanceof GraphLens lens) {
             Map<String, Object> h = new LinkedHashMap<>();
             h.put("enabled", true);

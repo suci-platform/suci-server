@@ -40,11 +40,24 @@ final class LensReads implements Explorer.Source {
         }
     }
 
-    /** Tests only: the planted leak of the differential test's control. With it on, the confirm step passes everything. */
-    static volatile boolean controlSkipConfirm;
+    /** The confirm step as a function: production always uses {@link #CONFIRM}; tests hand in a broken one for the planted-leak control. */
+    @FunctionalInterface
+    interface Confirm {
+        boolean confirm(DataSource ds, GraphScope.Rule.Subtrees rule, List<LensRouter.Answer> answers);
+    }
 
-    /** Answers the Lens gave and SQL confirmed; answers that went to SQL (declined, or not confirmed). */
-    static final AtomicLong ANSWERED = new AtomicLong(), DECLINED = new AtomicLong(), NOT_CONFIRMED = new AtomicLong();
+    /**
+     * Which parts of the confirm step run. Production runs all of them ({@link #ALL}); only the differential test's controls build another,
+     * to show that each part, alone, is needed.
+     */
+    record Checks(boolean graphs, boolean heads, boolean until) {
+        static final Checks ALL = new Checks(true, true, true);
+    }
+
+    static final Confirm CONFIRM = (ds, rule, answers) -> confirm(ds, rule, answers, Checks.ALL);
+
+    /** Answers the Lens gave and SQL confirmed; answers that went to SQL (declined, not confirmed, or the Lens failed). */
+    static final AtomicLong ANSWERED = new AtomicLong(), DECLINED = new AtomicLong(), NOT_CONFIRMED = new AtomicLong(), FAILED = new AtomicLong();
 
     static final String CONFIRM_HEADS = "(SELECT COALESCE(max(position), 0) FROM graph_outbox), (SELECT COALESCE(max(position), 0) FROM publication_log), "
             + "(SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'), now()";
@@ -52,14 +65,14 @@ final class LensReads implements Explorer.Source {
     private final LensRouter lens;
     private final Explorer.Source sql;
     private final GraphScope scope;
-    private final int timeoutMs;
+    private final Instant deadline;
     private final List<LensRouter.Answer> answers = new ArrayList<>();
 
-    private LensReads(LensRouter lens, Explorer.Source sql, GraphScope scope, int timeoutMs) {
+    private LensReads(LensRouter lens, Explorer.Source sql, GraphScope scope, Instant deadline) {
         this.lens = lens;
         this.sql = sql;
         this.scope = scope;
-        this.timeoutMs = timeoutMs;
+        this.deadline = deadline;
     }
 
     @Override
@@ -67,30 +80,45 @@ final class LensReads implements Explorer.Source {
         if (LensPlans.match(plan).isEmpty()) {
             return sql.select(plan, max);
         }
-        LensRouter.Answer a = lens.route(plan, scope, new QueryLimits(max, Duration.ofMillis(timeoutMs)), 0).orElseThrow(Declined::new);
+        Duration left = Duration.between(Instant.now(), deadline);
+        if (left.isNegative() || left.isZero()) {
+            throw new Declined();
+        }
+        LensRouter.Answer a = lens.route(plan, scope, new QueryLimits(max, left), 0).orElseThrow(Declined::new);
         answers.add(a);
         return new Explorer.Rows(a.rows(), a.truncated());
     }
 
     /**
-     * The neighbourhood with its edges read from the Lens, or empty when the Lens declined or the confirm step refused: the caller then
-     * computes it in SQL. {@code explorer} makes the explorer over a source.
+     * The neighbourhood with its edges read from the Lens, or empty when the Lens declined, failed or the confirm step refused: the caller
+     * then computes it in SQL, within what is left before {@code deadline}. {@code explorer} makes the explorer over a source.
      */
-    static <T> Optional<T> run(LensRouter lens, Explorer.Source sql, DataSource ds, GraphScope scope, int timeoutMs,
+    static <T> Optional<T> run(LensRouter lens, Explorer.Source sql, DataSource ds, GraphScope scope, Instant deadline,
             java.util.function.Function<Explorer.Source, T> explorer) {
+        return run(lens, sql, ds, scope, deadline, explorer, CONFIRM);
+    }
+
+    /** As above with the confirm step given: package-private, for the differential test's controls only. */
+    static <T> Optional<T> run(LensRouter lens, Explorer.Source sql, DataSource ds, GraphScope scope, Instant deadline,
+            java.util.function.Function<Explorer.Source, T> explorer, Confirm confirm) {
         if (!(scope.rule() instanceof GraphScope.Rule.Subtrees rule)) {
             DECLINED.incrementAndGet();
             return Optional.empty();
         }
-        LensReads reads = new LensReads(lens, sql, scope, timeoutMs);
+        LensReads reads = new LensReads(lens, sql, scope, deadline);
         T answer;
         try {
             answer = explorer.apply(reads);
         } catch (Declined d) {
             DECLINED.incrementAndGet();
             return Optional.empty();
+        } catch (RuntimeException e) {
+            // a Lens that fails is a Lens that declined: SQL answers (an SQL read failing here fails the same way there, and is reported)
+            System.getLogger(LensReads.class.getName()).log(System.Logger.Level.WARNING, "The Graph Lens failed a read; SQL answers: " + e);
+            FAILED.incrementAndGet();
+            return Optional.empty();
         }
-        if (!confirm(ds, rule, reads.answers)) {
+        if (!confirm.confirm(ds, rule, reads.answers)) {
             NOT_CONFIRMED.incrementAndGet();
             return Optional.empty();
         }
@@ -99,10 +127,7 @@ final class LensReads implements Explorer.Source {
     }
 
     /** The confirm step: one statement, at its own {@code now()}. */
-    static boolean confirm(DataSource ds, GraphScope.Rule.Subtrees rule, List<LensRouter.Answer> answers) {
-        if (controlSkipConfirm) {
-            return true;
-        }
+    static boolean confirm(DataSource ds, GraphScope.Rule.Subtrees rule, List<LensRouter.Answer> answers, Checks checks) {
         TreeSet<String> graphs = new TreeSet<>();
         long outbox = Long.MAX_VALUE, publication = Long.MAX_VALUE;
         Instant until = null;
@@ -128,8 +153,9 @@ final class LensReads implements Explorer.Source {
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 Instant now = rs.getObject(5, OffsetDateTime.class).toInstant();
-                return rs.getLong(1) == graphs.size() && rs.getLong(2) <= outbox && rs.getLong(3) <= publication && rs.getLong(4) == epoch
-                        && (until == null || now.isBefore(until));
+                // the head check also covers read-your-writes: a caller's own write is behind the graph_outbox head the Lens had applied
+                return (!checks.graphs() || rs.getLong(1) == graphs.size()) && (!checks.heads() || rs.getLong(2) <= outbox && rs.getLong(3) <= publication)
+                        && rs.getLong(4) == epoch && (!checks.until() || until == null || now.isBefore(until));
             }
         } catch (SQLException e) {
             // a confirm that cannot run confirms nothing

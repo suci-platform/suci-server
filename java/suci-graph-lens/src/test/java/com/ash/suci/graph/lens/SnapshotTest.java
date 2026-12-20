@@ -47,10 +47,12 @@ class SnapshotTest {
             long bytes = input.stream().mapToLong(s -> s.getBytes(StandardCharsets.UTF_8).length).sum();
             st.vertices(input.size(), bytes);
             input.forEach(s -> st.vertex(s.getBytes(StandardCharsets.UTF_8)));
-            st.graphs.add(new GraphInfo(1, "urn:g:1", GraphTier.DOMAIN, -1, "urn:kg:x", new String[] {"Bank"}));
+            for (int g = 0; g < 7; g++) {
+                st.graphs.add(new GraphInfo(g + 1, "urn:g:" + g, GraphTier.DOMAIN, -1, "urn:kg:x", new String[] {"Bank", "W" + (g % 3)}));
+            }
             Staging.Edges e = st.newEdges();
             for (int k = 0; k < 5_000; k++) {
-                e.add(0, r.nextInt(input.size()), r.nextInt(input.size()), r.nextInt(input.size()));
+                e.add(r.nextInt(7), r.nextInt(input.size()), r.nextInt(input.size()), r.nextInt(input.size()));
             }
             Snapshot s = Snapshot.build(1, 1, st);
             List<String> expected = new ArrayList<>(new TreeSet<>(input));
@@ -60,16 +62,44 @@ class SnapshotTest {
                 assertEquals(v, s.vertex(expected.get(v).getBytes(StandardCharsets.UTF_8)));
             }
             assertEquals(-1, s.vertex("urn:t:none".getBytes(StandardCharsets.UTF_8)));
-            // each run sorted by (predicate, other end, graph), and both directions hold every edge
-            for (int v = 0; v < s.vertices; v++) {
-                for (long k = Mem.l(s.fOff, v) + 1; k < Mem.l(s.fOff, v + 1); k++) {
-                    long a = ((long) Mem.i(s.fPred, k - 1) << 32) | Mem.i(s.fDst, k - 1), b = ((long) Mem.i(s.fPred, k) << 32) | Mem.i(s.fDst, k);
-                    assertTrue(a <= b);
+            // each vertex's runs in graph order, one per graph, each sorted by (predicate, other end); both directions hold every edge
+            for (Snapshot.Csr cs : List.of(s.fwd, s.rev)) {
+                long seen = 0;
+                for (int v = 0; v < s.vertices; v++) {
+                    for (long k = cs.first(v); k < cs.last(v); k++) {
+                        assertTrue(cs.from(k) < cs.to(k), "no empty run");
+                        if (k > cs.first(v)) {
+                            assertTrue(cs.graph(k - 1) < cs.graph(k), "runs in graph order, one per graph");
+                        }
+                        for (long j = cs.from(k) + 1; j < cs.to(k); j++) {
+                            long a = ((long) Mem.i(cs.pred, j - 1) << 32) | Mem.i(cs.end, j - 1), b = ((long) Mem.i(cs.pred, j) << 32) | Mem.i(cs.end, j);
+                            assertTrue(a <= b);
+                        }
+                        seen += cs.to(k) - cs.from(k);
+                        // the binary search lands on the run of its graph, or past where it would be
+                        assertEquals(k, cs.seek(cs.first(v), cs.last(v), cs.graph(k)));
+                    }
                 }
+                assertEquals(5_000, seen);
             }
-            assertEquals(5_000, Mem.l(s.fOff, s.vertices));
-            assertEquals(5_000, Mem.l(s.rOff, s.vertices));
+            s.close();
         }
+    }
+
+    /** A build that would pass its budget stops before the allocation that would, and frees what it took. */
+    @Test
+    void aBuildStopsAtItsBudget() {
+        Mem.Budget budget = new Mem.Budget(64 * 1024, 0);
+        try (Staging st = new Staging(budget)) {
+            st.vertices(100, 1_000);
+            for (int k = 0; k < 100; k++) {
+                st.vertex(("urn:b:" + k).getBytes(StandardCharsets.UTF_8));
+            }
+            st.graphs.add(new GraphInfo(1, "urn:g:b", GraphTier.DOMAIN, -1, null, new String[] {"Bank"}));
+            Staging.Edges e = st.newEdges();
+            org.junit.jupiter.api.Assertions.assertThrows(Mem.Exceeded.class, () -> e.add(0, 1, 2, 3), "a chunk and its snapshot room are past 64 KB");
+        }
+        assertEquals(0, budget.used(), "everything given back");
     }
 
     @Test
@@ -126,9 +156,9 @@ class SnapshotTest {
             assertTrue(values[perm[k - 1]] <= values[perm[k]]);
         }
         try (Staging st = new Staging()) {
-            var x = st.arena.allocate(Mem.INT, 3_000);
-            var y = st.arena.allocate(Mem.INT, 3_000);
-            var z = st.arena.allocate(Mem.INT, 3_000);
+            var x = st.mem.ints(3_000);
+            var y = st.mem.ints(3_000);
+            var z = st.mem.ints(3_000);
             List<long[]> ref = new ArrayList<>();
             for (int k = 0; k < 3_000; k++) {
                 int a = r.nextInt(20), b = r.nextInt(20), c = r.nextInt(20);

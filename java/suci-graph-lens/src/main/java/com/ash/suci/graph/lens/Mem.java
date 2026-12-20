@@ -4,37 +4,110 @@ package com.ash.suci.graph.lens;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Off-heap arrays for the snapshot. Each snapshot owns an automatic arena, freed when the snapshot is no longer reachable: a reader still
- * holding an old snapshot keeps its memory alive, so a swap never frees memory under a running query.
+ * Off-heap arrays for a snapshot, in one explicit shared arena. The Lens closes it when the snapshot is retired (a swap, a rebuild, the
+ * ceiling), always after taking the write lock, so no reader is inside it. Every allocation is charged to a {@link Budget} first.
  */
-final class Mem {
+final class Mem implements AutoCloseable {
 
     static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
     static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG;
     static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
 
-    private final Arena arena = Arena.ofAuto();
+    /**
+     * The ceiling for one build or compaction: what is already held (the snapshot being folded, its overlay) plus everything the work
+     * allocates. An allocation is checked before it is made, so the ceiling is never passed, only refused.
+     */
+    static final class Budget {
+        private final long max;
+        private final AtomicLong used;
+
+        Budget(long max, long already) {
+            this.max = max;
+            this.used = new AtomicLong(already);
+        }
+
+        static Budget unlimited() {
+            return new Budget(Long.MAX_VALUE, 0);
+        }
+
+        void charge(long n) {
+            long u = used.addAndGet(n);
+            if (u > max || u < 0) {
+                used.addAndGet(-n);
+                throw new Exceeded(u, max);
+            }
+        }
+
+        void release(long n) {
+            used.addAndGet(-n);
+        }
+
+        long used() {
+            return used.get();
+        }
+
+        long max() {
+            return max;
+        }
+    }
+
+    /** An allocation would pass the ceiling; nothing was allocated for it. */
+    static final class Exceeded extends RuntimeException {
+        final long wanted, max;
+
+        Exceeded(long wanted, long max) {
+            super("the Lens would hold " + mb(wanted) + " MB, above the ceiling of " + mb(max) + " MB", null, false, false);
+            this.wanted = wanted;
+            this.max = max;
+        }
+    }
+
+    static long mb(long bytes) {
+        return (bytes + 1024 * 1024 - 1) / (1024 * 1024);           // rounded up: 1.2 MB is not "1 MB" against a 1 MB ceiling
+    }
+
+    private final Arena arena = Arena.ofShared();
+    private final Budget budget;
     private long bytes;
+    private boolean closed;
+
+    Mem(Budget budget) {
+        this.budget = budget;
+    }
 
     MemorySegment ints(long n) {
-        bytes += Math.max(1, n) * 4;
-        return arena.allocate(INT, Math.max(1, n));
+        return alloc(INT, Math.max(1, n));
     }
 
     MemorySegment longs(long n) {
-        bytes += Math.max(1, n) * 8;
-        return arena.allocate(LONG, Math.max(1, n));
+        return alloc(LONG, Math.max(1, n));
     }
 
     MemorySegment bytes(long n) {
-        bytes += Math.max(1, n);
-        return arena.allocate(Math.max(1, n));
+        return alloc(BYTE, Math.max(1, n));
     }
 
-    long allocated() {
+    private synchronized MemorySegment alloc(ValueLayout layout, long n) {
+        long size = Math.multiplyExact(n, layout.byteSize());
+        budget.charge(size);
+        bytes += size;
+        return arena.allocate(layout, n);
+    }
+
+    synchronized long allocated() {
         return bytes;
+    }
+
+    @Override
+    public synchronized void close() {
+        if (!closed) {
+            closed = true;
+            arena.close();
+            budget.release(bytes);
+        }
     }
 
     static int i(MemorySegment s, long k) {

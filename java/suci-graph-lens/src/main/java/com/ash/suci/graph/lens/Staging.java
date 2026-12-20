@@ -1,32 +1,39 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.graph.lens;
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * What a snapshot is built from, in any order: IRIs (by input index), graphs (by input index) and edges between them. Filled from
- * PostgreSQL by a build, or from the Lens itself by a compaction. Off-heap, freed when closed.
+ * PostgreSQL by a build, or from the Lens itself by a compaction. Off-heap, charged to the work's {@link Mem.Budget}, freed when closed.
+ *
+ * <p>Each chunk of edges is charged twice: once for itself and once for the room the snapshot will need for the same edges. So a copy
+ * that would leave no room for the snapshot it is for stops while it is copying, not after. The reservation is given back
+ * ({@link #releaseReservation()}) when the snapshot starts allocating its own.
  */
 final class Staging implements AutoCloseable {
+
+    /** Bytes the snapshot needs per edge: predicate and other end, in both directions. */
+    static final long SNAPSHOT_BYTES_PER_EDGE = 16;
 
     /** Edges as (graph, subject, predicate, object) input indices, in chunks; one buffer per writer thread. */
     static final class Edges {
         private static final int CHUNK = 1 << 18;
-        private final Arena arena;
+        private final Staging owner;
         private final List<MemorySegment> chunks = new ArrayList<>();
         private long size;
 
-        Edges(Arena arena) {
-            this.arena = arena;
+        Edges(Staging owner) {
+            this.owner = owner;
         }
 
         void add(int g, int s, int p, int o) {
             int at = (int) (size % CHUNK);
             if (at == 0) {
-                chunks.add(arena.allocate(Mem.INT, 4L * CHUNK));
+                owner.reserve((long) CHUNK * SNAPSHOT_BYTES_PER_EDGE);
+                chunks.add(owner.mem.ints(4L * CHUNK));
             }
             MemorySegment c = chunks.getLast();
             Mem.i(c, 4L * at, g);
@@ -46,21 +53,43 @@ final class Staging implements AutoCloseable {
         }
     }
 
-    final Arena arena = Arena.ofShared();
+    final Mem.Budget budget;
+    final Mem mem;
     final List<GraphInfo> graphs = new ArrayList<>();
     final List<Edges> edges = new ArrayList<>();
     private MemorySegment lex;
     private MemorySegment lexOff;
     private long lexUsed;
     private int vertices;
+    private long reserved;
+
+    Staging(Mem.Budget budget) {
+        this.budget = budget;
+        this.mem = new Mem(budget);
+    }
+
+    Staging() {
+        this(Mem.Budget.unlimited());
+    }
+
+    private synchronized void reserve(long n) {
+        budget.charge(n);
+        reserved += n;
+    }
+
+    /** Gives back the room reserved for the snapshot's edges: called when the snapshot allocates them. */
+    synchronized void releaseReservation() {
+        budget.release(reserved);
+        reserved = 0;
+    }
 
     /** Room for {@code n} IRIs of {@code bytes} UTF-8 bytes in all. */
     void vertices(long n, long bytes) {
         if (n >= Integer.MAX_VALUE - 1) {
             throw new IllegalStateException("the Lens holds at most " + (Integer.MAX_VALUE - 2) + " IRIs");
         }
-        lex = arena.allocate(Math.max(1, bytes));
-        lexOff = arena.allocate(Mem.LONG, n + 1);
+        lex = mem.bytes(Math.max(1, bytes));
+        lexOff = mem.longs(n + 1);
     }
 
     /** Adds an IRI; its input index is the number added before it. */
@@ -93,7 +122,7 @@ final class Staging implements AutoCloseable {
     }
 
     Edges newEdges() {
-        Edges e = new Edges(arena);
+        Edges e = new Edges(this);
         synchronized (edges) {
             edges.add(e);
         }
@@ -110,6 +139,7 @@ final class Staging implements AutoCloseable {
 
     @Override
     public void close() {
-        arena.close();
+        releaseReservation();
+        mem.close();
     }
 }
