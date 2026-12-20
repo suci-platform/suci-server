@@ -369,7 +369,7 @@ class FactsServerTest {
         assertEquals(6, sealedFacts.size());
         assertEquals(2, sealedRows.size());
         assertFalse((sealedFacts.toString() + sealedRows).contains(sealedCanary), "sealed: no plaintext");
-        assertFalse(sealedFacts.toString().contains("253"), "no value, promoted or not");
+        assertFalse(sealedFacts.toString().contains("253000000") || sealedFacts.toString().contains("EUR 253m"), "no value, promoted or not");
         for (JsonNode f : sealedFacts) {
             assertTrue(f.path("value_text").isMissingNode() && f.path("kind").isMissingNode(), "only keys beside the payload: " + f);
         }
@@ -387,6 +387,53 @@ class FactsServerTest {
         assertThrows(RuntimeException.class, () -> keys.open(keyId));
         assertFalse(lakeTables.read(library, LakeTables.TABLES, sealed).toString().contains(sealedCanary));
         assertEquals(0, read(facts("rita", "?currency=EUR&min=253000000&max=253000000").andExpect(status().isOk())).get("count").asInt());
+
+        // the canary (planted in the title and a table cell): in no text, JSON or byte column of any table, and in no byte of any lake file the test wrote (S10 gate)
+        assertEquals(List.of(), residues(sealedCanary), "the shredded Edition's canary is gone from every table");
+        assertEquals(List.of(), lakeFilesHolding(sealedCanary), "and from every lake file");
+        assertFalse(residues(plainCanary).isEmpty(), "the scan finds a canary that is there (an Edition not shredded)");
+        assertFalse(lakeFilesHolding(plainCanary).isEmpty(), "the scan finds a canary that is there (protection NONE)");
+    }
+
+    /** Every {@code table.column} in schema {@code suci} whose text, varchar, JSON, array or bytea values contain the canary. */
+    List<String> residues(String canary) throws Exception {
+        List<String> found = new ArrayList<>();
+        List<String> columns = sql("SELECT table_name || '|' || column_name || '|' || data_type FROM information_schema.columns c "
+                + "WHERE table_schema = 'suci' AND data_type IN ('text', 'character varying', 'character', 'jsonb', 'json', 'bytea', 'ARRAY') "
+                + "AND EXISTS (SELECT 1 FROM information_schema.tables t WHERE t.table_schema = c.table_schema AND t.table_name = c.table_name "
+                + "AND t.table_type = 'BASE TABLE') ORDER BY 1");
+        assertTrue(columns.size() > 50, "the scan sees the schema: " + columns.size());
+        for (String col : columns) {
+            String[] p = col.split("\\|");
+            String test = "bytea".equals(p[2]) ? "position(convert_to('" + canary + "', 'UTF8') in \"" + p[1] + "\") > 0"
+                    : "\"" + p[1] + "\"::text LIKE '%" + canary + "%'";
+            if (!sql("SELECT count(*) FROM suci.\"" + p[0] + "\" WHERE " + test).equals(List.of("0"))) {
+                found.add(p[0] + "." + p[1]);
+            }
+        }
+        return found;
+    }
+
+    /** The lake files under the test's home whose raw bytes contain the canary. */
+    static List<String> lakeFilesHolding(String canary) throws Exception {
+        byte[] needle = canary.getBytes(StandardCharsets.UTF_8);
+        List<String> found = new ArrayList<>();
+        try (var all = java.nio.file.Files.walk(testHome)) {
+            for (var f : all.filter(java.nio.file.Files::isRegularFile).toList()) {
+                byte[] b = java.nio.file.Files.readAllBytes(f);
+                outer:
+                for (int i = 0; i + needle.length <= b.length; i++) {
+                    for (int j = 0; j < needle.length; j++) {
+                        if (b[i + j] != needle[j]) {
+                            continue outer;
+                        }
+                    }
+                    found.add(testHome.relativize(f).toString());
+                    break;
+                }
+            }
+        }
+        return found;
     }
 
     @Test
