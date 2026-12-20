@@ -76,6 +76,9 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
     public record Lake(String root, String format) {
         public Lake {
             require(root != null && !root.isBlank(), "lake.root is required");
+            // the Aerospike client is left out of the server's build (its gnu-crypto is GPL-labelled): refused before the format rule, in one sentence
+            require(!"aerospike".equalsIgnoreCase(format) && !root.strip().toLowerCase(java.util.Locale.ROOT).startsWith("aerospike:"),
+                    "Sūci Server does not support aerospike lakes (the Aerospike client is left out of its build for licence reasons): use a delta or iceberg lake.");
             require("delta".equals(format) || "iceberg".equals(format), "lake.format must be delta or iceberg: " + format);
         }
     }

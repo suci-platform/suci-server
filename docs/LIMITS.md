@@ -98,6 +98,9 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Privileged reads listed | Last 30 days by default, **500** entries | No | |
 | Lake audit | Checks **everything**; reports the first **200** problems | No | A broken lake shows the scale of the damage without flooding the report |
 | How long the lake keeps an Edition (Object Lock) | Set per Library or Wing (`retainDays`); Object Lock cannot be shortened once written | Per node | WORM: SEC 17a-4, FINRA 4511 |
+| Lake formats | **delta** or **iceberg** (`suci.lake.format`). An **aerospike** lake (the format, or an `aerospike://` root) is refused at start in one sentence | No | The Aerospike client is left out of the server's build: it brings gnu-crypto, whose pom says GPL. The build's enforcer fails if `com.aerospike:*`, `org.gnu:gnu-crypto` or `org.luaj:*` reaches any class path |
+| Lake files seen by the Dock's loads | **None**: the Dock's lake runtime is pinned to an empty lake folder of the node's own (`<work>/lake-handover/<node>/no-lake-files`, removed at start) and names no other lake source; nothing is read from `-D` properties or environment variables | No | Since Sūci Lake 0.2.0 each load that names a table's folder reads the runtime's lake files to refuse a folder inside an unmanaged lake; a stray lake file must not be able to stop the Dock's appends |
+| A postgres lake (Sūci Lake 0.2.0, for other uses of the lake library) | Must set `database.tls.enabled: true` in a bank deployment; the library accepts a plain connection otherwise | n/a | The Dock itself uses delta or iceberg only |
 
 ## Logs and temporary files
 

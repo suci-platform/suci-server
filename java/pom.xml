@@ -34,8 +34,8 @@
   <properties>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <suci.tools.version>0.1.0</suci.tools.version>
-    <suci.lake.version>0.1.0</suci.lake.version>
+    <suci.tools.version>0.2.0</suci.tools.version>
+    <suci.lake.version>0.2.0</suci.lake.version>
     <jena.version>6.4.0</jena.version>
     <!-- gRPC to the ML workers (Sprint 9, suci-ml-client). protobuf-java is the one Jena already brings (4.x); protoc matches it -->
     <grpc.version>1.79.0</grpc.version>
@@ -124,6 +124,13 @@
                 <requireJavaVersion><version>[25,)</version></requireJavaVersion>
                 <!-- Sūci has its own libraries: nothing from Drishti on any class path -->
                 <bannedDependencies><excludes><exclude>com.ash.drishti*:*</exclude><exclude>com.ash.lake:*</exclude><exclude>com.ash.tools:*</exclude></excludes></bannedDependencies>
+                <!-- Sūci Lake 0.2.0's lake-load brings the Aerospike client, and with it gnu-crypto (its pom says "The GNU General Public License")
+                     and luaj: suci-dock excludes the client, so no module of the server may have them on any class path (suci-app's runtime
+                     class path included). Sūci Server refuses an aerospike lake in its configuration -->
+                <bannedDependencies>
+                  <message>The Aerospike client, gnu-crypto (GPL-labelled) and luaj stay out of Sūci Server: exclude com.aerospike:* where Sūci Lake brings it</message>
+                  <excludes><exclude>com.aerospike:*</exclude><exclude>org.gnu:gnu-crypto</exclude><exclude>org.luaj:*</exclude></excludes>
+                </bannedDependencies>
               </rules>
             </configuration>
           </execution>
