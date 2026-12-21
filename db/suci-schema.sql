@@ -18,6 +18,13 @@ CREATE SCHEMA suci;
 SET LOCAL search_path = suci;
 CREATE EXTENSION ltree SCHEMA suci;
 CREATE EXTENSION vector SCHEMA suci;
+-- pg_textsearch (Sprint 11) proposes keyword candidates at scale. Optional: suci-platform/postgres has it; without it (a managed PostgreSQL)
+-- keyword search uses its built-in fallback. It can be created only where the server loaded it at start.
+DO $$ BEGIN
+  IF current_setting('shared_preload_libraries') ~ '(^|[ ,])pg_textsearch($|[ ,])' THEN
+    CREATE EXTENSION pg_textsearch SCHEMA suci;
+  END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Schema identity: every node checks it on start (ready only when its build expects this version).
@@ -25,7 +32,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.22.0');
+INSERT INTO schema_info (version) VALUES ('0.23.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -896,6 +903,38 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
+
+-- Search models and statistics (Sprint 11). Keyword ranking uses how rare a term was when a version of the statistics was made, never what the
+-- documents say now, so hidden documents cannot move a visible one and an answer can be replayed. A version is never changed; which one is in
+-- use, like which embedding model, is a maker-checker decision.
+CREATE TABLE lex_stats_versions (
+  stats_version  TEXT PRIMARY KEY CHECK (stats_version ~ '^[a-z0-9][a-z0-9.-]{0,62}$'),
+  source         TEXT NOT NULL,                       -- the signed pack, or the subtree it was built from
+  analyzer       TEXT NOT NULL,                       -- terms of another analyzer version do not match these
+  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by     TEXT NOT NULL);
+CREATE TABLE lex_stats_languages (
+  stats_version  TEXT NOT NULL REFERENCES lex_stats_versions(stats_version),
+  lang           TEXT NOT NULL,
+  passages       BIGINT NOT NULL CHECK (passages > 0),
+  average_length DOUBLE PRECISION NOT NULL CHECK (average_length > 0),
+  highest_idf    DOUBLE PRECISION NOT NULL CHECK (highest_idf > 0),
+  PRIMARY KEY (stats_version, lang));
+CREATE TABLE lex_stats (
+  stats_version  TEXT NOT NULL,
+  lang           TEXT NOT NULL,
+  term           TEXT NOT NULL,
+  idf            DOUBLE PRECISION NOT NULL CHECK (idf >= 0),
+  PRIMARY KEY (stats_version, lang, term),
+  FOREIGN KEY (stats_version, lang) REFERENCES lex_stats_languages(stats_version, lang));
+CREATE TABLE embed_models (
+  model_id       TEXT PRIMARY KEY,
+  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- of the model file the worker loads
+  dimensions     INT NOT NULL CHECK (dimensions BETWEEN 1 AND 4000),
+  licence        TEXT NOT NULL,
+  added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  added_by       TEXT NOT NULL);
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never
