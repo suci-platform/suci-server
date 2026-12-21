@@ -39,7 +39,7 @@ public final class TestDatabase implements AutoCloseable {
     }
 
     /**
-     * Drops what earlier runs left: a test JVM that is killed never drops its databases. Only names tests make, untouched for six hours, with
+     * Drops what earlier runs left: a test JVM that is killed never drops its databases. Only names tests make, untouched for thirty minutes, with
      * nobody connected; in the background, so no test waits, and what is not reached is left for the next run.
      */
     static int sweep(String admin, String user, String password, String kind, String age) throws SQLException {
@@ -71,7 +71,7 @@ public final class TestDatabase implements AutoCloseable {
             for (String url : new java.util.LinkedHashSet<>(java.util.Arrays.asList(System.getenv("SUCI_TEST_DB_URL"), System.getenv("SUCI_TEST_RELAY_DB_URL")))) {
                 try {
                     if (url != null) {
-                        sweep(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", ""), "[a-z0-9]+", "6 hours");
+                        sweep(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", ""), "[a-z0-9]+", "30 minutes");
                     }
                 } catch (SQLException e) {
                     // the sweep is a courtesy: the tests do not depend on it
