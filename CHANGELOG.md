@@ -6,6 +6,7 @@
 - **Bulk loader no longer hangs when a worker fails mid-COPY.** The open COPY is cancelled before its connection is closed, so the load reports the error and pooled connections go back to the pool. `BulkLoaderFailureTest` reproduces the hang without the fix.
 - **The Graph Lens's confirm statement has a time limit (2 s).** Past it nothing is confirmed and SQL answers, so a blocked confirm cannot hold a request (`LensConfirmTimeoutTest`).
 - **NOTICE** gains gRPC (with the shaded Netty) and Protocol Buffers.
+- **A log reader no longer skips a row held by the newest running transaction.** `OutboxCursor` (the graph relay, the Graph Lens, VisibleNow) took a snapshot's xmax as the point past which a gap is a rollback; a running transaction can be above it, so on a quiet server its row could be passed over for good. It now waits for a transaction id given out after the gap was seen, and writers take their id before a position (`log_writer_id` triggers). The relay, which reads inside a transaction, passes a rolled-back gap one run later than before.
 
 ## Sprint 10
 

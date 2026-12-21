@@ -192,6 +192,7 @@ class GraphOutboxRelayTest {
             kept.commit();
         }
         assertEquals(0, relay.runOnce().applied(), "the gap is noticed");
+        assertEquals(0, relay.runOnce().applied(), "the next run's transaction id is the barrier: it is above whoever could hold the gap");
         assertEquals(1, relay.runOnce().applied(), "and passed when everything that was running then has ended");
         assertEquals(List.of("kept"), stub.applied);
         assertEquals(2, position());

@@ -720,6 +720,15 @@ CREATE TABLE publication_log (
   CONSTRAINT publication_log_card CHECK ((kind = 'WINDOW') = (card_id IS NULL)));
 CREATE INDEX publication_log_volume ON publication_log (volume_node_id, position);
 
+-- A log's writer has its transaction id before it takes a position: a gap in the positions is then always held by a transaction a reader can
+-- wait for (OutboxCursor). Column defaults alone would take the position first.
+CREATE FUNCTION log_writer_id() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_current_xact_id();
+  RETURN NULL;
+END $$;
+CREATE TRIGGER publication_log_writer_id BEFORE INSERT ON publication_log FOR EACH STATEMENT EXECUTE FUNCTION log_writer_id();
+
 -- Each statement's rows are logged in one INSERT, and each document they touch is announced once on suci_visibility (a hint for VisibleNow on
 -- every node: it still reads the log itself, so a lost notification only delays it).
 CREATE FUNCTION publication_log_editions() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
@@ -1163,6 +1172,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
+CREATE TRIGGER graph_outbox_writer_id BEFORE INSERT ON graph_outbox FOR EACH STATEMENT EXECUTE FUNCTION log_writer_id();
 CREATE TRIGGER graph_outbox_notify AFTER INSERT ON graph_outbox REFERENCING NEW TABLE AS written
   FOR EACH STATEMENT EXECUTE FUNCTION graph_outbox_notify();
 
