@@ -241,6 +241,9 @@ INSERT INTO role_permissions VALUES ('curator','llm.use'),('admin','llm.manage')
 -- Search (Sprint 11): search.manage turns search off for a subtree (at once) and proposes turning it on again (search.index.on).
 INSERT INTO permissions VALUES ('search.manage','ADMIN','Decide which parts of the Library are searchable');
 INSERT INTO role_permissions VALUES ('admin','search.manage');
+-- Access Explorer (Sprint 11): who can reach a node and why. Content roles do not carry it: it names people, their groups and who granted what.
+INSERT INTO permissions VALUES ('access.explain','AUDIT','Ask who has access to a part of the Library, and why');
+INSERT INTO role_permissions VALUES ('admin','access.explain'),('auditor','access.explain'),('compliance-officer','access.explain');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';

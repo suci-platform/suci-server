@@ -63,6 +63,15 @@ public interface AccessControl {
     /** The principal's Library Card for one permission at one point (see the class comment). */
     CardScope scope(String principalId, Permission permission, AsOf asOf);
 
+    /** {@link #scope} together with the lines it was folded from, each with how it reaches the principal. */
+    Derivation derive(String principalId, Permission permission, AsOf asOf);
+
+    /**
+     * Who may have the permission at the node: the principals and groups a line at or above it names, or, given a {@code group}, its direct
+     * members. In order of id, from after {@code after} (null: the start), at most {@code limit}. DENYs are not applied: ask {@link #derive}.
+     */
+    List<String> candidates(CallNumber node, Permission permission, AsOf asOf, String group, String after, int limit);
+
     /** Shorthand: may the principal use the permission on the node at that point? */
     default boolean can(String principalId, Permission permission, CallNumber node, AsOf asOf) {
         return scope(principalId, permission, asOf).covers(node);
