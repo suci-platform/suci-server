@@ -17,6 +17,28 @@ import org.junit.jupiter.api.Test;
 /** A worker that fails in the middle of a COPY, on pooled connections: the load reports the error, and the pool stays usable. */
 class BulkLoaderFailureTest {
 
+    /** The Graph Lens trusts the epoch: statements it was not told of must not be there. */
+    @Test
+    void anIncrementalLoadCommitsItsStatementsWithTheEpochOrNotAtAll() throws Exception {
+        Path dir = Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), "loader-epoch");
+        try (LoaderDb db = LoaderDb.create()) {
+            Path f = dir.resolve("ok.nq");
+            Files.writeString(f, "<http://ex.org/a> <http://ex.org/p> <http://ex.org/b> <urn:kg:d> .\n", StandardCharsets.UTF_8);
+            LoadOptions incremental = LoadOptions.defaults().workers(1).rebuild(false);
+            db.run("ALTER FUNCTION bump_epoch(text) RENAME TO bump_epoch_away");
+            assertThrows(java.sql.SQLException.class, () -> new BulkLoader(db.source(), incremental).load(f));
+            assertEquals(0, db.count("SELECT count(*) FROM rdf_quads"), "no epoch, no statements");
+            db.run("ALTER FUNCTION bump_epoch_away(text) RENAME TO bump_epoch");
+            long before = db.count("SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'");
+            assertEquals(1, new BulkLoader(db.source(), incremental).load(f).quadsAdded());
+            assertTrue(db.count("SELECT epoch FROM cache_epochs WHERE cache_name = 'graph-bulk'") > before);
+        } finally {
+            try (var w = Files.walk(dir)) {
+                w.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
     @Test
     void aFailureMidCopyIsReportedAndDoesNotHang() throws Exception {
         Path dir = Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), "loader-failure");

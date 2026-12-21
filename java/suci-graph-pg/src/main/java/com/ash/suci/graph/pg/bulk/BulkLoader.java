@@ -163,14 +163,14 @@ public final class BulkLoader {
                 added = read - dup;
                 trace("quad indexes", ti);
             } else {
-                try (Statement s = m.createStatement()) {
-                    added = s.executeUpdate("INSERT INTO rdf_quads (g, s, p, o, tx_from) SELECT g, s, p, o, tx_from FROM " + sq + " ON CONFLICT DO NOTHING");
-                }
+                added = insertQuads(m, sq);
             }
             quadTime = quadTime.plus(Duration.ofNanos(System.nanoTime() - tq)).minus(indexTime);
             release(termLock);
             termLock = null;
-            bumpGraphBulk(m);
+            if (opt.rebuild()) {
+                bumpGraphBulk(m);
+            }
 
             long ta = System.nanoTime();
             try (Statement s = m.createStatement()) {
@@ -200,6 +200,22 @@ public final class BulkLoader {
             release(termLock);
             graphs.close();
             drop(st, stu, stm, sq);
+        }
+    }
+
+    /** The staged statements and the {@code graph-bulk} epoch in one transaction: no reader sees the statements under the epoch before them. */
+    private static long insertQuads(Connection m, String staging) throws SQLException {
+        m.setAutoCommit(false);
+        try (Statement s = m.createStatement()) {
+            long added = s.executeUpdate("INSERT INTO rdf_quads (g, s, p, o, tx_from) SELECT g, s, p, o, tx_from FROM " + staging + " ON CONFLICT DO NOTHING");
+            bumpGraphBulk(m);
+            m.commit();
+            return added;
+        } catch (SQLException | RuntimeException e) {
+            m.rollback();
+            throw e;
+        } finally {
+            m.setAutoCommit(true);
         }
     }
 
