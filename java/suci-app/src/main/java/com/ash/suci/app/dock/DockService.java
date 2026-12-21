@@ -6,6 +6,7 @@ import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.tier2.Tier2Client;
 import com.ash.suci.app.tier2.Tier2Step;
+import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.dock.extract.Extract;
 import com.ash.suci.dock.extract.Tier1;
 import com.ash.suci.persistence.PgDock;
@@ -78,6 +79,7 @@ public final class DockService {
 
     private final EditionService editions;
     private final PgDock dock;
+    private final DocumentText texts;
     private final Tier1 tier1;
     private final String nodeId;
     private volatile Runnable nudge = () -> {
@@ -88,9 +90,10 @@ public final class DockService {
     private final Map<String, DockJob> jobs = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
             DockJob.LAKE_TABLES, unwanted(DockJob.LAKE_TABLES), DockJob.EXTRACT3, unwanted(DockJob.EXTRACT3)));
 
-    public DockService(EditionService editions, PgDock dock, Tier1 tier1, String nodeId) {
+    public DockService(EditionService editions, PgDock dock, DocumentText texts, Tier1 tier1, String nodeId) {
         this.editions = editions;
         this.dock = dock;
+        this.texts = texts;
         this.tier1 = tier1;
         this.nodeId = nodeId;
     }
@@ -135,12 +138,21 @@ public final class DockService {
         }
     }
 
-    /** The work_queue kinds this node's workers claim: saga steps and every known job. */
+    /** The work_queue kinds this node's Dock workers claim: saga steps and every known job that is not a background one. */
     public List<String> kinds() {
         List<String> out = new ArrayList<>();
         out.add(PgDock.KIND);
-        jobs.keySet().stream().sorted().forEach(out::add);
+        out.addAll(jobKinds(false));
         return out;
+    }
+
+    /** The kinds only this node's background workers claim. */
+    List<String> backgroundKinds() {
+        return jobKinds(true);
+    }
+
+    private List<String> jobKinds(boolean background) {
+        return jobs.values().stream().filter(j -> j.background() == background).map(DockJob::kind).sorted().toList();
     }
 
     /** The step this node runs for {@code name} (a registered one, or the stub), if the saga names it as a DockStep. */
@@ -583,7 +595,12 @@ public final class DockService {
             throw e;
         }
         long t0 = System.nanoTime();
-        Tier1.Result r = tier1.extract(opened.content(), opened.contentType());
+        DocumentText.Read read = texts.read(opened.content(), opened.contentType());
+        Tier1.Result r = read.isSkipped() ? new Tier1.Result(List.of(), List.of(read.skipped())) : tier1.extract(read.text());
+        List<String> warnings = new ArrayList<>(r.warnings());
+        if (read.blankPages() > 0) {
+            warnings.add(read.blankPages() + " of " + read.pageEnds().size() + " pages have no text layer");
+        }
         List<PgDock.Extraction> rows = new ArrayList<>();
         Map<String, Integer> counts = new TreeMap<>();
         for (int i = 0; i < r.extracts().size(); i++) {
@@ -594,8 +611,12 @@ public final class DockService {
         Map<String, Object> detail = new TreeMap<>();
         detail.put("tier", 1);
         detail.put("found", counts);
-        detail.put("skipped", r.skipped());
-        detail.put("warnings", r.warnings());
+        detail.put("skipped", read.isSkipped());
+        detail.put("warnings", warnings);
+        if (!read.pageEnds().isEmpty()) {
+            detail.put("extractor", read.extractor());
+            detail.put("pages", read.pages());
+        }
         detail.put("resultSha256", sha256(rows));                // FR-05: the same document always gives this same hash
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
         return dock.finish(work, nodeId, acquisition, card.cardId(), "extract", json(detail), c -> {

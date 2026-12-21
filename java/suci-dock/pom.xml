@@ -15,5 +15,6 @@
            aerospike store loads the client only when an aerospike lake is used; the build's enforcer bans it on every class path -->
       <exclusions><exclusion><groupId>com.aerospike</groupId><artifactId>*</artifactId></exclusion></exclusions>
     </dependency>
+    <dependency><groupId>org.apache.pdfbox</groupId><artifactId>pdfbox</artifactId></dependency>
   </dependencies>
 </project>

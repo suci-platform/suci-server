@@ -13,6 +13,62 @@ This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 
 ------------------------------------------------------------------------------------------------------------------------------------
+Apache Lucene (analysis-common, core) 10.6.1, under the Apache License, Version 2.0
+Copyright 2001-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+The stemmers in org.tartarus.snowball are the Snowball project's (BSD 3-Clause License, Copyright 2001, Dr Martin Porter, and 2002, Richard
+Boulton). org.apache.lucene.util.automaton is derived from the Brics Automaton (BSD License, Copyright Anders Møller) and its Levenshtein
+tables were made with moman/finenight (MIT License, Jean-Philippe Barrette-LaPierre).
+
+------------------------------------------------------------------------------------------------------------------------------------
+Apache PDFBox (pdfbox, fontbox, pdfbox-io) 3.0.8, under the Apache License, Version 2.0; parts of them have licences of their own, which are
+in the jars, in META-INF/LICENSE (among them Liberation Sans, the one font Sūci reads PDFs with)
+
+Apache PDFBox
+Copyright 2002-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+Based on source code contributed to the original PDFBox project.
+Copyright (c) 2002-2007, www.pdfbox.org
+
+Includes the Adobe Glyph List
+Copyright 1997, 1998, 2002, 2007, 2010 Adobe Systems Incorporated.
+
+Includes the Zapf Dingbats Glyph List
+Copyright 2002, 2010 Adobe Systems Incorporated.
+
+Includes the Bidi Mirroring Glyph Property (BidiMirroring-8.0.0.txt)
+Copyright 1991-2015 Unicode, Inc.
+
+Includes parts of TwelveMonkeys ImageIO
+Copyright 2008-2016 Harald Kuhr
+
+Includes the CMYK ICC-profile (CGATS001Compat-v2-micro.icc)
+https://github.com/saucecontrol/Compact-ICC-Profiles
+Released to the public domain under the Creative Commons CC0 license by Clinton Ingram, saucecontrol
+
+Apache FontBox
+Copyright 2008-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+Based on source code contributed to the original FontBox project.
+Copyright (c) 2006-2007, www.fontbox.org
+
+Includes the Script Property (Scripts-10.0.0.txt)
+Copyright 2017 Unicode, Inc.
+
+Apache PDFBox io
+Copyright 2002-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+------------------------------------------------------------------------------------------------------------------------------------
 gRPC Java (api, context, core, netty-shaded, protobuf, protobuf-lite, stub, util) 1.79.0, under the Apache License, Version 2.0
 Copyright The gRPC Authors
 

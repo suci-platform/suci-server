@@ -3,7 +3,7 @@ package com.ash.suci.app.tier3;
 
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.core.keys.EditionKeys;
-import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.dock.graph.EditionGraphBuilder;
 import com.ash.suci.graph.model.GraphTier;
 import com.ash.suci.graph.model.Quad;
@@ -20,10 +20,6 @@ import com.ash.suci.persistence.PgEditions;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -65,12 +61,14 @@ public final class Tier3Runner {
 
     private final Gateway gateway;
     private final PgDock dock;
+    private final DocumentText texts;
     private final EditionKeys keys;
     private final Supplier<TransactionalGraphWriter> writer;
 
-    public Tier3Runner(Gateway gateway, PgDock dock, EditionKeys keys, Supplier<TransactionalGraphWriter> writer) {
+    public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer) {
         this.gateway = gateway;
         this.dock = dock;
+        this.texts = texts;
         this.keys = keys;
         this.writer = writer;
     }
@@ -92,19 +90,11 @@ public final class Tier3Runner {
     }
 
     public Outcome run(PgEditions.Card card, EditionService.Opened opened, String principal) {
-        if (!Tier1.reads(opened.contentType())) {
-            return new Outcome(Status.OK, Optional.empty(), "Tier 3 reads text documents.", 0, 0, false, 0, 0, 0, 0, 0, null);
+        DocumentText.Read read = texts.read(opened.content(), opened.contentType());
+        if (read.isSkipped()) {
+            return new Outcome(Status.OK, Optional.empty(), "Tier 3 did not run: " + read.skipped() + ".", 0, 0, false, 0, 0, 0, 0, 0, null);
         }
-        String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(opened.content())).toString();
-        } catch (CharacterCodingException e) {
-            return new Outcome(Status.OK, Optional.empty(), "The document is not UTF-8 text.", 0, 0, false, 0, 0, 0, 0, 0, null);
-        }
-        if (text.startsWith("\uFEFF")) {
-            text = " " + text.substring(1);                       // as Tiers 1 and 2: the same offsets in all three
-        }
+        String text = read.text();
         Sealer sealer = "ENVELOPE".equals(card.protection()) ? Sealer.of(keys.open(card.keyId()).dataKey()) : null;
         List<String> sensitive = sensitive(card.cardId(), text);
         int generation = gateway.calls().nextGeneration(card.cardId());

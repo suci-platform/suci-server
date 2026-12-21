@@ -1,0 +1,14 @@
+{
+  "extractor": "tier1/1+pdf/1+pdfbox/3.0.8",
+  "files": {
+    "active.pdf": {"sha256": "5178e938cdeac43ff859c201e1828a9a59360f4e0826ace87e7e320976981140", "pageEnds": [41], "blankPages": 0},
+    "columns.pdf": {"sha256": "2eba956a50e4fd9a38f8e26eba9c0692f2141c8941ca9a5c17229b359bfb9bb8", "pageEnds": [129], "blankPages": 0},
+    "encrypted.pdf": {"skipped": "encrypted"},
+    "mixed.pdf": {"sha256": "5a4fdaa99f93f440c6ac3e79d4d46c151ea8f6834155592b8f0494ca2ac46c8f", "pageEnds": [28, 28, 48], "blankPages": 1},
+    "policy.pdf": {"sha256": "bff0439f8ce685c77f4b5890d0d74f96d06e7bef7d8947622ec6eb7bb89c3cd7", "pageEnds": [147, 217], "blankPages": 0},
+    "scan.pdf": {"skipped": "no text layer"},
+    "scripts.pdf": {"sha256": "0f347f08ca49e1acbc76de24e42462de10e35364cf633a3f1563f45558471c4e", "pageEnds": [101], "blankPages": 0},
+    "table.pdf": {"sha256": "59539d70648802c5d8f50722387447f20ef7329b301bb800b7c941672ea17a8b", "pageEnds": [64], "blankPages": 0},
+    "unembedded.pdf": {"sha256": "790f37619b9dd533c0fb2c93896deac2131e05cfb6d1f535408b5cc05bdef107", "pageEnds": [195], "blankPages": 0}
+  }
+}

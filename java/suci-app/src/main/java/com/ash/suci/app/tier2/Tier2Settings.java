@@ -85,7 +85,7 @@ public record Tier2Settings(List<CallNumber> enabledUnder, String endpoint, List
     }
 
     /** Whether {@code host:port} (optionally {@code dns:///host:port}) names this host by a loopback address or {@code localhost}. */
-    static boolean loopback(String endpoint) {
+    public static boolean loopback(String endpoint) {
         String e = endpoint == null ? "" : endpoint.strip();
         if (e.startsWith("dns:///")) {
             e = e.substring("dns:///".length());

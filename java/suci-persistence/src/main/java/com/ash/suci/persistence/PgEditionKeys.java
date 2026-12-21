@@ -293,11 +293,11 @@ public final class PgEditionKeys implements EditionKeys {
         }
         java.sql.Array ids = c.createArrayOf("uuid", cards.toArray());
         for (String sql : List.of("DELETE FROM extractions WHERE card_id = ANY (?)", "DELETE FROM facts WHERE card_id = ANY (?)",
-                "DELETE FROM catalog_chunks WHERE card_id = ANY (?)",
+                "SELECT chunks_erase(?)",                                // and asks for the vacuum that takes the deleted rows off the disk pages
                 "DELETE FROM llm_calls WHERE card_id = ANY (?)")) {      // Tier 3's prompts and answers quote the passage (Sprint 10)
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 ps.setArray(1, ids);
-                ps.executeUpdate();
+                ps.execute();
             }
         }
     }

@@ -26,7 +26,7 @@ public final class Quantities {
     /** This extractor's version: it is part of the {@code extractor} of every fact row. */
     public static final String VERSION = "1";
     /** What the facts rows name as their extractor. */
-    public static final String EXTRACTOR = "tier1/" + Tier1.VERSION + "+quantities/" + VERSION;
+    public static final String EXTRACTOR = extractor(Tier1.EXTRACTOR);
 
     public enum Kind { AMOUNT, RATIO, PERCENT, THRESHOLD, LIMIT, DATE, DURATION, COUNT, QUANTITY }
 
@@ -82,6 +82,11 @@ public final class Quantities {
     private static final Pattern HEADING = Pattern.compile("^#{1,6}\\s+(.+?)\\s*#*\\s*$");
 
     private Quantities() {
+    }
+
+    /** What a fact names as its extractor, for a text that {@code reader} read ({@link DocumentText.Read#extractor}). */
+    public static String extractor(String reader) {
+        return reader + "+quantities/" + VERSION;
     }
 
     private static List<String[]> opsLongestFirst(String[][] ops) {

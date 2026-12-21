@@ -18,6 +18,13 @@ CREATE SCHEMA suci;
 SET LOCAL search_path = suci;
 CREATE EXTENSION ltree SCHEMA suci;
 CREATE EXTENSION vector SCHEMA suci;
+-- pg_textsearch (Sprint 11) proposes keyword candidates at scale. Optional: suci-platform/postgres has it; without it (a managed PostgreSQL)
+-- keyword search uses its built-in fallback. It can be created only where the server loaded it at start.
+DO $$ BEGIN
+  IF current_setting('shared_preload_libraries') ~ '(^|[ ,])pg_textsearch($|[ ,])' THEN
+    CREATE EXTENSION pg_textsearch SCHEMA suci;
+  END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Schema identity: every node checks it on start (ready only when its build expects this version).
@@ -25,7 +32,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.22.0');
+INSERT INTO schema_info (version) VALUES ('0.23.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -234,6 +241,9 @@ INSERT INTO role_permissions VALUES ('curator','llm.use'),('admin','llm.manage')
 -- Search (Sprint 11): search.manage turns search off for a subtree (at once) and proposes turning it on again (search.index.on).
 INSERT INTO permissions VALUES ('search.manage','ADMIN','Decide which parts of the Library are searchable');
 INSERT INTO role_permissions VALUES ('admin','search.manage');
+-- Access Explorer (Sprint 11): who can reach a node and why. Content roles do not carry it: it names people, their groups and who granted what.
+INSERT INTO permissions VALUES ('access.explain','AUDIT','Ask who has access to a part of the Library, and why');
+INSERT INTO role_permissions VALUES ('admin','access.explain'),('auditor','access.explain'),('compliance-officer','access.explain');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -789,11 +799,42 @@ CREATE TABLE catalog_chunks (
   chunker_version TEXT NOT NULL,
   content         TEXT,
   content_enc     BYTEA,
+  lex             TSVECTOR NOT NULL DEFAULT '',       -- its terms and the headings', made in Java (Analyzer); readable, so a shred deletes them
+  lex_length      INT NOT NULL DEFAULT 0,             -- how many terms, repeats included
   UNIQUE (card_id, ordinal),
   CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
 
+-- What an Edition's passages were made with, also when there are none (a document with no text): how the re-index sweep finds Editions never
+-- indexed, or indexed by an older version, without reading a document. A row goes with the passages when they are deleted.
+CREATE TABLE chunk_state (
+  card_id    UUID PRIMARY KEY REFERENCES catalog_cards(card_id) ON DELETE CASCADE,
+  version    TEXT NOT NULL,                           -- the chunker, analyzer and reader versions
+  passages   INT NOT NULL,
+  vectors_of TEXT,                                    -- the model every passage has a vector of; null until then
+  indexed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- Deletes Editions' passages for good (a shred, search turned off) and asks for a vacuum of each Library that lost some. The request carries this
+-- transaction's id: a vacuum started while any transaction can still see the rows would leave them.
+CREATE FUNCTION chunks_erase(cards UUID[]) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  DELETE FROM chunk_state WHERE card_id = ANY (cards);
+  WITH gone AS (DELETE FROM catalog_chunks WHERE card_id = ANY (cards) RETURNING card_id)
+    INSERT INTO work_queue (kind, partition_key, payload)
+    SELECT DISTINCT 'shred-vacuum', l.node_id::text, jsonb_build_object('library', l.node_id, 'xid', pg_current_xact_id()::text)
+      FROM (SELECT DISTINCT card_id FROM gone) g JOIN catalog_cards cc USING (card_id) JOIN library_nodes n ON n.node_id = cc.volume_node_id
+      JOIN library_nodes l ON l.ltree_path = subpath(n.ltree_path, 0, 1);
+END $$;
+
 -- Where search is turned off (Sprint 11): a node and everything under it, with no exception lower down (an MNPI Wing). Turning it off deletes the
 -- passages there in the same transaction, and nothing there is indexed while it is off; who did it, and when, is in the audit log too.
+-- The shred vacuum waits for every snapshot that may still see deleted passages, which it can see only with pg_read_all_stats. Granted where
+-- this role may grant it; elsewhere an administrator grants it (LIMITS), and the vacuum still never reports rows as gone that PostgreSQL kept.
+DO $$ BEGIN
+  EXECUTE format('GRANT pg_read_all_stats TO %I', current_user);
+EXCEPTION WHEN insufficient_privilege OR invalid_grant_operation THEN
+  RAISE NOTICE 'pg_read_all_stats was not granted to %: grant it for the shred vacuum', current_user;
+END $$;
+
 CREATE TABLE search_off (
   node_id  UUID PRIMARY KEY REFERENCES library_nodes(node_id),
   set_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -819,8 +860,8 @@ END $$;
 CREATE FUNCTION search_off_apply(node UUID) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
 BEGIN
   IF search_is_off(node) THEN
-    DELETE FROM catalog_chunks WHERE card_id IN (SELECT cc.card_id FROM library_nodes o JOIN library_nodes n ON n.ltree_path <@ o.ltree_path
-      JOIN catalog_cards cc ON cc.volume_node_id = n.node_id WHERE o.node_id = node);
+    PERFORM chunks_erase(ARRAY(SELECT cc.card_id FROM library_nodes o JOIN library_nodes n ON n.ltree_path <@ o.ltree_path
+      JOIN catalog_cards cc ON cc.volume_node_id = n.node_id WHERE o.node_id = node));
   END IF;
 END $$;
 CREATE FUNCTION search_off_set() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
@@ -841,14 +882,21 @@ CREATE TABLE chunk_index (
   volume_node_id UUID NOT NULL,
   card_no        BIGINT NOT NULL,
   lang           TEXT NOT NULL,
+  lex            TSVECTOR NOT NULL DEFAULT '',
+  lex_length     INT NOT NULL DEFAULT 0,
   window_to      TIMESTAMPTZ,                         -- the first instant at which what readers see of the document may change
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
+CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
   END LOOP;
 END $$;
+
+-- A passage's vector in the model readers search with (Sprint 11), copied from chunk_vectors by the refresh; both null until the embed job has run.
+ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec(384),
+  ADD CONSTRAINT chunk_index_vector_with_its_model CHECK ((model_id IS NULL) = (embedding IS NULL));
 
 -- One row for each document: the lock that makes its refreshes take turns, and when the clock next changes what readers see of it.
 CREATE TABLE chunk_index_documents (
@@ -880,9 +928,10 @@ BEGIN
   UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
   SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
    WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
-  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, window_to)
-    SELECT k.chunk_id, library, volume, k.card_no, k.lang, next FROM catalog_chunks k WHERE k.card_id = shown
+  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
+    SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
        AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
+  PERFORM chunk_index_vectors(volume);
 END $$;
 
 -- Refreshes the documents the clock has changed; any number of nodes may run it at once. Returns how many it did.
@@ -896,6 +945,69 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
+
+-- Search models and statistics (Sprint 11). Keyword ranking uses how rare a term was when a version of the statistics was made, never what the
+-- documents say now, so hidden documents cannot move a visible one and an answer can be replayed. A version is never changed; which one is in
+-- use, like which embedding model, is a maker-checker decision.
+CREATE TABLE lex_stats_versions (
+  stats_version  TEXT PRIMARY KEY CHECK (stats_version ~ '^[a-z0-9][a-z0-9.-]{0,62}$'),
+  source         TEXT NOT NULL,                       -- the signed pack, or the subtree it was built from
+  analyzer       TEXT NOT NULL,                       -- terms of another analyzer version do not match these
+  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by     TEXT NOT NULL);
+CREATE TABLE lex_stats_languages (
+  stats_version  TEXT NOT NULL REFERENCES lex_stats_versions(stats_version),
+  lang           TEXT NOT NULL,
+  passages       BIGINT NOT NULL CHECK (passages > 0),
+  average_length DOUBLE PRECISION NOT NULL CHECK (average_length > 0),
+  highest_idf    DOUBLE PRECISION NOT NULL CHECK (highest_idf > 0),
+  PRIMARY KEY (stats_version, lang));
+CREATE TABLE lex_stats (
+  stats_version  TEXT NOT NULL,
+  lang           TEXT NOT NULL,
+  term           TEXT NOT NULL,
+  idf            DOUBLE PRECISION NOT NULL CHECK (idf >= 0),
+  PRIMARY KEY (stats_version, lang, term),
+  FOREIGN KEY (stats_version, lang) REFERENCES lex_stats_languages(stats_version, lang));
+-- Which version search ranks with: the last row; each came from an approved change.
+CREATE TABLE lex_stats_used (
+  used_no        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  stats_version  TEXT NOT NULL REFERENCES lex_stats_versions(stats_version),
+  used_from      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id      UUID NOT NULL REFERENCES admin_changes(change_id));
+CREATE TABLE embed_models (
+  model_id       TEXT PRIMARY KEY,
+  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- of the model file the worker loads
+  dimensions     INT NOT NULL CHECK (dimensions BETWEEN 1 AND 4000),
+  licence        TEXT NOT NULL,
+  added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  added_by       TEXT NOT NULL);
+-- The model the owner approved for Release 1 (2026-12-21; its card and hashes are in suci-ml). The worker is asked for exactly this file.
+INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by)
+  VALUES ('multilingual-e5-small', 'ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665', 384, 'MIT', 'owner');
+
+-- The model passages are embedded and searched with: the one place that says so.
+CREATE FUNCTION embed_model_used() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT 'multilingual-e5-small'::text $$;
+
+-- Passages' vectors (Sprint 11), of every Edition whatever its state, so hiding an Edition and showing it again computes nothing. Written by
+-- the embed job, once, after publication. A vector is a summary of the text in the clear: it goes with its passage when the Edition is shredded
+-- or search is turned off. Readers' queries use the copy in chunk_index, never this table.
+CREATE TABLE chunk_vectors (
+  chunk_id   BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,
+  model_id   TEXT NOT NULL REFERENCES embed_models(model_id),
+  embedding  halfvec(384) NOT NULL,
+  PRIMARY KEY (chunk_id, model_id));
+
+-- Gives the passages of one document that readers search their vectors. Only chunk_index_refresh calls it, holding the document's lock.
+CREATE FUNCTION chunk_index_vectors(volume UUID) RETURNS VOID LANGUAGE sql SET search_path = suci AS $$
+  UPDATE chunk_index i SET model_id = v.model_id, embedding = v.embedding FROM chunk_vectors v
+   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = embed_model_used() AND i.model_id IS DISTINCT FROM v.model_id
+$$;
+-- One index for each model, because distances between two models' vectors mean nothing. Vectors have unit length, so the inner product ranks as
+-- the cosine does.
+CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 64)
+  WHERE model_id = 'multilingual-e5-small';
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never
@@ -1426,6 +1538,8 @@ CREATE INDEX work_queue_claimed ON work_queue (claim_expires) WHERE state = 'CLA
 -- A claim takes the oldest open work by work_id. Without this, that walk passes every DONE row first: about 85 ms a claim at 110,000 rows,
 -- which held the Dock to 7 Editions/s in the Sprint 10 ingest check (67/s with it).
 CREATE INDEX work_queue_open ON work_queue (work_id) WHERE state IN ('READY','CLAIMED');
+-- The re-index sweep asks whether an Edition has such work already.
+CREATE INDEX work_queue_indexing ON work_queue (partition_key, kind) WHERE kind IN ('reindex','embed');
 
 -- Retries on another node take effect once: the result of each mutating call, by idempotency key
 CREATE TABLE idempotency_keys (

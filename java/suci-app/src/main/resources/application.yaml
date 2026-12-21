@@ -79,6 +79,7 @@ suci:
   dock:
     # The Receiving Dock (F-DOCK-01): its steps are shared work any node takes; Tier 1 extraction is deterministic.
     workers: ${SUCI_DOCK_WORKERS:4}                      # virtual threads on this node taking Dock steps (0: this node takes none)
+    background-workers: ${SUCI_DOCK_BACKGROUND_WORKERS:2}  # more threads, only for passages' vectors and indexing again (needs workers above 0)
     poll-millis: ${SUCI_DOCK_POLL_MILLIS:1000}           # how often idle workers look for work queued by other nodes
     claim-seconds: ${SUCI_DOCK_CLAIM_SECONDS:120}        # a claimed step not finished by then returns to the queue (its node stopped)
     max-attempts: ${SUCI_DOCK_MAX_ATTEMPTS:5}            # tries before an acquisition fails
@@ -133,6 +134,18 @@ suci:
   #     attempts: 3                                      # tries a call (1 to 10)
   #     backoff-millis: 200                              # first wait between tries
   #     batch: 8                                         # windows a call (1 to 64)
+  # search:
+  #   reindex-sweep-seconds: 60                          # how often Editions with missing or outdated passages or vectors are looked for
+  #   vacuum-seconds: 30                                 # how often deleted passages waiting for their vacuum are looked for
+  #   embed:
+  #     # Vectors for passages, from an ML worker over gRPC, after publication. Launch settings only, as Tier 2's.
+  #     endpoint:                                        # host:port of the worker; empty: off
+  #     allow-plaintext-remote: false                    # production refuses plaintext gRPC to a worker off this host unless true
+  #     concurrency: 2                                   # calls in flight to the worker from this node (1 to 64)
+  #     deadline-seconds: 60                             # each call's deadline
+  #     attempts: 3                                      # tries a call (1 to 10)
+  #     backoff-millis: 200                              # first wait between tries
+  #     batch: 32                                        # passages a call (1 to 256)
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

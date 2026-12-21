@@ -171,7 +171,7 @@ after `claim-seconds`.
 done, waiting or planned), `GET /api/v1/acquisitions/{id}/events` (JSON, or `text/event-stream` to follow it live; resume with
 `Last-Event-ID` on any node), `GET /api/v1/editions/{card}/extracts` (what Tier 1 found, with the same reach as the content).
 
-**Tier 1** reads text documents (Markdown, plain text, CSV, JSON, YAML; other formats wait for Tier 2): front matter, Markdown tables,
+**Tier 1** reads text documents (Markdown, plain text, CSV, JSON, YAML, and the text layer of PDFs; other formats are skipped): front matter, Markdown tables,
 identifiers whose check digits hold (LEI, ISIN, IBAN; BIC where the text names it; the bank's control ids), dictionary terms
 (Aho-Corasick, longest match, whole words) and money amounts. The same document always gives the same result (its SHA-256 is in the
 extract step's detail). Measured: about 3,700 pages a second on one thread and 34,000 on 24 cores.
@@ -184,6 +184,11 @@ extract step's detail). Measured: about 3,700 pages a second on one thread and 3
 | `suci.dock.max-attempts` | `5` | Tries before an acquisition fails (an Edition failing its checks fails at once) |
 | `suci.dock.control-ids` | `\b(?:CTRL\|CTL\|KC)-\d{2,6}\b` | The bank's control-id pattern |
 | `suci.dock.terms-file` | | More Tier 1 terms: `term<TAB>concept` lines |
+| `suci.dock.pdf.max-pages` | `2000` | A PDF with more pages is skipped |
+| `suci.dock.pdf.max-chars` | `10000000` | A PDF with more characters of text is skipped |
+| `suci.dock.pdf.heap-mb` | `256` | Heap of the process that reads one PDF (32 to 4096); one that needs more is skipped |
+| `suci.dock.pdf.seconds` | `30` | Time for one read (1 to 60); one that needs more is skipped |
+| `suci.dock.pdf.at-once` | `2` | PDFs this node reads at the same time, each in a process of its own |
 
 ### Tier 2: entity mentions (Sprint 9)
 
@@ -205,6 +210,22 @@ may not set one, since they decide whose answers the Dock trusts.
 | `suci.extract.tier2.attempts` | `3` | Tries for a call (1 to 10) |
 | `suci.extract.tier2.backoff-millis` | `200` | First wait between tries |
 | `suci.extract.tier2.batch` | `8` | Windows in one call (1 to 64) |
+
+### Embeddings (Sprint 11)
+
+After an Edition is published, the `embed` job gets a vector for each of its passages from an ML worker running the model that `embed_models`
+names. It is off while `endpoint` is empty. Every `suci.search.embed.*` key is a launch setting: an Admin override row may not set one,
+since passages go to that worker in the clear.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `suci.search.embed.endpoint` | | `host:port` of the worker; empty: off |
+| `suci.search.embed.allow-plaintext-remote` | `false` | The connection is plaintext gRPC. The production profile refuses to start when the endpoint is not on this host unless this is `true` |
+| `suci.search.embed.concurrency` | `2` | Calls in flight to the worker from this node (1 to 64) |
+| `suci.search.embed.deadline-seconds` | `60` | Each call's deadline (1 to 600) |
+| `suci.search.embed.attempts` | `3` | Tries for a call (1 to 10) |
+| `suci.search.embed.backoff-millis` | `200` | First wait between tries |
+| `suci.search.embed.batch` | `32` | Passages in one call (1 to 256) |
 
 ## Write protection of the lake
 

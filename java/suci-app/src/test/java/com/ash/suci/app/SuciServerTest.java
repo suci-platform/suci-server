@@ -47,6 +47,12 @@ import org.springframework.test.web.servlet.MockMvc;
 class SuciServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-xyz";
+
+    /** The lake's format for this run: Delta, or Iceberg in {@link SuciServerIcebergTest}. */
+    String lakeFormat() {
+        return "delta";
+    }
+
     static String admin, name, url;
     static java.nio.file.Path lakeRoot, testHome;
 
@@ -247,7 +253,7 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.menus[*].label", hasItem("Admin")))
                 .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))))    // administrators get no content access by default
                 .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/roles')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
-                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/access')].planned", org.hamcrest.Matchers.contains("S17")));
+                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/access')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
     }
 
     @Test
@@ -492,6 +498,7 @@ class SuciServerTest {
     }
 
     @Test
+    @LakeParity
     void anEditionIsSealedSignedStoredInTheLakeAndReadBack() throws Exception {
         var v1 = publish("wes", CREDIT_POLICY, "Credit policy, first issue: limits are approved by the committee.", "fileName", "credit-policy.txt",
                 "classification", "confidential");
@@ -572,6 +579,7 @@ class SuciServerTest {
     }
 
     @Test
+    @LakeParity
     void cryptoShreddingLeavesTheProofButNeverTheText() throws Exception {
         var e = publish("wes", "cn=Shred Me,ou=Credit,ou=Risk,o=Bank", "A secret that must be erasable.");
         String card = e.get("cardId").asText();
@@ -741,13 +749,13 @@ class SuciServerTest {
     }
 
     @Test
-    void whatTier1CannotReadWaitsForTier2AndOnlyTheirOwnersFollowAcquisitions() throws Exception {
+    void whatCannotBeReadIsSkippedWithItsReasonAndOnlyTheirOwnersFollowAcquisitions() throws Exception {
         var e = publishDoc("cn=Scanned Policy,ou=Credit,ou=Risk,o=Bank", "%PDF-1.7 not text", "application/pdf");
         String acq = e.get("acquisition").get("acquisitionId").asText();
         var a = awaitAcquisition(acq);
         org.junit.jupiter.api.Assertions.assertEquals("DONE", a.get("state").asText());
         var d = step(a, "extract").get("detail");
-        org.junit.jupiter.api.Assertions.assertTrue(d.get("skipped").asBoolean() && d.get("warnings").toString().contains("Tier 2"), d.toString());
+        org.junit.jupiter.api.Assertions.assertTrue(d.get("skipped").asBoolean() && d.get("warnings").toString().contains("the PDF cannot be parsed"), d.toString());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("ted"))).andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("cora"))).andExpect(status().isOk());   // writes there
@@ -786,6 +794,7 @@ class SuciServerTest {
     }
 
     @Test
+    @LakeParity
     void theLakeAuditFindsEveryChangeToTheCatalogueOrTheLake() throws Exception {
         int before = lakeAudit().get("cards").asInt();                 // other tests may have published in the Vault already
         var a = publish("wes", GL, "Ledger close, January.");
@@ -794,7 +803,9 @@ class SuciServerTest {
         var first = lakeAudit();
         org.junit.jupiter.api.Assertions.assertEquals("INTACT", first.get("verdict").asText(), first.toString());
         org.junit.jupiter.api.Assertions.assertEquals(before + 3, first.get("cards").asInt());
-        org.junit.jupiter.api.Assertions.assertEquals(2 * (before + 3), first.get("filesChecked").asInt(), "a data file and a commit file each");
+        // Delta: a data file and its log entry; Iceberg: a data file, the table's metadata file, the manifest list and the manifest
+        org.junit.jupiter.api.Assertions.assertEquals((lakeFormat().equals("delta") ? 2 : 4) * (before + 3), first.get("filesChecked").asInt(),
+                "the files each Edition's commit wrote");
         String seq = first.get("head").get("seq").asText(), hash = first.get("head").get("hash").asText();
         org.junit.jupiter.api.Assertions.assertTrue(first.get("signedHead").get("signature").asText().length() > 3000, "signed with ML-DSA-65 + Ed25519");
 

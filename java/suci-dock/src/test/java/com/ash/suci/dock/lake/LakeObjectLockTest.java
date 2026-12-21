@@ -92,9 +92,10 @@ class LakeObjectLockTest {
         }
     }
 
-    @org.junit.jupiter.api.Test
-    void aBucketWithoutObjectLockSaysSo(@TempDir Path tmp) {
-        LakeEditions lake = new LakeEditions("s3://" + plain + "/lake", "delta", tmp.resolve("work"), options());
+    @ParameterizedTest
+    @ValueSource(strings = {"delta", "iceberg"})
+    void aBucketWithoutObjectLockSaysSo(String format, @TempDir Path tmp) {
+        LakeEditions lake = new LakeEditions("s3://" + plain + "/lake-" + format, format, tmp.resolve("work"), options());
         assertFalse(lake.files().storeLock().objectLock());
         UUID lib = UUID.randomUUID();
         LakeEditions.Appended a = lake.appendFiles(lib, LakeEditionsTest.row(UUID.randomUUID().toString(), 1));

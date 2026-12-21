@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import org.springframework.stereotype.Component;
 
@@ -196,9 +197,15 @@ public class Authority {
      * all as of one reading.
      */
     public SubtreeScope scopeNow(Reading r, String principal, Permission permission) {
-        CardScope card = now.scope(r, principal, permission);
+        return met(now.scope(r, principal, permission), behind(r, principal), person -> now.scope(r, person, permission));
+    }
+
+    /**
+     * A Library Card met, for an agent, with the card of every person behind it: the one place where the two are put together, for
+     * enforcement (now and as of a time) and for the Access Explorer.
+     */
+    public static SubtreeScope met(CardScope card, Behind behind, Function<String, CardScope> theirCard) {
         SubtreeScope s = new SubtreeScope(card.allowed(), card.denied());
-        Behind behind = behind(r, principal);
         if (!behind.agent()) {
             return s;
         }
@@ -206,7 +213,7 @@ public class Authority {
             return new SubtreeScope(List.of(), List.of());
         }
         for (String person : behind.people()) {
-            CardScope theirs = now.scope(r, person, permission);
+            CardScope theirs = theirCard.apply(person);
             s = SubtreeScope.intersect(s, new SubtreeScope(theirs.allowed(), theirs.denied()));
         }
         return s;
@@ -232,20 +239,7 @@ public class Authority {
      * every person behind it (the same rule as {@link #holds}, for a whole query at once).
      */
     public SubtreeScope scope(String principal, Permission permission, AsOf asOf) {
-        CardScope card = access.scope(principal, permission, asOf);
-        SubtreeScope s = new SubtreeScope(card.allowed(), card.denied());
-        Behind behind = behind(principal);
-        if (!behind.agent()) {
-            return s;
-        }
-        if (behind.holdsNothing()) {
-            return new SubtreeScope(List.of(), List.of());
-        }
-        for (String person : behind.people()) {
-            CardScope theirs = access.scope(person, permission, asOf);
-            s = SubtreeScope.intersect(s, new SubtreeScope(theirs.allowed(), theirs.denied()));
-        }
-        return s;
+        return met(access.scope(principal, permission, asOf), behind(principal), person -> access.scope(person, permission, asOf));
     }
 
     /**

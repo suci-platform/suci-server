@@ -103,7 +103,7 @@ class FactsServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"}, new String[] {CREDIT, "Off"},
+            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"}, new String[] {CREDIT, "Off"}, new String[] {CREDIT, "Seek"}, new String[] {CREDIT, "SeekEnglish"}, new String[] {CREDIT, "Pdf"}, new String[] {OPS_STACK, "SeekHidden"},
                     new String[] {CREDIT, "ChunksPlain"}, new String[] {CREDIT, "Plain"},
                     new String[] {CREDIT, "Versions"}, new String[] {CREDIT, "Shred"}, new String[] {OPS_STACK, "Hidden"})) {
                 dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
@@ -171,8 +171,12 @@ class FactsServerTest {
 
     /** Uploads a Markdown Edition and waits for its acquisition; returns the upload's answer with the acquisition's final state. */
     JsonNode publish(String volume, String text, boolean encrypt) throws Exception {
+        return publish(volume, text.getBytes(StandardCharsets.UTF_8), "text/markdown", encrypt);
+    }
+
+    JsonNode publish(String volume, byte[] content, String type, boolean encrypt) throws Exception {
         JsonNode up = json.readTree(mvc.perform(post("/api/v1/acquisitions").param("volume", volume).param("encrypt", String.valueOf(encrypt))
-                .header("Authorization", bearer("wes")).contentType(MediaType.parseMediaType("text/markdown")).content(text.getBytes(StandardCharsets.UTF_8)))
+                .header("Authorization", bearer("wes")).contentType(MediaType.parseMediaType(type)).content(content))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String id = up.get("acquisition").get("acquisitionId").asText();
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
@@ -325,6 +329,122 @@ class FactsServerTest {
         indexing("adam", off, true).andExpect(status().isConflict());
     }
 
+    JsonNode search(String who, String text, Object... more) throws Exception {
+        java.util.Map<String, Object> q = new java.util.HashMap<>(java.util.Map.of("query", text));
+        for (int i = 0; i < more.length; i += 2) {
+            q.put(more[i].toString(), more[i + 1]);
+        }
+        return json.readTree(mvc.perform(post("/api/v1/search").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(q))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    static byte[] pdf(String... pages) throws Exception {
+        try (var d = new org.apache.pdfbox.pdmodel.PDDocument(); var out = new java.io.ByteArrayOutputStream()) {
+            var font = new org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA);
+            for (String text : pages) {
+                var page = new org.apache.pdfbox.pdmodel.PDPage();
+                d.addPage(page);
+                try (var c = new org.apache.pdfbox.pdmodel.PDPageContentStream(d, page)) {
+                    c.beginText();
+                    c.setFont(font, 10);
+                    c.newLineAtOffset(60, 700);
+                    c.showText(text);
+                    c.endText();
+                }
+            }
+            d.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void aPdfIsReadLikeAnyDocumentAndFoundByItsWordsUntilItIsShredded() throws Exception {
+        String canary = "PDFCANARY" + RUN;
+        byte[] content = pdf("The first page is about something else.", "Large exposures to " + canary + " must not exceed EUR 270 million.");
+        String text = new com.ash.suci.dock.extract.DocumentText(new com.ash.suci.dock.extract.PdfText(com.ash.suci.dock.extract.PdfText.Settings.DEFAULT))
+                .read(content, "application/pdf").text();
+        JsonNode first = publish(volume(CREDIT, "Pdf"), content, "application/pdf", true);
+        String card = first.get("cardId").asText();
+        JsonNode extract = step(first, "extract").get("detail");
+        assertFalse(extract.get("skipped").asBoolean(), extract.toString());
+        assertEquals(com.ash.suci.dock.extract.PdfText.EXTRACTOR, extract.get("extractor").asText());
+        String second = extract.get("pages").get(1).asText();
+        assertEquals("page=2;char=" + text.indexOf("Large") + "," + text.length(), second);
+
+        JsonNode hits = search("rita", canary.toLowerCase());
+        assertEquals(List.of(card), cardsIn(hits), hits.toString());
+        String span = hits.get("hits").get(0).get("chunk").get("span").asText();
+        String[] ab = span.substring("char=".length()).split(",");
+        assertTrue(text.substring(Integer.parseInt(ab[0]), Integer.parseInt(ab[1])).contains(canary), span);
+        String amount = sql("SELECT span_ref FROM suci.extractions WHERE card_id = '" + card + "' AND tier = 1 AND kind = 'AMOUNT'").getFirst();
+        ab = amount.substring("char=".length()).split(",");
+        assertEquals("EUR 270 million", text.substring(Integer.parseInt(ab[0]), Integer.parseInt(ab[1])), "the same text in Tier 1 as in the index");
+        assertEquals(1, read(facts("rita", "?currency=EUR&min=270000000&max=270000000").andExpect(status().isOk())).get("count").asInt());
+        assertEquals(List.of(com.ash.suci.dock.extract.Quantities.extractor(com.ash.suci.dock.extract.PdfText.EXTRACTOR)),
+                sql("SELECT DISTINCT extractor FROM suci.facts WHERE card_id = '" + card + "'"));
+
+        JsonNode again = publish(volume(CREDIT, "Pdf"), content, "application/pdf", true);
+        for (String[] same : List.of(new String[] {"extract", "resultSha256"}, new String[] {"facts", "factsSha256"}, new String[] {"index", "chunksSha256"})) {
+            assertEquals(step(first, same[0]).get("detail").get(same[1]), step(again, same[0]).get("detail").get(same[1]), same[0]);
+        }
+        keys.destroy(first.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        keys.destroy(again.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        assertEquals(List.of(), cardsIn(search("rita", canary)));
+        assertEquals(List.of(), residues(canary), "the shredded text is gone from every table");
+    }
+
+    @Test
+    void searchFindsOnlyWhatTheReaderSeesNowAndThen() throws Exception {
+        String canary = "SEEKCANARY" + RUN, vol = volume(CREDIT, "Seek");
+        JsonNode first = publish(vol, doc(canary + " crédit", "EUR 260m"), true);
+        String mine = first.get("cardId").asText();
+        publish(volume(OPS_STACK, "SeekHidden"), doc(canary + " " + canary + " crédit", "EUR 260m"), true);
+        JsonNode r = search("rita", canary.toLowerCase() + " CREDIT");
+        assertEquals(List.of(mine), cardsIn(r), "hers and not the better match she may not read: " + r);
+        JsonNode chunk = r.get("hits").get(0).get("chunk");
+        JsonNode h = chunk.get("highlights").get(0);
+        assertEquals(canary, chunk.get("snippet").asText().substring(h.get(0).asInt(), h.get(1).asInt()), chunk.toString());
+        assertFalse(r.get("truncated").asBoolean(), "nor a hint that there is more");
+        assertEquals(List.of(), cardsIn(search("noah", canary)));
+        assertEquals(1, cardsIn(search("olga", canary)).size());
+        assertFalse(cardsIn(search("olga", canary)).contains(mine));
+        assertEquals(List.of(mine), cardsIn(search("rita", canary, "under", vol)));
+        mvc.perform(post("/api/v1/search").header("Authorization", bearer("rita")).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("query", canary, "under", OPS)))).andExpect(status().isNotFound());
+        for (String bad : List.of("{}", "[]", "{\"query\":\"--\"}", "{\"query\":\"x\",\"limit\":0}", "{\"query\":\"x\",\"validAt\":\"2999-01-01T00:00:00Z\"}", "{\"query\":\"x\",\"y\":1}")) {
+            mvc.perform(post("/api/v1/search").header("Authorization", bearer("rita")).contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest());
+        }
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.audit_log WHERE target ILIKE '%" + canary + "%' OR detail::text ILIKE '%" + canary + "%'"),
+                "the audit log never has the query");
+
+        String english = publish(volume(CREDIT, "SeekEnglish"), doc("SEEKENGLISH" + RUN, "EUR 262m").replaceFirst("---\n", "---\nlang: en\n"), true).get("cardId").asText();
+        assertEquals(List.of(english), cardsIn(search("rita", "exposure SEEKENGLISH" + RUN, "limit", 1)), "ranked first among every language's");
+        JsonNode forms = search("rita", "exceeding", "under", volume(CREDIT, "SeekEnglish"));
+        assertEquals(List.of(english), cardsIn(forms), "another form of 'exceed': " + forms);
+        assertEquals(1, forms.get("hits").get(0).get("chunk").get("highlights").size());
+
+        String then = dbNow();
+        String second = publish(vol, doc("SEEKSECOND" + RUN, "EUR 261m"), true).get("cardId").asText();
+        assertEquals(List.of(), cardsIn(search("rita", canary)), "the replaced Edition is not found");
+        assertEquals(List.of(second), cardsIn(search("rita", "SEEKSECOND" + RUN)));
+        assertEquals(List.of(mine), cardsIn(search("rita", canary, "validAt", then, "knownAt", then)), "but is, as of then");
+        assertEquals(List.of(), cardsIn(search("rita", "SEEKSECOND" + RUN, "validAt", then, "knownAt", then)));
+        assertEquals(List.of(), cardsIn(search("noah", canary, "validAt", then, "knownAt", then)));
+        keys.destroy(first.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        assertEquals(List.of(), cardsIn(search("rita", canary, "validAt", then, "knownAt", then)), "shredded: found at no time");
+    }
+
+    static List<String> cardsIn(JsonNode answer) {
+        List<String> out = new java.util.ArrayList<>();
+        answer.get("hits").forEach(h -> {
+            if (!out.contains(h.get("cardId").asText())) {
+                out.add(h.get("cardId").asText());
+            }
+        });
+        return out;
+    }
+
     @Test
     void theFactsApiAnswersOnlyTheEditionsAReaderSees() throws Exception {
         String shown = publish(volume(CREDIT, "Policy"), doc("FACTCANARY" + RUN + "B", "EUR 251m"), true).get("cardId").asText();
@@ -407,6 +527,7 @@ class FactsServerTest {
     }
 
     @Test
+    @com.ash.suci.app.LakeParity
     void theLakeCopiesAreSealedUnlessProtectionIsNoneAndShreddingLeavesThemUnreadable() throws Exception {
         String sealedCanary = "FACTCANARY" + RUN + "G", plainCanary = "FACTCANARY" + RUN + "H";
         JsonNode sealedUp = publish(volume(CREDIT, "Shred"), doc(sealedCanary, "EUR 253m"), true);

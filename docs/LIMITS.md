@@ -99,6 +99,7 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Lake audit | Checks **everything**; reports the first **200** problems | No | A broken lake shows the scale of the damage without flooding the report |
 | How long the lake keeps an Edition (Object Lock) | Set per Library or Wing (`retainDays`); Object Lock cannot be shortened once written | Per node | WORM: SEC 17a-4, FINRA 4511 |
 | Lake formats | **delta** or **iceberg** (`suci.lake.format`). An **aerospike** lake (the format, or an `aerospike://` root) is refused at start in one sentence | No | The Aerospike client is left out of the server's build: it brings gnu-crypto, whose pom says GPL. The build's enforcer fails if `com.aerospike:*`, `org.gnu:gnu-crypto` or `org.luaj:*` reaches any class path |
+| Delta and Iceberg compared | The same 200 Editions, their facts and table rows, and the shred outcomes are equal in both (`LakeParityTest`); the audit, publish, shred and Object Lock tests run in both. The **number** of a table version is not comparable: Delta's is a log entry, Iceberg's a snapshot id (recorded in a card's `lake_snapshot_ref` `@<n>`, and read back at exactly that one). The Object Lock test needs a MinIO (it runs, for both formats, where `SUCI_TEST_S3_ENDPOINT` is set) | No | A JDBC or REST Iceberg catalog is not supported: the table is found by its folder (`version-hint.text`) |
 | Lake files seen by the Dock's loads | **None**: the Dock's lake runtime is pinned to an empty lake folder of the node's own (`<work>/lake-handover/<node>/no-lake-files`, removed at start) and names no other lake source; nothing is read from `-D` properties or environment variables | No | Since Sūci Lake 0.2.0 each load that names a table's folder reads the runtime's lake files to refuse a folder inside an unmanaged lake; a stray lake file must not be able to stop the Dock's appends |
 | A postgres lake (Sūci Lake 0.2.0, for other uses of the lake library) | Must set `database.tls.enabled: true` in a bank deployment; the library accepts a plain connection otherwise | n/a | The Dock itself uses delta or iceberg only |
 
@@ -205,8 +206,58 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 
 ## Search passages (S11)
 
-- **Turning search on again does not bring passages back by itself.** Turning it off for a subtree deletes the passages there, and a document moved to where it is off loses its own. After it is turned on again, or the document is moved out, only documents indexed from then on have passages; there is no re-index job yet.
+- **Search comes back in the background.** After search is turned on again for a subtree, or a document is moved out of a switched-off one, its Editions are indexed again by jobs (`reindex`, then `embed`), newest first; until its job has run, a document is not found. The jobs have their own workers on each node (`suci.dock.background-workers`, 2), so new documents never wait for a free worker behind them, though they share the machine and the database. There is no progress report yet: open work is in `work_queue`.
+- **A search ranks at most 5,000 passages.** When more of what the reader may see matches, the query's rarest terms choose which, and the answer says `truncated`. An as-of search covers at most 50,000 documents.
+- **How long a search takes is not hidden.** Finding passages by word reads index entries of documents outside the reader's scope before the scope removes them, so many hidden matches may make a search slower. The answer itself never depends on them. Not measured yet (leakage v5).
+- **The terms of a passage are readable in the database**, for an encrypted Edition too: they have to be searched. Shredding deletes them; WAL archives and backups keep them until their own retention ends.
+- **A document is found by its title and its Volume's name as they were when it was indexed.** Renaming or moving the Volume does not change them until it is indexed again.
+- **One keyword path.** Keywords are found through PostgreSQL's GIN index and ranked in Java with frozen statistics; pg_textsearch is installed but not used. If the 10-million-passage benchmark misses 200 ms at the 95th percentile, its proposal lane is built (Sprint 11 gate).
+- **One embedding model.** The model in use is fixed in `embed_model_used()`; a second model needs `search.model.set` first.
+- **The shred vacuum needs `pg_read_all_stats`** to see other sessions' snapshots. The schema grants it where it can. Without it the vacuum may run while a snapshot still sees deleted passages; it then reports nothing as done and tries again, because PostgreSQL said it kept rows.
+- **Search by meaning always finds something.** It gives the nearest passages in scope, however far they are: a query nothing answers still gets hits, ranked after any that match its words. In a scope of more than 200,000 passages the nearest are approximate.
+- **A document is found by its title and its Volume's name as they were when it was indexed.** Renaming the Volume queues its documents to be indexed again. Changing `suci.search.default-language` does not: ask for it with `POST /api/v1/search/reindex`.
+- **The re-index sweep** (`suci.search.reindex-sweep-seconds`, 60) finds published Editions never indexed, or indexed by another chunker, analyzer or reader version, at most 500 at a time. It looks only at Editions with an active key and, of those without a key, at the one a reader sees now: an older Edition with no key keeps its old passages, or none, so an as-of search may miss it. While nodes of two releases run, versions are not compared.
 - **Headings are plain text.** An encrypted Edition's passage text is sealed under its key, but its headings are not. Shredding deletes both.
+- **Vectors are plain, like the headings.** A vector says roughly what its passage is about, and searching needs it in the clear, so `chunk_vectors` and `chunk_index` are not sealed. Shredding, or turning search off, deletes them in the same transaction.
+- **What a shred leaves on disk.** Deleted passages, terms and vectors stay in dead rows and index entries until the `shred-vacuum` job vacuums `catalog_chunks`, `chunk_vectors` and the Library's `chunk_index` partition, one vacuum for all the deletions waiting (looked for every `suci.search.vacuum-seconds`, 30). It waits while any transaction or replication slot can still see the rows, so a long report or a stopped replica delays it. A vacuum frees the space but does not overwrite it: the bytes can stay in the data files, and in free disk blocks, until PostgreSQL or the disk uses them again; only disk encryption, or `VACUUM FULL` and a reindex, covers that. WAL archives, replicas' files and backups keep them until their own retention ends. The server's database role must own the tables, or the job fails and logs it. The other tables a shred deletes from (extractions, facts, Tier 3's calls) wait for PostgreSQL's own vacuum, and so do passages replaced by indexing again.
+- **Passages go to the embedding worker in the clear**, over plain gRPC, sealed Editions' too. The production profile refuses a worker off this host unless `suci.search.embed.allow-plaintext-remote=true`.
+- **Vectors are outside the bit-identical claim.** They are the same on the same model file, ONNX Runtime and kind of CPU, which the job records with `vectorsSha256`; they are stored once and never computed again for a passage that has one.
+- **A passage longer than 512 tokens is cut** in its vector, not in the word search; the job's detail counts them (`truncated`). Dense tables and numbers reach that before the 320 words a passage may have.
+- **An Edition can be without vectors for a while.** The job gives up after `suci.dock.max-attempts` tries (about a minute with the default 5); the sweep queues it again an hour later, and also Editions published before the worker was named. Until then they are found by their words. An Edition the worker always refuses is tried once an hour.
+- **A document that takes longer to embed than `suci.dock.claim-seconds` is taken again**, and both runs work until the later one ends; what is stored is kept. Background work is taken newest first, so under a steady stream of new documents an old backlog waits.
+- **Showing an Edition again adds its vectors to the HNSW index in that transaction**, so releasing a very long document takes longer than hiding it.
+- **Speed.** One worker process embedded 8.5 passages/s of about 176 words (24 cores, load average about 6 from other work, so a floor). To be measured again on a quiet machine.
+
+## Access Explorer (S11)
+
+- **As-of answers use today's paths, sponsors and role definitions.** Node moves, an agent's sponsor (and whether the sponsor is active) and what a role permits are not replayed; enforcement does the same.
+- **Only the last deactivation is known.** Someone who left and came back counts as active throughout. A person inactive at the time asked about is DENIED, and `principalActive` says so.
+- **Hidden nodes are left out without a word.** The answer to someone asking about themselves may show a subtree as allowed without saying that a part of it they cannot see is denied.
+- **Visibility is today's.** What an asker may see is decided as of now, also for an as-of question.
+- **Only the Library Card permissions** (READ, WRITE, CURATE, ADMIN) are explained, not administrative ones such as `acl.manage`.
+- **The decision is about rights.** With `edition`, whether readers are shown that Edition is given beside it as `state`.
+- **`who` lists those a line names, and groups to open.** A person who has access only through a group appears when it is opened. One call looks at no more than 1,000 candidates and may return a short page with a `next`. At most 50 lines are shown per principal and node; past that the answer says `moreChains`.
+- **Nothing is cached**, so a large `who` page costs a few statements per candidate.
+
+## PDF text (S11)
+
+| What | Limit | Setting |
+|---|---|---|
+| Pages | **2,000** | `suci.dock.pdf.max-pages` |
+| Characters of text | **10,000,000** | `suci.dock.pdf.max-chars` |
+| Heap of the process that reads one PDF | **256 MB** | `suci.dock.pdf.heap-mb` |
+| Time for one read | **30 s** | `suci.dock.pdf.seconds` |
+| PDFs read at the same time on a node | **2** | `suci.dock.pdf.at-once` |
+
+- **A PDF over a limit, or one that cannot be parsed, is skipped with that reason.** The acquisition goes on and the Edition is published without extracts, facts or passages. The limits on heap and time depend on the machine: a file close to one may be read in one step and skipped in another.
+- **Not read:** pages without a text layer (scans; no OCR yet), encrypted PDFs, even those that open without a password, attachments, scripts, form fields, comments, links, bookmarks and document properties. A page without text among others that have it is counted in the extract step's warnings.
+- **Columns are read across, not down.** Text is ordered by its place on the page, so two columns side by side give lines that hold both. A table gives one line for each row, with spaces between its cells: Tier 1 finds no table in it.
+- **Headings are ordinary lines.** Passages of a PDF have no heading path, and its language is `suci.search.default-language`.
+- **Letters without a meaning are lost.** A font that does not say which characters its glyphs stand for gives no text, or the wrong text.
+- **The same text needs the same reader.** The claim holds for one PDFBox version (named in the provenance and in each fact) and one Java version, whose Unicode tables order right-to-left text.
+- **Every step reads the PDF again.** No decoded text is kept between steps, so none outlives a shredded Edition. A read of a 100-page PDF takes about 0.5 s (0.2 s of it is starting the process), and an acquisition makes up to four, Tier 3 and each MCP `get_edition` one more.
+- **The process needs memory beside the server's.** Allow for `at-once` times the heap and about 150 MB more. When all are busy a step waits up to 50 s and is then tried again. A reader who asks MCP for many PDFs takes turns from the Dock.
+- **The process is not a sandbox.** It has its own heap, time and an empty environment, but it runs as the server's user.
 
 ## Benchmark (S10)
 - **What it is.** `suci-eval/bin/bench.sh` (the class is `com.ash.suci.eval.bench.Bench`; a small run is `BenchTest` in every build) makes a database of its own on the test PostgreSQL, builds a synthetic bank KG in it, measures, writes a JSON file and drops everything. It runs under `heavy.sh` and `nice`, with a disk guard that cleans up and stops the run when free space falls under 40 GB. Results of the runs below: `~/suci-bench-scratch/s10-out/bench-10m.json` and `bench-1m.json` (not kept in the repository).

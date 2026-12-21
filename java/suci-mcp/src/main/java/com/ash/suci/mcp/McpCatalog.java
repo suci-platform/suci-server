@@ -30,7 +30,11 @@ public interface McpCatalog {
         }
     }
 
-    List<Hit> search(String principal, String query, String under, int limit);
+    /**
+     * @param validAt null for now, else what the caller, with today's card, could have found then (ISO-8601)
+     * @param modes   null for all: any of lexical, vector, graph
+     */
+    List<Hit> search(String principal, String query, String under, int limit, String validAt, List<String> modes);
 
     /** {@code edition}: its name ({@code <Volume>@<n>}), a Volume (the Edition its reader sees now), or a card id. */
     Document get(String principal, String edition, int maxChars);

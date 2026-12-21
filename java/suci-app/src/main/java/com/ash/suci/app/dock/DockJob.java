@@ -17,12 +17,21 @@ public interface DockJob {
     String LAKE_TABLES = "lake-tables";
     /** Tier 3 extraction, off unless a subtree's policy queues it (s10-llm). */
     String EXTRACT3 = "extract3";
+    /** The vectors of an Edition's passages (Sprint 11). */
+    String EMBED = "embed";
+    /** An Edition's passages made again (Sprint 11). */
+    String REINDEX = "reindex";
 
     /** The {@code work_queue.kind}. */
     String kind();
 
     /** Whether a just-published Edition gets this job; decided in the publishing transaction, so it must not wait on anything slow. */
     boolean wanted(PgEditions.Card card);
+
+    /** Whether the job is taken only by the background workers, newest first, so a backlog of it never keeps a Dock worker from new documents. */
+    default boolean background() {
+        return false;
+    }
 
     /** Does the job; ends with {@link Context#done}. Throws to be retried later (up to the Dock's attempts), {@link Context#permanent} to stop. */
     void run(Context ctx);

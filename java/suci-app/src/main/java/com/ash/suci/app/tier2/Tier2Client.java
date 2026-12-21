@@ -8,10 +8,8 @@ import com.ash.suci.ml.v1.InfoRequest;
 import com.ash.suci.ml.v1.InfoResponse;
 import com.ash.suci.ml.v1.Passage;
 import io.grpc.ManagedChannel;
-import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import java.util.List;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -41,20 +39,14 @@ public final class Tier2Client implements AutoCloseable {
         }
     }
 
-    private final ManagedChannel channel;
     private final ExtractGrpc.ExtractBlockingStub stub;
-    private final Semaphore slots;
+    private final WorkerCalls calls;
     private final java.time.Duration deadline;
-    private final int attempts;
-    private final java.time.Duration backoff;
 
     public Tier2Client(ManagedChannel channel, int concurrency, java.time.Duration deadline, int attempts, java.time.Duration backoff) {
-        this.channel = channel;
         this.stub = ExtractGrpc.newBlockingStub(channel);
-        this.slots = new Semaphore(concurrency, true);
+        this.calls = new WorkerCalls(channel, concurrency, attempts, backoff);
         this.deadline = deadline;
-        this.attempts = attempts;
-        this.backoff = backoff;
     }
 
     /** To {@code host:port}, in plain text. */
@@ -64,66 +56,22 @@ public final class Tier2Client implements AutoCloseable {
     }
 
     public InfoResponse info() {
-        return call(() -> stub.withDeadlineAfter(deadline.toMillis(), TimeUnit.MILLISECONDS).info(InfoRequest.getDefaultInstance()));
+        return calls.call(() -> stub.withDeadlineAfter(deadline.toMillis(), TimeUnit.MILLISECONDS).info(InfoRequest.getDefaultInstance()));
     }
 
     /** The entities of each passage, in order ({@code results} of the answer). {@code modelSha256}: the pin (empty: none). */
     public EntitiesResponse entities(List<Passage> passages, List<String> labels, double threshold, String modelSha256) {
         EntitiesRequest req = EntitiesRequest.newBuilder().addAllPassages(passages).addAllLabels(labels).setThreshold((float) threshold)
                 .setModelSha256(modelSha256 == null ? "" : modelSha256).build();
-        EntitiesResponse r = call(() -> stub.withDeadlineAfter(deadline.toMillis(), TimeUnit.MILLISECONDS).entities(req));
+        EntitiesResponse r = calls.call(() -> stub.withDeadlineAfter(deadline.toMillis(), TimeUnit.MILLISECONDS).entities(req));
         if (r.getResultsCount() != passages.size()) {
             throw new Unavailable("the worker answered " + r.getResultsCount() + " passages for " + passages.size(), null);
         }
         return r;
     }
 
-    private <T> T call(java.util.function.Supplier<T> rpc) {
-        StatusRuntimeException last = null;
-        for (int attempt = 1; attempt <= attempts; attempt++) {
-            try {
-                slots.acquire();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new Unavailable("interrupted while waiting for the worker", e);
-            }
-            try {
-                return rpc.get();
-            } catch (StatusRuntimeException e) {
-                switch (e.getStatus().getCode()) {
-                    case FAILED_PRECONDITION, INVALID_ARGUMENT, UNIMPLEMENTED, PERMISSION_DENIED, UNAUTHENTICATED ->
-                        throw new Refused("the ML worker refused the request: " + e.getStatus().getDescription());
-                    default -> last = e;
-                }
-            } finally {
-                slots.release();
-            }
-            if (attempt < attempts) {
-                pause(attempt);
-            }
-        }
-        throw new Unavailable("the ML worker did not answer after " + attempts + " tries: " + last.getStatus().getCode(), last);
-    }
-
-    private void pause(int attempt) {
-        try {
-            Thread.sleep(Math.min(5_000L, backoff.toMillis() << Math.min(attempt - 1, 5)));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new Unavailable("interrupted while waiting to ask the worker again", e);
-        }
-    }
-
     @Override
     public void close() {
-        channel.shutdown();
-        try {
-            if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
-                channel.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            channel.shutdownNow();
-        }
+        calls.close();
     }
 }
