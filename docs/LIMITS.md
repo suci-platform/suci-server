@@ -233,6 +233,26 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **`who` lists those a line names, and groups to open.** A person who has access only through a group appears when it is opened. One call looks at no more than 1,000 candidates and may return a short page with a `next`. At most 50 lines are shown per principal and node; past that the answer says `moreChains`.
 - **Nothing is cached**, so a large `who` page costs a few statements per candidate.
 
+## PDF text (S11)
+
+| What | Limit | Setting |
+|---|---|---|
+| Pages | **2,000** | `suci.dock.pdf.max-pages` |
+| Characters of text | **10,000,000** | `suci.dock.pdf.max-chars` |
+| Heap of the process that reads one PDF | **256 MB** | `suci.dock.pdf.heap-mb` |
+| Time for one read | **30 s** | `suci.dock.pdf.seconds` |
+| PDFs read at the same time on a node | **2** | `suci.dock.pdf.at-once` |
+
+- **A PDF over a limit, or one that cannot be parsed, is skipped with that reason.** The acquisition goes on and the Edition is published without extracts, facts or passages. The limits on heap and time depend on the machine: a file close to one may be read in one step and skipped in another.
+- **Not read:** pages without a text layer (scans; no OCR yet), encrypted PDFs, even those that open without a password, attachments, scripts, form fields, comments, links, bookmarks and document properties. A page without text among others that have it is counted in the extract step's warnings.
+- **Columns are read across, not down.** Text is ordered by its place on the page, so two columns side by side give lines that hold both. A table gives one line for each row, with spaces between its cells: Tier 1 finds no table in it.
+- **Headings are ordinary lines.** Passages of a PDF have no heading path, and its language is `suci.search.default-language`.
+- **Letters without a meaning are lost.** A font that does not say which characters its glyphs stand for gives no text, or the wrong text.
+- **The same text needs the same reader.** The claim holds for one PDFBox version (named in the provenance and in each fact) and one Java version, whose Unicode tables order right-to-left text.
+- **Every step reads the PDF again.** No decoded text is kept between steps, so none outlives a shredded Edition. A read of a 100-page PDF takes about 0.5 s (0.2 s of it is starting the process), and an acquisition makes up to four, Tier 3 and each MCP `get_edition` one more.
+- **The process needs memory beside the server's.** Allow for `at-once` times the heap and about 150 MB more. When all are busy a step waits up to 50 s and is then tried again. A reader who asks MCP for many PDFs takes turns from the Dock.
+- **The process is not a sandbox.** It has its own heap, time and an empty environment, but it runs as the server's user.
+
 ## Benchmark (S10)
 - **What it is.** `suci-eval/bin/bench.sh` (the class is `com.ash.suci.eval.bench.Bench`; a small run is `BenchTest` in every build) makes a database of its own on the test PostgreSQL, builds a synthetic bank KG in it, measures, writes a JSON file and drops everything. It runs under `heavy.sh` and `nice`, with a disk guard that cleans up and stops the run when free space falls under 40 GB. Results of the runs below: `~/suci-bench-scratch/s10-out/bench-10m.json` and `bench-1m.json` (not kept in the repository).
 - **The data.** 10,102,485 IRIs, 39.8M quads (35.9M of them edges between IRIs; the rest are `rdf:type`), 100,000 Editions each with a graph, a Domain KG slice of every third Edition (133,334 graphs), 1,000 Wings, 5,000 Stacks and 50,000 Volumes (two Editions each, so half the Edition graphs are the ones readers see). Each graph draws its statements from a window of 1,000 IRIs at a random place, so neighbourhoods cross graphs. A reader is one to a hundred Wings, or the whole Library, with one Stack denied for one in four. A probe starts at a subject in a Wing the reader holds. Readers hold few graphs, so most answers are small (2.9 nodes at one hop, 7 at two); the figures are for what this data gives, not for a dense KG.

@@ -30,9 +30,14 @@ public final class EditionProvenance {
     private EditionProvenance() {
     }
 
-    /** The facts of an Edition that its provenance states. {@code previousIri}: the Edition it revises (null for the first). */
+    /** The facts of an Edition that its provenance states. {@code previousIri}: the Edition it revises (null for the first); {@code extractor}: what read its text. */
     public record Facts(UUID cardId, String editionIri, String previousIri, Instant committedAt, String acquiredBy, String sha256,
-            List<String> conformsTo) {
+            List<String> conformsTo, String extractor) {
+
+        /** Of an Edition that came as text. */
+        public Facts(UUID cardId, String editionIri, String previousIri, Instant committedAt, String acquiredBy, String sha256, List<String> conformsTo) {
+            this(cardId, editionIri, previousIri, committedAt, acquiredBy, sha256, conformsTo, "tier1/" + Tier1.VERSION);
+        }
     }
 
     public static List<Quad> build(Facts f) {
@@ -55,7 +60,7 @@ public final class EditionProvenance {
         }
         q.add(new Quad(g, activity, TYPE, prov("Activity")));
         q.add(new Quad(g, activity, prov("used"), new Term.Iri("urn:suci:content:sha256:" + f.sha256())));
-        q.add(new Quad(g, activity, prov("wasAssociatedWith"), new Term.Iri("urn:suci:software:tier1/" + Tier1.VERSION)));
+        q.add(new Quad(g, activity, prov("wasAssociatedWith"), new Term.Iri("urn:suci:software:" + f.extractor())));
         return EditionGraphBuilder.sorted(q);
     }
 

@@ -8,6 +8,8 @@ import com.ash.suci.app.security.Authority;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.mcp.McpCatalog;
 import com.ash.suci.app.search.LibrarySearch;
+import com.ash.suci.dock.extract.DocumentText;
+import com.ash.suci.dock.extract.PdfText;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgCatalogSearch;
 import com.ash.suci.persistence.PgDock;
@@ -15,10 +17,6 @@ import com.ash.suci.persistence.PgEditions;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,14 +38,17 @@ public final class LibraryCatalog implements McpCatalog {
     private final PgDock dock;
     private final Authority authority;
     private final PgAudit audit;
+    private final DocumentText texts;
 
-    public LibraryCatalog(LibrarySearch search, PgCatalogSearch names, EditionService editions, PgDock dock, Authority authority, PgAudit audit) {
+    public LibraryCatalog(LibrarySearch search, PgCatalogSearch names, EditionService editions, PgDock dock, Authority authority, PgAudit audit,
+            DocumentText texts) {
         this.search = search;
         this.names = names;
         this.editions = editions;
         this.dock = dock;
         this.authority = authority;
         this.audit = audit;
+        this.texts = texts;
     }
 
     @Override
@@ -152,19 +153,17 @@ public final class LibraryCatalog implements McpCatalog {
         return editions.cards(v.get().nodeId()).stream().filter(c -> editions.readerSees(c.cardId())).findFirst();
     }
 
-    /** The document as text, when it is text (UTF-8, read strictly). */
-    static String text(byte[] content, String contentType) {
+    /** The document's text, as every tier reads it; XML and a document with no type are shown too when they are UTF-8. */
+    private String text(byte[] content, String contentType) {
         String t = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
-        boolean texty = t.isEmpty() || t.startsWith("text/") || t.contains("json") || t.contains("yaml") || t.contains("xml") || t.contains("csv")
-                || t.contains("markdown");
-        if (!texty) {
-            return null;
+        if (!DocumentText.reads(contentType) && (t.isEmpty() || t.contains("json") || t.contains("yaml") || t.contains("xml") || t.contains("csv")
+                || t.contains("markdown"))) {
+            return DocumentText.utf8(content).orElse(null);
         }
         try {
-            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(content)).toString();
-        } catch (CharacterCodingException e) {
-            return null;
+            return texts.read(content, contentType).text();
+        } catch (PdfText.Busy e) {
+            throw new Refused(e.getMessage());
         }
     }
 

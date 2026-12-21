@@ -749,13 +749,13 @@ class SuciServerTest {
     }
 
     @Test
-    void whatTier1CannotReadWaitsForTier2AndOnlyTheirOwnersFollowAcquisitions() throws Exception {
+    void whatCannotBeReadIsSkippedWithItsReasonAndOnlyTheirOwnersFollowAcquisitions() throws Exception {
         var e = publishDoc("cn=Scanned Policy,ou=Credit,ou=Risk,o=Bank", "%PDF-1.7 not text", "application/pdf");
         String acq = e.get("acquisition").get("acquisitionId").asText();
         var a = awaitAcquisition(acq);
         org.junit.jupiter.api.Assertions.assertEquals("DONE", a.get("state").asText());
         var d = step(a, "extract").get("detail");
-        org.junit.jupiter.api.Assertions.assertTrue(d.get("skipped").asBoolean() && d.get("warnings").toString().contains("Tier 2"), d.toString());
+        org.junit.jupiter.api.Assertions.assertTrue(d.get("skipped").asBoolean() && d.get("warnings").toString().contains("the PDF cannot be parsed"), d.toString());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("ted"))).andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("priya"))).andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/acquisitions/" + acq).header("Authorization", bearer("cora"))).andExpect(status().isOk());   // writes there

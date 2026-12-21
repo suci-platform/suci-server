@@ -52,7 +52,8 @@
       <dependency><groupId>com.ash.suci.lake</groupId><artifactId>lake-bom</artifactId><version>${suci.lake.version}</version><type>pom</type><scope>import</scope></dependency>
       <!-- stemmers for keyword search, used as a library: no Lucene index (S11) -->
       <dependency><groupId>org.apache.lucene</groupId><artifactId>lucene-analysis-common</artifactId><version>10.6.1</version></dependency>
-      <!-- text of PDF Editions (S11); Spring's spring-jcl already gives the commons-logging classes -->
+      <!-- text of PDF Editions (S11); the lake's Hadoop client already brings commons-logging 1.3.0,
+           so PDFBox's own is left out and the class path keeps one copy of that jar -->
       <dependency><groupId>org.apache.pdfbox</groupId><artifactId>pdfbox</artifactId><version>3.0.8</version>
         <exclusions><exclusion><groupId>commons-logging</groupId><artifactId>commons-logging</artifactId></exclusion></exclusions></dependency>
       <!-- the Card Catalog database (PostgreSQL 17+, schema suci) -->

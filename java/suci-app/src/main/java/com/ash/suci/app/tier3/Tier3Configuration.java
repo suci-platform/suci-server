@@ -65,8 +65,8 @@ public class Tier3Configuration {
     }
 
     @Bean
-    Tier3Runner tier3Runner(Gateway gateway, PgDock dock, PgEditionKeys keys, GraphStores store) {
-        return new Tier3Runner(gateway, dock, keys, store::writer);
+    Tier3Runner tier3Runner(Gateway gateway, PgDock dock, com.ash.suci.dock.extract.DocumentText texts, PgEditionKeys keys, GraphStores store) {
+        return new Tier3Runner(gateway, dock, texts, keys, store::writer);
     }
 
     @Bean

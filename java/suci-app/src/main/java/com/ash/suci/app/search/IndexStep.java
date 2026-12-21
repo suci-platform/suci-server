@@ -9,7 +9,7 @@ import com.ash.suci.core.keys.Envelope;
 import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.dock.chunk.Chunk;
 import com.ash.suci.dock.chunk.Chunker;
-import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgChunks;
 import com.ash.suci.persistence.PgEditions;
@@ -21,7 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -41,12 +40,14 @@ public class IndexStep implements DockStep {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private final DocumentText texts;
     private final EditionKeys keys;
     private final DataSource ds;
     private final String defaultLanguage;
 
     /** @param defaultLanguage of a document whose front matter names none ({@code und}: unknown, so its words are not reduced to stems) */
-    public IndexStep(EditionKeys keys, DataSource ds, @Value("${suci.search.default-language:und}") String defaultLanguage) {
+    public IndexStep(DocumentText texts, EditionKeys keys, DataSource ds, @Value("${suci.search.default-language:und}") String defaultLanguage) {
+        this.texts = texts;
         this.keys = keys;
         this.ds = ds;
         if (!defaultLanguage.matches("[a-z]{2,3}")) {
@@ -66,18 +67,16 @@ public class IndexStep implements DockStep {
             return ctx.skipped("search is turned off here");
         }
         EditionService.Opened opened = ctx.open();
-        if (!Tier1.reads(opened.contentType())) {
-            return ctx.skipped("there is no text to index yet; " + (opened.contentType() == null ? "this document has no type" : opened.contentType()));
+        DocumentText.Read read = texts.read(opened.content(), opened.contentType());
+        if (read.isSkipped()) {
+            return ctx.skipped(read.skipped());
         }
-        Optional<String> text = Tier1.text(opened.content());
-        if (text.isEmpty()) {
-            return ctx.skipped("the document is not UTF-8 text");
-        }
+        String text = read.text();
         long t0 = System.nanoTime();
-        List<Chunk> chunks = Chunker.chunks(text.get());
-        String named = Chunker.language(text.get()), lang = named.equals("und") ? defaultLanguage : named;
+        List<Chunk> chunks = Chunker.chunks(text);
+        String named = Chunker.language(text), lang = named.equals("und") ? defaultLanguage : named;
         PgEditions.Card card = ctx.card();
-        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, card.volume().rdns().getFirst().value() + "\n" + Chunker.title(text.get()));
+        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, card.volume().rdns().getFirst().value() + "\n" + Chunker.title(text));
         Map<String, Object> detail = new TreeMap<>();
         detail.put("chunker", Chunker.VERSION);
         detail.put("chunks", chunks.size());

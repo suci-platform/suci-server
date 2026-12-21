@@ -2,7 +2,7 @@
 package com.ash.suci.app.tier2;
 
 import com.ash.suci.core.CallNumber;
-import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.graph.model.GraphTier;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.spi.GraphChange;
@@ -11,10 +11,6 @@ import com.ash.suci.persistence.PgDock;
 import com.ash.suci.persistence.PgEditions;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -35,11 +31,13 @@ public final class Tier2Step {
     }
 
     private final Tier2Settings settings;
+    private final DocumentText texts;
     private final Tier2Extractor extractor;
     private final Supplier<TransactionalGraphWriter> writer;
 
-    public Tier2Step(Tier2Settings settings, Tier2Client client, Supplier<TransactionalGraphWriter> writer) {
+    public Tier2Step(Tier2Settings settings, DocumentText texts, Tier2Client client, Supplier<TransactionalGraphWriter> writer) {
         this.settings = settings;
+        this.texts = texts;
         this.extractor = new Tier2Extractor(client, settings);
         this.writer = writer;
     }
@@ -53,19 +51,11 @@ public final class Tier2Step {
      * (or any other exception): the step is retried.
      */
     public Done run(PgEditions.Card card, byte[] document, String contentType) {
-        if (!Tier1.reads(contentType)) {
-            return skipped("Tier 2 reads text documents; " + (contentType == null ? "this one has no type" : contentType));
+        DocumentText.Read read = texts.read(document, contentType);
+        if (read.isSkipped()) {
+            return skipped(read.skipped());
         }
-        String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(document)).toString();
-        } catch (CharacterCodingException e) {
-            return skipped("the document is not UTF-8 text");
-        }
-        if (text.startsWith("﻿")) {
-            text = " " + text.substring(1);                          // as Tier 1: the same offsets in both
-        }
+        String text = read.text();
         long t0 = System.nanoTime();
         Tier2Extractor.Result r = extractor.extract(text, card.cardId(), card.editionGraphUri());
         Map<String, Object> detail = new TreeMap<>();
