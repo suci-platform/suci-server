@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.21.0');
+INSERT INTO schema_info (version) VALUES ('0.22.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -231,6 +231,9 @@ INSERT INTO permissions VALUES
   ('llm.use','CONTENT','Run Tier 3 language-model extraction on Editions'),
   ('llm.manage','ADMIN','Propose language-model policies and budgets');
 INSERT INTO role_permissions VALUES ('curator','llm.use'),('admin','llm.manage');
+-- Search (Sprint 11): search.manage turns search off for a subtree (at once) and proposes turning it on again (search.index.on).
+INSERT INTO permissions VALUES ('search.manage','ADMIN','Decide which parts of the Library are searchable');
+INSERT INTO role_permissions VALUES ('admin','search.manage');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -788,6 +791,44 @@ CREATE TABLE catalog_chunks (
   content_enc     BYTEA,
   UNIQUE (card_id, ordinal),
   CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
+
+-- Where search is turned off (Sprint 11): a node and everything under it, with no exception lower down (an MNPI Wing). Turning it off deletes the
+-- passages there in the same transaction, and nothing there is indexed while it is off; who did it, and when, is in the audit log too.
+CREATE TABLE search_off (
+  node_id  UUID PRIMARY KEY REFERENCES library_nodes(node_id),
+  set_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  set_by   TEXT NOT NULL,
+  reason   TEXT NOT NULL);
+
+CREATE FUNCTION search_is_off(node UUID) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM search_off s JOIN library_nodes o ON o.node_id = s.node_id JOIN library_nodes n ON n.node_id = node
+                  WHERE o.ltree_path @> n.ltree_path)
+$$;
+
+-- Whether an Edition's passages may be written, held true until the caller's transaction ends: turning search off waits for it (and then deletes
+-- what it wrote), and so does moving the document.
+CREATE FUNCTION chunks_may_be_written(card UUID) RETURNS BOOLEAN LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE volume UUID;
+BEGIN
+  LOCK TABLE search_off IN SHARE MODE;
+  SELECT n.node_id INTO volume FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE cc.card_id = card FOR SHARE OF n;
+  RETURN NOT search_is_off(volume);
+END $$;
+
+-- Deletes the passages under a node if search is off there: after turning it off, and after a move.
+CREATE FUNCTION search_off_apply(node UUID) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF search_is_off(node) THEN
+    DELETE FROM catalog_chunks WHERE card_id IN (SELECT cc.card_id FROM library_nodes o JOIN library_nodes n ON n.ltree_path <@ o.ltree_path
+      JOIN catalog_cards cc ON cc.volume_node_id = n.node_id WHERE o.node_id = node);
+  END IF;
+END $$;
+CREATE FUNCTION search_off_set() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  PERFORM search_off_apply(NEW.node_id);
+  RETURN NULL;
+END $$;
+CREATE TRIGGER search_off_deletes AFTER INSERT ON search_off FOR EACH ROW EXECUTE FUNCTION search_off_set();
 
 -- What readers search (Sprint 11): the passages of the Editions a reader can see now (reader_edition), and of no other. Kept by
 -- chunk_index_refresh in the transaction of the change itself (the publication log's triggers), so a quarantined, superseded or shredded

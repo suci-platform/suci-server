@@ -10,8 +10,10 @@ import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.dock.chunk.Chunk;
 import com.ash.suci.dock.chunk.Chunker;
 import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgChunks;
 import com.ash.suci.persistence.PgEditions;
+import com.ash.suci.persistence.SearchSwitch;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -37,9 +40,11 @@ public class IndexStep implements DockStep {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final EditionKeys keys;
+    private final DataSource ds;
 
-    public IndexStep(EditionKeys keys) {
+    public IndexStep(EditionKeys keys, DataSource ds) {
         this.keys = keys;
+        this.ds = ds;
     }
 
     @Override
@@ -49,6 +54,9 @@ public class IndexStep implements DockStep {
 
     @Override
     public boolean run(Context ctx) {
+        if (Jdbc.tx(ds, c -> SearchSwitch.offAt(c, ctx.card().volume())).isPresent()) {
+            return ctx.skipped("search is turned off here");
+        }
         EditionService.Opened opened = ctx.open();
         if (!Tier1.reads(opened.contentType())) {
             return ctx.skipped("there is no text to index yet; " + (opened.contentType() == null ? "this document has no type" : opened.contentType()));

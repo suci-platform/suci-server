@@ -23,11 +23,23 @@ public final class PgChunks {
     private PgChunks() {
     }
 
-    /** Replaces an Edition's passages, in the caller's transaction: running the step again gives exactly its new rows. */
+    /**
+     * Replaces an Edition's passages, in the caller's transaction: running the step again gives exactly its new rows. Where search is turned
+     * off, it leaves none.
+     */
     public static void write(Connection c, UUID card, List<Row> rows) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM catalog_chunks WHERE card_id = ?")) {
             ps.setObject(1, card);
             ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT chunks_may_be_written(?)")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                if (!rs.getBoolean(1)) {
+                    return;
+                }
+            }
         }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, "
                 + "chunker_version, content, content_enc) SELECT card_id, card_no, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM catalog_cards WHERE card_id = ?")) {
