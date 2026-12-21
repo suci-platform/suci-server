@@ -10,6 +10,7 @@ import com.ash.suci.core.access.Derivation;
 import com.ash.suci.core.access.Effect;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.llm.store.Jdbc;
+import com.ash.suci.persistence.ReaderSql;
 import com.ash.suci.persistence.PgEditions;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -135,7 +136,7 @@ public class AccessExplorer {
             try (PreparedStatement ps = c.prepareStatement("""
                     WITH q AS (SELECT ?::uuid AS card, ?::uuid AS volume, ?::int AS version, ?::timestamptz AS at, ?::timestamptz AS known)
                     SELECT CASE
-                      WHEN reader_edition(volume, at, known) = card THEN 'READABLE'
+                      WHEN %s = card THEN 'READABLE'
                       WHEN EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = card AND e.kind = 'SHREDDED' AND e.at <= known) THEN 'SHREDDED'
                       WHEN EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = card AND e.kind = 'QUARANTINED' AND e.at <= known
                              AND NOT EXISTS (SELECT 1 FROM edition_events r WHERE r.card_id = card AND r.kind = 'RELEASED' AND r.at > e.at AND r.at <= known))
@@ -144,7 +145,7 @@ public class AccessExplorer {
                              AND h.held_at <= known AND (h.resolved_at IS NULL OR h.resolved_at > known)) THEN 'HELD' ELSE 'UNPUBLISHED' END
                       WHEN EXISTS (SELECT 1 FROM catalog_cards n WHERE n.volume_node_id = volume AND n.version_num > version AND n.committed_at <= known
                              AND (n.effective_at IS NULL OR n.effective_at <= at) AND edition_readable(n.card_id, known)) THEN 'SUPERSEDED'
-                      ELSE 'WINDOW' END FROM q""")) {
+                      ELSE 'WINDOW' END FROM q""".formatted(ReaderSql.editionOf("volume", "at", "known")))) {
                 ps.setObject(1, card.cardId());
                 ps.setObject(2, card.volumeId());
                 ps.setInt(3, card.version());
