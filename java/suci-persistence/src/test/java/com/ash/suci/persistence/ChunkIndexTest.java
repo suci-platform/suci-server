@@ -103,6 +103,11 @@ class ChunkIndexTest {
         return one(c, "SELECT count(*) FROM (" + RULE + " EXCEPT " + SERVED + ") x");
     }
 
+    /** Documents whose {@code passages} is not the number of their passages in the copy (search chooses its route by it). */
+    static String miscounted(Connection c) throws SQLException {
+        return one(c, "SELECT count(*) FROM chunk_index_documents d WHERE d.passages <> (SELECT count(*) FROM chunk_index i WHERE i.volume_node_id = d.volume_node_id)");
+    }
+
     static String leaked(Connection c) throws SQLException {
         return one(c, "SELECT count(*) FROM (" + SERVED + " EXCEPT " + RULE + ") x");
     }
@@ -134,11 +139,13 @@ class ChunkIndexTest {
                 String at = "seed " + seed + ", change " + i + " (" + what + "): ";
                 assertEquals("0", leaked(c), at + "nothing hidden is served, before the commit");
                 assertEquals("0", missing(c), at + "nothing shown is missing");
+                assertEquals("0", miscounted(c), at + "each document's count is what the copy holds");
                 if (r.nextInt(5) == 0) {
                     c.rollback();
                     cards.removeIf(k -> !exists(c, k));
                     assertEquals("0", leaked(c), at + "after a rollback");
                     assertEquals("0", missing(c), at + "after a rollback");
+                    assertEquals("0", miscounted(c), at + "after a rollback");
                 } else {
                     c.commit();
                 }
@@ -185,6 +192,8 @@ class ChunkIndexTest {
             see.setAutoCommit(true);
             run(see, "DELETE FROM catalog_chunks WHERE card_id = '" + two + "'");
             assertEquals("0", one(see, "SELECT count(*) FROM chunk_index WHERE volume_node_id = '" + vol + "'"), "a deleted passage leaves the copy with it");
+            run(see, "SELECT chunk_index_refresh('" + vol + "')");
+            assertEquals("0", one(see, "SELECT passages FROM chunk_index_documents WHERE volume_node_id = '" + vol + "'"), "and the next refresh counts none");
         }
     }
 
@@ -244,6 +253,7 @@ class ChunkIndexTest {
             assertEquals("0", one(c, served), "expired");
             assertEquals("1", one(c, "SELECT chunk_index_sweep(100)"));
             assertEquals("0", one(c, "SELECT count(*) FROM chunk_index WHERE volume_node_id = '" + vol + "'"), "and an expired Edition brings nothing back");
+            assertEquals("0", one(c, "SELECT passages FROM chunk_index_documents WHERE volume_node_id = '" + vol + "'"));
             assertEquals("0", one(c, "SELECT chunk_index_sweep(100)"));
         }
     }

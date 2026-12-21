@@ -18,8 +18,8 @@ CREATE SCHEMA suci;
 SET LOCAL search_path = suci;
 CREATE EXTENSION ltree SCHEMA suci;
 CREATE EXTENSION vector SCHEMA suci;
--- pg_textsearch (Sprint 11) proposes keyword candidates at scale. Optional: suci-platform/postgres has it; without it (a managed PostgreSQL)
--- keyword search uses its built-in fallback. It can be created only where the server loaded it at start.
+-- pg_textsearch (Sprint 11) is created where the server loaded it at start (suci-platform/postgres does), but search does not use it: its scores
+-- and its top-k pruning count rows a reader cannot see (S11 search speed §5). Keyword search uses the GIN index and frozen statistics.
 DO $$ BEGIN
   IF current_setting('shared_preload_libraries') ~ '(^|[ ,])pg_textsearch($|[ ,])' THEN
     CREATE EXTENSION pg_textsearch SCHEMA suci;
@@ -817,12 +817,18 @@ CREATE TABLE chunk_state (
 -- transaction's id: a vacuum started while any transaction can still see the rows would leave them.
 CREATE FUNCTION chunks_erase(cards UUID[]) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
 BEGIN
+  -- the documents' locks first, in the order a refresh and a writer take them: their counts are set again below
+  PERFORM 1 FROM chunk_index_documents d WHERE d.volume_node_id IN (SELECT cc.volume_node_id FROM catalog_cards cc WHERE cc.card_id = ANY (cards))
+   ORDER BY d.volume_node_id FOR UPDATE;
   DELETE FROM chunk_state WHERE card_id = ANY (cards);
   WITH gone AS (DELETE FROM catalog_chunks WHERE card_id = ANY (cards) RETURNING card_id)
     INSERT INTO work_queue (kind, partition_key, payload)
     SELECT DISTINCT 'shred-vacuum', l.node_id::text, jsonb_build_object('library', l.node_id, 'xid', pg_current_xact_id()::text)
       FROM (SELECT DISTINCT card_id FROM gone) g JOIN catalog_cards cc USING (card_id) JOIN library_nodes n ON n.node_id = cc.volume_node_id
       JOIN library_nodes l ON l.ltree_path = subpath(n.ltree_path, 0, 1);
+  -- the copy lost the passages with them (the cascade): the counts follow
+  UPDATE chunk_index_documents d SET passages = (SELECT count(*) FROM chunk_index i WHERE i.volume_node_id = d.volume_node_id)
+   WHERE d.volume_node_id IN (SELECT cc.volume_node_id FROM catalog_cards cc WHERE cc.card_id = ANY (cards));
 END $$;
 
 -- Where search is turned off (Sprint 11): a node and everything under it, with no exception lower down (an MNPI Wing). Turning it off deletes the
@@ -898,10 +904,12 @@ END $$;
 ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec(384),
   ADD CONSTRAINT chunk_index_vector_with_its_model CHECK ((model_id IS NULL) = (embedding IS NULL));
 
--- One row for each document: the lock that makes its refreshes take turns, and when the clock next changes what readers see of it.
+-- One row for each document: the lock that makes its refreshes take turns, when the clock next changes what readers see of it, and how many
+-- of its passages chunk_index holds (search chooses its route by the scope's sum of these, never by counting passages).
 CREATE TABLE chunk_index_documents (
   volume_node_id UUID PRIMARY KEY REFERENCES library_nodes(node_id),
-  next_at        TIMESTAMPTZ);
+  next_at        TIMESTAMPTZ,
+  passages       INT NOT NULL DEFAULT 0 CHECK (passages >= 0));
 CREATE INDEX chunk_index_documents_due ON chunk_index_documents (next_at) WHERE next_at IS NOT NULL;
 
 -- Makes the search copy of one document what a reader sees of it now. The row lock comes first, and clock_timestamp() after it: a refresh that
@@ -922,16 +930,17 @@ BEGIN
   UPDATE chunk_index_documents SET next_at = next WHERE volume_node_id = volume AND next IS NOT NULL;
   SELECT cc.card_no INTO shown_no FROM catalog_cards cc WHERE cc.card_id = shown;
   DELETE FROM chunk_index i WHERE i.volume_node_id = volume AND i.card_no IS DISTINCT FROM shown_no;
-  IF shown IS NULL THEN
-    RETURN;
+  IF shown IS NOT NULL THEN
+    UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
+    SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
+     WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
+    INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
+      SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
+         AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
   END IF;
-  UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
-  SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
-   WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
-  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
-    SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
-       AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
   PERFORM chunk_index_vectors(volume);
+  UPDATE chunk_index_documents d SET passages = c.n FROM (SELECT count(*)::int AS n FROM chunk_index i WHERE i.volume_node_id = volume) c
+   WHERE d.volume_node_id = volume AND d.passages IS DISTINCT FROM c.n;
 END $$;
 
 -- Refreshes the documents the clock has changed; any number of nodes may run it at once. Returns how many it did.
@@ -999,14 +1008,32 @@ CREATE TABLE chunk_vectors (
   embedding  halfvec(384) NOT NULL,
   PRIMARY KEY (chunk_id, model_id));
 
--- Gives the passages of one document that readers search their vectors. Only chunk_index_refresh calls it, holding the document's lock.
+-- Passages' vectors in one bit a dimension (Sprint 11, S11 search speed §3), for an exact search by Hamming distance over a scope's documents;
+-- the halfvec in chunk_index then re-ranks the nearest. Like chunk_index, only the passages readers see now: kept by chunk_index_vectors, and
+-- gone with their passage (a shred). The key puts a document's rows together, so a scope reads its documents' rows and no others.
+CREATE TABLE chunk_bits (
+  volume_node_id UUID NOT NULL,
+  chunk_id       BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,
+  model_id       TEXT NOT NULL REFERENCES embed_models(model_id),
+  bits           bit(384) NOT NULL,
+  PRIMARY KEY (volume_node_id, chunk_id));
+CREATE INDEX chunk_bits_chunk ON chunk_bits (chunk_id);   -- for the cascade of a shred
+
+-- Gives the passages of one document that readers search their vectors, and their bits; takes away the bits of passages no longer there. Only
+-- chunk_index_refresh calls it, holding the document's lock.
 CREATE FUNCTION chunk_index_vectors(volume UUID) RETURNS VOID LANGUAGE sql SET search_path = suci AS $$
   UPDATE chunk_index i SET model_id = v.model_id, embedding = v.embedding FROM chunk_vectors v
-   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = embed_model_used() AND i.model_id IS DISTINCT FROM v.model_id
+   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = embed_model_used() AND i.model_id IS DISTINCT FROM v.model_id;
+  DELETE FROM chunk_bits b WHERE b.volume_node_id = volume
+     AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.volume_node_id = volume AND i.chunk_id = b.chunk_id AND i.model_id = b.model_id);
+  INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits)
+    SELECT volume, i.chunk_id, i.model_id, binary_quantize(i.embedding)::bit(384) FROM chunk_index i
+     WHERE i.volume_node_id = volume AND i.model_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM chunk_bits b WHERE b.volume_node_id = volume AND b.chunk_id = i.chunk_id);
 $$;
 -- One index for each model, because distances between two models' vectors mean nothing. Vectors have unit length, so the inner product ranks as
--- the cosine does.
-CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 64)
+-- the cosine does. ef_construction 128 (S11 search speed §3): better recall for scopes searched through the index, for a build about twice as long.
+CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128)
   WHERE model_id = 'multilingual-e5-small';
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3

@@ -75,6 +75,12 @@ class ChunkVectorsTest {
         return one(c, "SELECT count(*) || ' ' || count(embedding) || ' ' || count(model_id) FROM chunk_index WHERE volume_node_id = '" + vol + "'");
     }
 
+    /** The bits served for the document, and how many of them are not exactly its served vectors' signs. */
+    static String bits(Connection c, String vol) throws SQLException {
+        return one(c, "SELECT count(*) || ' ' || count(*) FILTER (WHERE i.chunk_id IS NULL OR b.bits <> binary_quantize(i.embedding)::bit(384) OR b.model_id <> i.model_id) "
+                + "FROM chunk_bits b LEFT JOIN chunk_index i ON i.chunk_id = b.chunk_id WHERE b.volume_node_id = '" + vol + "'");
+    }
+
     @Test
     void vectorsOutliveHidingAndAreServedOnlyWhileTheEditionIsShown() throws SQLException {
         try (Connection c = open()) {
@@ -85,23 +91,34 @@ class ChunkVectorsTest {
             assertEquals("2 0 0", served(c, vol), "storing serves nothing by itself");
             PgVectors.Stored first = PgVectors.finish(c, UUID.fromString(card), UUID.fromString(vol), m);
             assertEquals("2 2 2", served(c, vol));
+            assertEquals("2 0", bits(c, vol), "the bits are served with the vectors");
+            assertEquals("2", one(c, "SELECT passages FROM chunk_index_documents WHERE volume_node_id = '" + vol + "'"));
             assertEquals(2, first.vectors());
             assertNotNull(first.sha256());
             event(c, card, "QUARANTINED");
             assertEquals("0 0 0", served(c, vol), "hidden in the same transaction");
+            assertEquals("0 0", bits(c, vol), "the bits too");
+            assertEquals("0", one(c, "SELECT passages FROM chunk_index_documents WHERE volume_node_id = '" + vol + "'"));
             assertEquals(first, PgVectors.finish(c, UUID.fromString(card), UUID.fromString(vol), m), "a job that ends now keeps the vectors");
             assertEquals("0 0 0", served(c, vol), "and serves none");
             event(c, card, "RELEASED");
             assertEquals("2 2 2", served(c, vol), "shown again with its vectors, nothing computed");
+            assertEquals("2 0", bits(c, vol));
             assertEquals(List.of(), PgVectors.missing(c, UUID.fromString(card), m));
 
             String next = edition(c, vol, null, null);
             event(c, next, "PUBLISHED");
             assertEquals("2 0 0", served(c, vol), "the next Edition is found by its words until its own job is done");
+            assertEquals("0 0", bits(c, vol), "and has no bits until then");
             PgVectors.finish(c, UUID.fromString(card), UUID.fromString(vol), m);
             assertEquals("2 0 0", served(c, vol), "a superseded Edition's late job serves nothing");
             run(c, "DELETE FROM catalog_chunks WHERE card_id = '" + card + "'");
             assertEquals(new PgVectors.Stored(0, 0, null), PgVectors.finish(c, UUID.fromString(card), UUID.fromString(vol), m), "a shred takes them");
+            store(c, next);
+            PgVectors.finish(c, UUID.fromString(next), UUID.fromString(vol), m);
+            assertEquals("2 0", bits(c, vol));
+            run(c, "DELETE FROM catalog_chunks WHERE card_id = '" + next + "'");
+            assertEquals("0 0", bits(c, vol), "a shred takes the bits with the passages, before any refresh");
         }
     }
 

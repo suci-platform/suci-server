@@ -40,7 +40,7 @@ public final class PgShredVacuum {
             }
             try {
                 List<Long> asked = new ArrayList<>();
-                TreeSet<String> tables = new TreeSet<>(List.of("catalog_chunks", "chunk_vectors"));
+                TreeSet<String> tables = new TreeSet<>(List.of("catalog_chunks", "chunk_vectors", "chunk_bits"));
                 try (PreparedStatement ps = c.prepareStatement("WITH oldest AS (SELECT GREATEST((SELECT max(GREATEST(age(a.backend_xmin), age(a.backend_xid))) "
                         + "FROM pg_stat_activity a WHERE a.datname = current_database() OR a.datname IS NULL), "
                         + "(SELECT max(age(r.xmin)) FROM pg_replication_slots r), 0) AS age) "
