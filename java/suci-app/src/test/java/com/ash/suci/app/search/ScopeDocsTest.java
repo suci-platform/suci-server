@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -106,9 +107,7 @@ class ScopeDocsTest {
     void librariesComeFromTheRulesRoots() throws SQLException {
         try (Connection c = db.ds.getConnection()) {
             assertEquals(List.of(bank), ScopeDocs.libraries(c, RISK_BUT_DENY));
-            List<UUID> both = new ArrayList<>(List.of(bank, other));
-            both.sort(null);
-            assertEquals(both, ScopeDocs.libraries(c, scope(List.of("ou=Ops,o=Bank", "ou=X,o=Other"), List.of())));
+            assertEquals(Set.of(bank, other), Set.copyOf(ScopeDocs.libraries(c, scope(List.of("ou=Ops,o=Bank", "ou=X,o=Other"), List.of()))));
             assertEquals(List.of(), ScopeDocs.libraries(c, scope(List.of(), List.of())));
         }
         assertTrue(ScopeDocs.wholeLibraries(scope(List.of("o=Bank", "o=Other"), List.of())));

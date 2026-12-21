@@ -11,12 +11,15 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The frozen word statistics search ranks with (Sprint 11): built once from the documents under a node, never changed, and used only after a
@@ -131,7 +134,26 @@ final class LexStats {
         }
     }
 
-    /** What a query needs of the version in use, for each of its languages; {@link Bm25#uniform} while there is none. */
+    /** Versions whose figures are held in memory; past it the cache starts again (a version in use is read again on its next search). */
+    static final int VERSIONS_HELD = 4;
+    /** Terms held for one version, known and unknown; past it that version's terms start again. */
+    static final int TERMS_HELD = 200_000;
+    /** A term the version has no weight for: it weighs as the highest. */
+    private static final double UNKNOWN = Double.NaN;
+
+    /**
+     * A version's figures, as far as searches have asked for them. A version is never changed (S11 search speed §5), so what is held is what
+     * the table says, and holding it says nothing of any document: hidden or not, the figures are the same for every reader.
+     */
+    private record Held(Map<String, double[]> languages, double highest, Map<String, Double> terms) {
+    }
+
+    private static final Map<String, Held> HELD = new ConcurrentHashMap<>();
+
+    /**
+     * What a query needs of the version in use, for each of its languages; {@link Bm25#uniform} while there is none. Only which version is in
+     * use is read every time: a version's languages and term weights are read once and held.
+     */
     static Map<String, Bm25.Statistics> of(Connection c, Map<String, Set<String>> terms) throws SQLException {
         Map<String, Bm25.Statistics> out = new HashMap<>();
         Optional<String> version = used(c);
@@ -139,10 +161,64 @@ final class LexStats {
             terms.keySet().forEach(l -> out.put(l, Bm25.uniform()));
             return out;
         }
+        Held held = held(c, version.get());
+        Map<String, Double> weights = new HashMap<>();               // this search's terms, known or not (NaN)
+        List<String[]> asked = new ArrayList<>();
+        for (var e : terms.entrySet()) {
+            for (String t : e.getValue()) {
+                Double w = held.terms().get(key(e.getKey(), t));
+                if (w == null) {
+                    asked.add(new String[] {e.getKey(), t});
+                } else {
+                    weights.put(key(e.getKey(), t), w);
+                }
+            }
+        }
+        if (!asked.isEmpty()) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT s.lang, s.term, s.idf FROM lex_stats s JOIN unnest(?::text[], ?::text[]) q(lang, term) "
+                    + "ON s.lang = q.lang AND s.term = q.term WHERE s.stats_version = ?")) {
+                ps.setArray(1, c.createArrayOf("text", asked.stream().map(a -> a[0]).toArray()));
+                ps.setArray(2, c.createArrayOf("text", asked.stream().map(a -> a[1]).toArray()));
+                ps.setString(3, version.get());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        weights.put(key(rs.getString(1), rs.getString(2)), rs.getDouble(3));
+                    }
+                }
+            }
+            if (held.terms().size() + asked.size() > TERMS_HELD) {
+                held.terms().clear();
+            }
+            for (String[] a : asked) {
+                String k = key(a[0], a[1]);
+                weights.putIfAbsent(k, UNKNOWN);
+                held.terms().put(k, weights.get(k));
+            }
+        }
+        for (var e : terms.entrySet()) {
+            String lang = e.getKey();
+            Map<String, Double> idf = new HashMap<>();
+            for (String t : e.getValue()) {
+                double w = weights.get(key(lang, t));
+                if (!Double.isNaN(w)) {
+                    idf.put(t, w);
+                }
+            }
+            double[] l = held.languages().getOrDefault(lang, new double[] {Bm25.uniform().averageLength(), held.highest()});   // a language it had no passages in
+            out.put(lang, new Bm25.Statistics(version.get(), lang, l[0], l[1], idf));
+        }
+        return out;
+    }
+
+    private static Held held(Connection c, String version) throws SQLException {
+        Held held = HELD.get(version);
+        if (held != null) {
+            return held;
+        }
         double highest = 0;
         Map<String, double[]> languages = new HashMap<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT lang, average_length, highest_idf FROM lex_stats_languages WHERE stats_version = ?")) {
-            ps.setString(1, version.get());
+            ps.setString(1, version);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     languages.put(rs.getString(1), new double[] {rs.getDouble(2), rs.getDouble(3)});
@@ -150,22 +226,16 @@ final class LexStats {
                 }
             }
         }
-        for (String lang : terms.keySet()) {
-            Map<String, Double> idf = new HashMap<>();
-            try (PreparedStatement ps = c.prepareStatement("SELECT term, idf FROM lex_stats WHERE stats_version = ? AND lang = ? AND term = ANY (?)")) {
-                ps.setString(1, version.get());
-                ps.setString(2, lang);
-                ps.setArray(3, c.createArrayOf("text", terms.get(lang).toArray()));
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        idf.put(rs.getString(1), rs.getDouble(2));
-                    }
-                }
-            }
-            double[] l = languages.getOrDefault(lang, new double[] {Bm25.uniform().averageLength(), highest});   // a language it had no passages in
-            out.put(lang, new Bm25.Statistics(version.get(), lang, l[0], l[1], idf));
+        if (HELD.size() >= VERSIONS_HELD) {
+            HELD.clear();
         }
-        return out;
+        Held made = new Held(Map.copyOf(languages), highest, new ConcurrentHashMap<>());
+        Held before = HELD.putIfAbsent(version, made);
+        return before == null ? made : before;
+    }
+
+    private static String key(String lang, String term) {
+        return lang + ' ' + term;                                    // a term has no space
     }
 
     private static MessageDigest sha256() {
