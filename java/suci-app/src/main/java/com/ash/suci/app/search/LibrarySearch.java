@@ -46,14 +46,16 @@ import org.springframework.stereotype.Component;
  * Search in what one person or agent may read (Sprint 11), the same for the API and MCP. The answer never says what else exists: no totals and no
  * scores, and {@code truncated} says only that more of what the caller may read matched. Searching as of a time gives what the caller, with
  * today's Library Card, would have found then. The audit log has the query's SHA-256 only.
- * Words and meaning are ranked apart and fused ({@link Fuser}); without the embedding worker, words alone answer.
+ * Words, meaning and concepts are ranked apart and fused ({@link Fuser}); without the embedding worker, the other two answer.
  */
 @Component
 public class LibrarySearch {
 
     static final int MAX_QUERY = 1000, MAX_TERMS = 32, DEFAULT_LIMIT = 10, DEFAULT_PER_EDITION = 3, MAX_PER_EDITION = 5;
     public static final int MAX_LIMIT = 50;
-    static final String WORDS = "lexical", MEANING = "vector";
+    static final String WORDS = "lexical", MEANING = "vector", CONCEPTS = "graph";
+    /** In the order their lists are fused. */
+    static final List<String> MODES = List.of(WORDS, MEANING, CONCEPTS);
     static final int SNIPPET = 320, AT_ONCE = 4;
     private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -65,16 +67,18 @@ public class LibrarySearch {
     private final Authority authority;
     private final EditionKeys keys;
     private final QueryVectors vectors;
+    private final QueryConcepts concepts;
     private final DataSource ds;
     private final String nodeId;
 
-    public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, DataSource ds,
+    public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
             SuciConfig config) {
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
         this.keys = keys;
         this.vectors = vectors;
+        this.concepts = concepts;
         this.ds = ds;
         this.nodeId = config.node().id();
     }
@@ -160,7 +164,15 @@ public class LibrarySearch {
                     model = m.id();
                 }
             }
-            List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(1, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(1, near)));
+            List<Long> about = List.of();
+            Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
+            if (!named.isEmpty()) {
+                Set<String> beside = concepts.near(who, named, validAt, knownAt);
+                about = read(c -> KeywordSearch.about(c, scope, named, beside));
+            }
+            // a concept counts half: it says what a passage is about, not that it answers
+            List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(2, near),
+                    new Fuser.Ranking(1, about)));
             truncated = collect(ranked, scope, terms, limit, perEdition, hits) || words.cut();
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -207,11 +219,10 @@ public class LibrarySearch {
     /** The passage's place in each list it is in: among what the reader may read, so it says nothing about the rest. */
     private static Map<String, Integer> ranks(Fuser.Fused f) {
         Map<String, Integer> m = new LinkedHashMap<>();
-        if (f.ranks()[0] > 0) {
-            m.put(WORDS, f.ranks()[0]);
-        }
-        if (f.ranks()[1] > 0) {
-            m.put(MEANING, f.ranks()[1]);
+        for (int i = 0; i < f.ranks().length; i++) {
+            if (f.ranks()[i] > 0) {
+                m.put(MODES.get(i), f.ranks()[i]);
+            }
         }
         return m;
     }
@@ -219,12 +230,12 @@ public class LibrarySearch {
     private static Set<String> modes(JsonNode body) {
         JsonNode n = body.path("modes");
         if (n.isMissingNode() || n.isNull()) {
-            return Set.of(WORDS, MEANING);
+            return Set.copyOf(MODES);
         }
         Set<String> out = new TreeSet<>();
         n.forEach(m -> out.add(m.asText()));
-        if (!n.isArray() || out.isEmpty() || !Set.of(WORDS, MEANING).containsAll(out)) {
-            throw bad("modes is a list of " + WORDS + ", " + MEANING + " or both.");
+        if (!n.isArray() || out.isEmpty() || !MODES.containsAll(out)) {
+            throw bad("modes is a list of one or more of " + String.join(", ", MODES) + ".");
         }
         return out;
     }

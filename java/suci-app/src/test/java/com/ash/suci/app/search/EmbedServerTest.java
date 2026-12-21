@@ -66,6 +66,10 @@ class EmbedServerTest {
     MockMvc mvc;
     @Autowired
     PgEditionKeys keys;
+    @Autowired
+    javax.sql.DataSource ds;
+    @Autowired
+    com.ash.suci.app.graph.GraphStores stores;
     final ObjectMapper json = new ObjectMapper();
 
     static String volume(String stack, String v) {
@@ -92,7 +96,7 @@ class EmbedServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning", "S1", "S2", "S3", "S4", "S5", "S6")) {
+            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning", "S1", "S2", "S3", "S4", "S5", "S6", "Capital", "Near")) {
                 dir.add(CallNumber.parse(volume(CREDIT, v)), NodeType.VOLUME, v);
             }
             dir.add(CallNumber.parse(volume(OPS_STACK, "Hidden")), NodeType.VOLUME, "Hidden");
@@ -261,6 +265,41 @@ class EmbedServerTest {
     org.springframework.test.web.servlet.ResultActions send(String who, String path, String body) throws Exception {
         return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path).header("Authorization", bearer(who))
                 .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    @Test
+    void aConceptFindsItsOtherNamesAndItsNeighboursInGraphsTheReaderMaySee() throws Exception {
+        String same = publish(volume(CREDIT, "Capital"), "# Own funds\n\nThe LCR is reviewed each quarter.\n", true).get("cardId").asText();
+        String near = publish(volume(CREDIT, "Near"), "# Ratios\n\nThe NSFR is reviewed each year.\n", true).get("cardId").asText();
+        List<String> concept = List.of("graph");
+        assertEquals(List.of(same), cards(search("rita", "What is our liquidity coverage ratio?", concept)));
+        kg("beside-ops", OPS);
+        assertEquals(List.of(same), cards(search("rita", "What is our liquidity coverage ratio?", concept)), "a graph she may not read says nothing");
+        kg("beside-risk", RISK);
+        assertEquals(List.of(same, near), cards(search("rita", "What is our liquidity coverage ratio?", concept)), "the asked concept first, then its neighbour");
+        assertEquals(List.of(), cards(search("olga", "What is our liquidity coverage ratio?", concept)), "her graph, but not her documents");
+        assertEquals(List.of(), cards(search("rita", "zebrafish", concept)));
+        send("rita", "/api/v1/search", "{\"query\":\"x\",\"modes\":[\"magic\"]}").andExpect(status().isBadRequest());
+    }
+
+    /** A Domain KG at the node that says the liquidity coverage ratio relates to the net stable funding ratio. */
+    void kg(String slug, String at) throws Exception {
+        sql2("INSERT INTO suci.domain_kgs (slug, iri, display_name, node_id, created_by) SELECT '" + slug + "', 'urn:kg:" + slug + "', '" + slug + "', node_id, 'setup' "
+                + "FROM suci.library_nodes WHERE call_number = '" + at + "'");
+        var g = new com.ash.suci.graph.model.Term.Iri("urn:kg:" + slug);
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            stores.writer().apply(c, List.of(new com.ash.suci.graph.spi.GraphChange.CreateGraph(slug, g, com.ash.suci.graph.model.GraphTier.DOMAIN,
+                    List.of(new com.ash.suci.graph.model.Quad(g, new com.ash.suci.graph.model.Term.Iri("urn:suci:vocab:LiquidityCoverageRatio"),
+                            new com.ash.suci.graph.model.Term.Iri("urn:t:relatesTo"), new com.ash.suci.graph.model.Term.Iri("urn:suci:vocab:NetStableFundingRatio"))))));
+            c.commit();
+        }
+    }
+
+    static List<String> cards(JsonNode answer) {
+        List<String> out = new java.util.ArrayList<>();
+        answer.get("hits").forEach(h -> out.add(h.get("cardId").asText()));
+        return out;
     }
 
     /** Six short documents have "common"; one also has a word none of the others has, once, and another has "common" often. */

@@ -26,7 +26,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Search by words and by meaning in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
+ * Search by words, by meaning and by concept in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
  * the scope is in the statement that finds them, and the weights are frozen ({@link Bm25}). What is found is only a proposal: {@link #confirm}
  * reads the passages themselves in one statement that applies the scope and the publication rule again, and only that is shown.
  */
@@ -167,6 +167,41 @@ final class KeywordSearch {
             if (exact) {
                 ps.setString(p, vector);
             }
+            List<Long> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getLong(1));
+                }
+            }
+            return out;
+        }
+    }
+
+    /**
+     * The passages in scope that name one of the concepts, whatever words they use for it: those that name an asked one first, then by how
+     * often. Terms are read as recorded by {@code knownAt}.
+     */
+    static List<Long> about(Connection c, Scope scope, Collection<String> asked, Collection<String> near) throws SQLException {
+        List<Object> args = new ArrayList<>();
+        String in = in(scope.nodes(), args);
+        String from = scope.now()
+                ? "FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id JOIN catalog_chunks k ON k.chunk_id = i.chunk_id"
+                : "FROM library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                        + " JOIN catalog_chunks k ON k.card_id = cc.card_id";
+        String at = "split_part(substr(%s.span_ref, 6), ',', %d)::int";
+        String sql = "SELECT k.chunk_id " + from + " JOIN extractions e ON e.card_id = k.card_id AND e.tier = 1 AND e.kind = 'TERM' AND e.label = ANY (?) AND "
+                + at.formatted("e", 1) + " >= " + at.formatted("k", 1) + " AND " + at.formatted("e", 1) + " < " + at.formatted("k", 2)
+                + (scope.now() ? " WHERE (i.window_to IS NULL OR i.window_to > now()) AND " : " AND e.recorded_at <= " + ReaderSql.ts(scope.knownAt()) + " WHERE n.node_type = 'VOLUME' AND ") + in
+                + " GROUP BY k.chunk_id ORDER BY bool_or(e.label = ANY (?)) DESC, count(*) DESC, k.chunk_id LIMIT " + NEAREST;
+        List<String> all = new ArrayList<>(asked);
+        all.addAll(near);
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int p = 1;
+            ps.setArray(p++, c.createArrayOf("text", all.toArray()));
+            for (Object a : args) {
+                ps.setObject(p++, a);
+            }
+            ps.setArray(p, c.createArrayOf("text", asked.toArray()));
             List<Long> out = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
