@@ -51,6 +51,22 @@ public final class PgChunks {
             }
             ps.executeBatch();
         }
+        // the step runs before publish, when this adds nothing; run again on a shown Edition, it puts the new passages where readers search
+        try (PreparedStatement ps = c.prepareStatement("SELECT chunk_index_refresh(volume_node_id) FROM catalog_cards WHERE card_id = ?")) {
+            ps.setObject(1, card);
+            ps.execute();
+        }
+    }
+
+    /** Brings readers' search copy up to date where only the clock changed it (a window opened or shut); returns how many documents. */
+    public static int sweep(javax.sql.DataSource ds, int most) throws SQLException {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT chunk_index_sweep(?)")) {
+            ps.setInt(1, most);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
     }
 
     /** PostgreSQL text cannot hold NUL; the span still says exactly where the passage is. */

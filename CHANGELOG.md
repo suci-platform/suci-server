@@ -3,6 +3,7 @@
 
 ## Sprint 11
 
+- **Readers' search copy (schema 0.21.0).** `chunk_index` holds the passages of exactly the Editions a reader can see now, in 16 partitions by Library. The database keeps it in the transaction of each change, so a quarantined, superseded or shredded Edition leaves with the commit that hides it; writers of one document take turns. A window that opens or shuts is bounded by `window_to`, and a sweep (`suci.search.sweep-seconds`, 5) refreshes it: late, it hides and never shows. No stems or vectors yet, and nothing searches it yet.
 - **The Dock's `index` step (schema 0.20.0).** After `route` and before `publish`, an Edition's text becomes passages in `catalog_chunks`, which replaces the placeholder tables `catalog_chunks` and `chunk_vectors`. The text of an Edition with a key is sealed under it, and shredding deletes the rows; the step records `chunksSha256`, the same for the same document. The language comes from the front matter. Moving a node no longer rewrites passages. Nothing searches them yet.
 - **Agents can choose a knowledge graph.** MCP `query_graph` takes `kg`, a list of Domain KG slugs, `facts` or `mentions`, through the same checks as `POST /graph/query`; the slice leakage suite probes it for held, withdrawn, superseded and shredded Editions.
 - **Test runs clean up after earlier ones.** The first database test of a run drops the throwaway `suci_*` databases that killed test JVMs left behind: only names tests make, older than six hours, with nobody connected.

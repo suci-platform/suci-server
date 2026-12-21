@@ -42,6 +42,7 @@ class PublicationLogTest {
     static PGSimpleDataSource ds;
     static String volume;
     static String other;
+    static String third;
 
     @BeforeAll
     static void build() throws SQLException {
@@ -65,10 +66,12 @@ class PublicationLogTest {
         try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
             st.execute("INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) VALUES "
                     + "('o=Bank', 'o_Bank', ARRAY['o'], 'LIBRARY', 'Bank'), ('cn=A,o=Bank', 'o_Bank.cn_A', ARRAY['o','cn'], 'VOLUME', 'A'), "
-                    + "('cn=B,o=Bank', 'o_Bank.cn_B', ARRAY['o','cn'], 'VOLUME', 'B')");
+                    + "('cn=B,o=Bank', 'o_Bank.cn_B', ARRAY['o','cn'], 'VOLUME', 'B'), "
+                    + "('cn=C,o=Bank', 'o_Bank.cn_C', ARRAY['o','cn'], 'VOLUME', 'C')");
             st.execute("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL')");
             volume = PublicationRuleTest.nodeId(st, com.ash.suci.core.CallNumber.parse("cn=A,o=Bank"));
             other = PublicationRuleTest.nodeId(st, com.ash.suci.core.CallNumber.parse("cn=B,o=Bank"));
+            third = PublicationRuleTest.nodeId(st, com.ash.suci.core.CallNumber.parse("cn=C,o=Bank"));
         }
     }
 
@@ -87,7 +90,10 @@ class PublicationLogTest {
     void cards() throws SQLException {
         try (Connection c = ds.getConnection()) {
             for (int i = 0; i < 3; i++) {
-                PublicationRuleTest.card(c, volume, ++version, "2027-01-01T00:00Z");
+                version++;
+                for (String vol : List.of(volume, other, third)) {
+                    PublicationRuleTest.card(c, vol, version, "2027-01-01T00:00Z");
+                }
             }
         }
     }
@@ -176,9 +182,9 @@ class PublicationLogTest {
         OutboxCursor<String> cursor = new OutboxCursor<>("publication_log", "kind", rs -> rs.getString(2));
         long start = head();
         try (Connection low = open(); Connection high = open(); Connection gone = open()) {
-            event(low, version - 2, "PUBLISHED");                    // start + 1, still running
-            event(gone, version - 1, "PUBLISHED");                   // start + 2, will roll back
-            event(high, version, "QUARANTINED");                     // start + 3
+            event(low, volume, version - 2, "PUBLISHED");                    // start + 1, still running
+            event(gone, other, version - 1, "PUBLISHED");                   // start + 2, will roll back
+            event(high, third, version, "QUARANTINED");                     // start + 3
             high.commit();
             try (Connection r = ds.getConnection()) {
                 assertEquals(List.of(), cursor.next(r, start, 100), "start + 1 is still on its way");
@@ -219,8 +225,8 @@ class PublicationLogTest {
             if (!autocommit) {
                 xid(reader);                                         // as the relay: its own id is taken before the gap's
             }
-            event(newest, version - 1, "PUBLISHED");                 // start + 1, still running
-            event(older, version, "QUARANTINED");                    // start + 2
+            event(newest, other, version - 1, "PUBLISHED");                 // start + 1, still running
+            event(older, third, version, "QUARANTINED");                    // start + 2
             older.commit();
             reader.setAutoCommit(autocommit);
             for (int i = 0; i < 4; i++) {
@@ -267,10 +273,15 @@ class PublicationLogTest {
     }
 
     private static void event(Connection c, int v, String kind) throws SQLException {
+        event(c, volume, v, kind);
+    }
+
+    /** Transactions open at once write about different documents: writers of one document take turns (chunk_index_refresh). */
+    private static void event(Connection c, String vol, int v, String kind) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO edition_events (card_id, kind, actor) SELECT card_id, ?, 'test' FROM catalog_cards "
                 + "WHERE volume_node_id = ?::uuid AND version_num = ?")) {
             ps.setString(1, kind);
-            ps.setString(2, volume);
+            ps.setString(2, vol);
             ps.setInt(3, v);
             assertEquals(1, ps.executeUpdate());
         }
