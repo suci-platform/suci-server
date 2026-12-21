@@ -7,13 +7,13 @@ import java.util.List;
 import java.util.Map;
 
 /** Percentiles of timings in milliseconds. */
-final class Stats {
+public final class Stats {
 
     private Stats() {
     }
 
     /** n, mean, p50, p95, p99 and max of {@code ms} (nearest rank). */
-    static Map<String, Object> of(List<Double> ms) {
+    public static Map<String, Object> of(List<Double> ms) {
         double[] a = ms.stream().mapToDouble(Double::doubleValue).sorted().toArray();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("n", a.length);

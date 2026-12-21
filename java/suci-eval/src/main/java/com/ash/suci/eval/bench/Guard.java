@@ -10,7 +10,7 @@ import java.nio.file.Path;
  * the floor, runs the cleanup and halts the JVM with status 28 (as {@code heavy.sh} does), because a database that fills the disk takes every
  * other program on the machine with it.
  */
-final class Guard implements AutoCloseable {
+public final class Guard implements AutoCloseable {
 
     private final Path watched;
     private final long floorBytes;
@@ -18,14 +18,14 @@ final class Guard implements AutoCloseable {
     private volatile boolean running = true;
     private final Thread thread;
 
-    Guard(Path watched, int minFreeGb, Runnable cleanup) {
+    public Guard(Path watched, int minFreeGb, Runnable cleanup) {
         this.watched = watched;
         this.floorBytes = minFreeGb * 1024L * 1024L * 1024L;
         this.cleanup = cleanup;
         this.thread = Thread.ofPlatform().daemon().name("bench-disk-guard").start(this::run);
     }
 
-    static long freeBytes(Path p) {
+    public static long freeBytes(Path p) {
         try {
             return Files.getFileStore(p).getUsableSpace();
         } catch (IOException e) {
