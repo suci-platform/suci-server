@@ -827,6 +827,14 @@ END $$;
 
 -- Where search is turned off (Sprint 11): a node and everything under it, with no exception lower down (an MNPI Wing). Turning it off deletes the
 -- passages there in the same transaction, and nothing there is indexed while it is off; who did it, and when, is in the audit log too.
+-- The shred vacuum waits for every snapshot that may still see deleted passages, which it can see only with pg_read_all_stats. Granted where
+-- this role may grant it; elsewhere an administrator grants it (LIMITS), and the vacuum still never reports rows as gone that PostgreSQL kept.
+DO $$ BEGIN
+  EXECUTE format('GRANT pg_read_all_stats TO %I', current_user);
+EXCEPTION WHEN insufficient_privilege OR invalid_grant_operation THEN
+  RAISE NOTICE 'pg_read_all_stats was not granted to %: grant it for the shred vacuum', current_user;
+END $$;
+
 CREATE TABLE search_off (
   node_id  UUID PRIMARY KEY REFERENCES library_nodes(node_id),
   set_at   TIMESTAMPTZ NOT NULL DEFAULT now(),

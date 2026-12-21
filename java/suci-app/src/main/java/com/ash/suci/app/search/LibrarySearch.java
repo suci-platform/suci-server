@@ -36,6 +36,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,9 +74,15 @@ public class LibrarySearch {
     private final QueryConcepts concepts;
     private final DataSource ds;
     private final String nodeId;
+    /** How long the graph may take ({@code suci.search.concept-wait-millis}); a reader is waiting. */
+    private final int conceptWait;
 
     public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
-            SuciConfig config) {
+            SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait) {
+        if (conceptWait < 10 || conceptWait > 5_000) {
+            throw new IllegalArgumentException("suci.search.concept-wait-millis must be between 10 and 5000: " + conceptWait);
+        }
+        this.conceptWait = conceptWait;
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
@@ -153,6 +163,10 @@ public class LibrarySearch {
             if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
+            Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
+            // the graph is asked while the words are ranked, and waited for only as long as a reader should wait
+            FutureTask<Set<String>> graph = new FutureTask<>(() -> named.isEmpty() ? Set.<String>of() : concepts.near(who, named, validAt, knownAt, conceptWait));
+            Thread.ofVirtual().name("suci-search-concepts").start(graph);
             KeywordSearch.Ranked words = modes.contains(WORDS) ? read(c -> KeywordSearch.rank(c, scope, terms, stats::get))
                     : new KeywordSearch.Ranked(List.of(), false);
             List<Long> near = List.of();
@@ -165,10 +179,21 @@ public class LibrarySearch {
                 }
             }
             List<Long> about = List.of();
-            Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             if (!named.isEmpty()) {
-                Set<String> beside = concepts.near(who, named, validAt, knownAt);
-                about = read(c -> KeywordSearch.about(c, scope, named, beside));
+                Set<String> beside;
+                try {
+                    beside = graph.get(conceptWait, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException | ExecutionException e) {
+                    graph.cancel(true);
+                    beside = Set.of();
+                    detail.put("conceptsCut", true);
+                    LOG.info("Search: the concepts' neighbours were not ready in time, so the asked concepts alone were used");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("interrupted", e);
+                }
+                Set<String> near2 = beside;
+                about = read(c -> KeywordSearch.about(c, scope, named, near2));
             }
             // a concept counts half: it says what a passage is about, not that it answers
             List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(2, near),

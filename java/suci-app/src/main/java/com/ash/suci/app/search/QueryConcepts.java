@@ -41,7 +41,7 @@ public class QueryConcepts {
     }
 
     /** Those one statement away from {@code concepts}, either way; none when the graph is too busy or slow, for a reader is waiting. */
-    Set<String> near(String who, Set<String> concepts, Instant validAt, Instant knownAt) {
+    Set<String> near(String who, Set<String> concepts, Instant validAt, Instant knownAt, int millis) {
         String values = concepts.stream().map(c -> c.startsWith(CURIE) ? VOCABULARY + c.substring(CURIE.length()) : c).filter(c -> IRI.matcher(c).matches())
                 .map(c -> "<" + c + ">").collect(Collectors.joining(" "));
         Set<String> out = new TreeSet<>();
@@ -51,7 +51,7 @@ public class QueryConcepts {
         JsonNode rows;
         try {
             rows = JSON.valueToTree(graph.query(who, new GraphQueries.Request("SELECT DISTINCT ?n WHERE { VALUES ?q { " + values + " } { ?q ?p ?n } UNION { ?n ?p ?q } }",
-                    validAt, knownAt, null, GraphQueries.Graphs.DOMAIN, List.of(), MOST, 2_000, "search", 0))).at("/results/bindings");
+                    validAt, knownAt, null, GraphQueries.Graphs.DOMAIN, List.of(), MOST, millis, "search", 0))).at("/results/bindings");
         } catch (SuciException e) {
             return out;
         }

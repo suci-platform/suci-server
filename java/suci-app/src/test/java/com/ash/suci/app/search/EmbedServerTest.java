@@ -143,6 +143,7 @@ class EmbedServerTest {
         registry.add("suci.search.embed.attempts", () -> "1");
         registry.add("suci.search.embed.batch", () -> "1");
         registry.add("suci.dock.max-attempts", () -> "8");
+        registry.add("suci.search.concept-wait-millis", () -> "3000");     // a cold graph on a busy build machine
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
                 st.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");

@@ -7,6 +7,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
@@ -19,6 +21,8 @@ import javax.sql.DataSource;
  */
 public final class PgShredVacuum {
 
+    /** What VACUUM VERBOSE says of rows it had to keep. */
+    private static final Pattern KEPT = Pattern.compile("(\\d+) are dead but not yet removable");
     private static final String LOCK = "hashtextextended('suci-shred-vacuum', 0)";
 
     private PgShredVacuum() {
@@ -53,11 +57,19 @@ public final class PgShredVacuum {
                     return 0;
                 }
                 try (Statement st = c.createStatement()) {
-                    st.execute("VACUUM (INDEX_CLEANUP ON) " + String.join(", ", tables));
+                    st.execute("VACUUM (VERBOSE, INDEX_CLEANUP ON) " + String.join(", ", tables));
+                    long kept = 0;
                     for (SQLWarning w = st.getWarnings(); w != null; w = w.getNextWarning()) {
                         if (w.getSQLState() != null && !w.getSQLState().startsWith("00")) {        // e.g. not the owner: it skips the table and goes on
                             throw new SQLException(w.getMessage(), w.getSQLState());
                         }
+                        Matcher m = KEPT.matcher(String.valueOf(w.getMessage()));
+                        while (m.find()) {
+                            kept += Long.parseLong(m.group(1));
+                        }
+                    }
+                    if (kept > 0) {
+                        return 0;                                       // PostgreSQL kept rows a snapshot still sees: the bytes are not gone yet, so ask again later
                     }
                 }
                 try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', attempts = attempts + 1, finished_at = now() WHERE work_id = ANY (?)")) {

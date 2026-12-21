@@ -96,7 +96,7 @@ final class LexStats {
                 ps.setString(2, l.getKey());
                 ps.setLong(3, l.getValue()[0]);
                 ps.setDouble(4, (double) l.getValue()[1] / l.getValue()[0]);
-                ps.setDouble(5, Bm25.Statistics.weight(l.getValue()[0], 0));
+                ps.setDouble(5, Bm25.Statistics.weight(l.getValue()[0], Math.min(l.getValue()[0], FEWEST_DOCUMENTS - 1)));   // an unknown word weighs as one just under the bar: nothing tells them apart
                 ps.addBatch();
             }
             ps.executeBatch();
