@@ -23,7 +23,7 @@ public final class PgReindex {
     private static final String ELIGIBLE = "NOT search_is_off(cc.volume_node_id) "
             + "AND EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = cc.card_id AND e.kind IN ('PUBLISHED','RELEASED')) "
             + "AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = cc.card_id AND e.kind = 'SHREDDED') "
-            + "AND (ek.state = 'ACTIVE' OR (cc.key_id IS NULL AND cc.card_id = reader_edition(cc.volume_node_id, now(), now()))) ";
+            + "AND (ek.state = 'ACTIVE' OR (cc.key_id IS NULL AND cc.card_id = " + ReaderSql.editionNow("cc.volume_node_id") + ")) ";
     private static final String PAYLOAD = "jsonb_build_object('card', card_id, 'kind', kind)";
 
     private PgReindex() {
