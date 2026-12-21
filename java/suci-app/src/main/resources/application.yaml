@@ -133,6 +133,16 @@ suci:
   #     attempts: 3                                      # tries a call (1 to 10)
   #     backoff-millis: 200                              # first wait between tries
   #     batch: 8                                         # windows a call (1 to 64)
+  # search:
+  #   embed:
+  #     # Vectors for passages, from an ML worker over gRPC, after publication. Launch settings only, as Tier 2's.
+  #     endpoint:                                        # host:port of the worker; empty: off
+  #     allow-plaintext-remote: false                    # production refuses plaintext gRPC to a worker off this host unless true
+  #     concurrency: 2                                   # calls in flight to the worker from this node (1 to 64)
+  #     deadline-seconds: 60                             # each call's deadline
+  #     attempts: 3                                      # tries a call (1 to 10)
+  #     backoff-millis: 200                              # first wait between tries
+  #     batch: 32                                        # passages a call (1 to 256)
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)
