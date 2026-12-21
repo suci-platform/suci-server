@@ -103,7 +103,7 @@ class FactsServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"}, new String[] {CREDIT, "Off"}, new String[] {CREDIT, "Seek"}, new String[] {OPS_STACK, "SeekHidden"},
+            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"}, new String[] {CREDIT, "Off"}, new String[] {CREDIT, "Seek"}, new String[] {CREDIT, "SeekEnglish"}, new String[] {OPS_STACK, "SeekHidden"},
                     new String[] {CREDIT, "ChunksPlain"}, new String[] {CREDIT, "Plain"},
                     new String[] {CREDIT, "Versions"}, new String[] {CREDIT, "Shred"}, new String[] {OPS_STACK, "Hidden"})) {
                 dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
@@ -358,6 +358,12 @@ class FactsServerTest {
         }
         assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.audit_log WHERE target ILIKE '%" + canary + "%' OR detail::text ILIKE '%" + canary + "%'"),
                 "the audit log never has the query");
+
+        String english = publish(volume(CREDIT, "SeekEnglish"), doc("SEEKENGLISH" + RUN, "EUR 262m").replaceFirst("---\n", "---\nlang: en\n"), true).get("cardId").asText();
+        assertEquals(List.of(english), cardsIn(search("rita", "exposure SEEKENGLISH" + RUN, "limit", 1)), "ranked first among every language's");
+        JsonNode forms = search("rita", "exceeding", "under", volume(CREDIT, "SeekEnglish"));
+        assertEquals(List.of(english), cardsIn(forms), "another form of 'exceed': " + forms);
+        assertEquals(1, forms.get("hits").get(0).get("chunk").get("highlights").size());
 
         String then = dbNow();
         String second = publish(vol, doc("SEEKSECOND" + RUN, "EUR 261m"), true).get("cardId").asText();

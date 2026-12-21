@@ -13,6 +13,17 @@ This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 
 ------------------------------------------------------------------------------------------------------------------------------------
+Apache Lucene (analysis-common, core) 10.6.1, under the Apache License, Version 2.0
+Copyright 2001-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+The stemmers in org.tartarus.snowball are the Snowball project's (BSD 3-Clause License, Copyright 2001, Dr Martin Porter, and 2002, Richard
+Boulton). org.apache.lucene.util.automaton is derived from the Brics Automaton (BSD License, Copyright Anders Møller) and its Levenshtein
+tables were made with moman/finenight (MIT License, Jean-Philippe Barrette-LaPierre).
+
+------------------------------------------------------------------------------------------------------------------------------------
 gRPC Java (api, context, core, netty-shaded, protobuf, protobuf-lite, stub, util) 1.79.0, under the Apache License, Version 2.0
 Copyright The gRPC Authors
 

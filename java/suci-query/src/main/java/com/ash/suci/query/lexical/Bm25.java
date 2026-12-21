@@ -4,6 +4,7 @@ package com.ash.suci.query.lexical;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,9 @@ public final class Bm25 {
     public record Hit(long id, double score) {
     }
 
+    /** Highest score first; equal scores in {@code id} order. */
+    public static final Comparator<Hit> BEST_FIRST = Comparator.comparingDouble((Hit h) -> -h.score()).thenComparingLong(Hit::id);
+
     private Bm25() {
     }
 
@@ -89,7 +93,7 @@ public final class Bm25 {
             }
             hits.add(new Hit(p.id(), score));
         }
-        hits.sort((a, b) -> a.score() != b.score() ? Double.compare(b.score(), a.score()) : Long.compare(a.id(), b.id()));
+        hits.sort(BEST_FIRST);
         return List.copyOf(hits.subList(0, Math.min(most, hits.size())));
     }
 }

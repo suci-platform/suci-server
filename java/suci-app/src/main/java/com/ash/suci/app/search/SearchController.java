@@ -62,7 +62,6 @@ public class SearchController {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(SearchController.class);
 
-    private final Analyzer analyzer = Analyzer.folding();
     private final Map<String, Integer> running = new ConcurrentHashMap<>();
     private final GraphScopes scopes;
     private final PgStacks stacks;
@@ -91,8 +90,11 @@ public class SearchController {
         if (query == null || query.isBlank() || query.length() > MAX_QUERY) {
             throw bad("query is a text of up to " + MAX_QUERY + " characters.");
         }
-        List<String> terms = analyzer.terms(query).stream().distinct().toList();
-        if (terms.isEmpty() || terms.size() > MAX_TERMS) {
+        Map<String, Set<String>> terms = new HashMap<>();
+        terms.put(Analyzer.OTHER, new TreeSet<>(Analyzer.of(Analyzer.OTHER).terms(query)));
+        Analyzer.LANGUAGES.forEach(l -> terms.put(l, new TreeSet<>(Analyzer.of(l).terms(query))));
+        int words = terms.get(Analyzer.OTHER).size();
+        if (words == 0 || words > MAX_TERMS) {
             throw bad("A query has from 1 to " + MAX_TERMS + " different words.");
         }
         Instant now = Instant.now();
@@ -127,7 +129,7 @@ public class SearchController {
         running.computeIfPresent(who, (k, n) -> n == 1 ? null : n - 1);
     }
 
-    private Map<String, Object> answer(String who, String query, List<String> terms, CallNumber under, boolean asOf, Instant validAt, Instant knownAt, int limit,
+    private Map<String, Object> answer(String who, String query, Map<String, Set<String>> terms, CallNumber under, boolean asOf, Instant validAt, Instant knownAt, int limit,
             int perEdition) {
         GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
         String target = "sha256:" + sha256(query);
@@ -148,8 +150,8 @@ public class SearchController {
             if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
-            KeywordSearch.Ranked ranked = read(c -> KeywordSearch.rank(c, scope, terms, stats));
-            truncated = collect(ranked.hits(), scope, new TreeSet<>(terms), limit, perEdition, hits) || ranked.cut();
+            KeywordSearch.Ranked ranked = read(c -> KeywordSearch.rank(c, scope, terms, l -> stats));
+            truncated = collect(ranked.hits(), scope, terms, limit, perEdition, hits) || ranked.cut();
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("hits", hits);
@@ -164,7 +166,7 @@ public class SearchController {
     }
 
     /** Confirms the ranked passages in order until {@code limit} are shown; returns whether another one could have been. */
-    private boolean collect(List<Bm25.Hit> ranked, KeywordSearch.Scope scope, Set<String> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
+    private boolean collect(List<Bm25.Hit> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
         Map<UUID, Integer> of = new HashMap<>();
         for (int from = 0; from < ranked.size(); from += 200) {
             List<Long> ids = ranked.subList(from, Math.min(ranked.size(), from + 200)).stream().map(Bm25.Hit::id).toList();
@@ -182,7 +184,7 @@ public class SearchController {
                     return true;
                 }
                 of.merge(k.cardId(), 1, Integer::sum);
-                hits.add(view(k, text, terms));
+                hits.add(view(k, text, terms.get(Analyzer.group(k.lang()))));
             }
         }
         return false;
@@ -203,7 +205,7 @@ public class SearchController {
     }
 
     private Map<String, Object> view(KeywordSearch.Passage k, String text, Set<String> terms) {
-        List<Analyzer.Token> found = analyzer.tokens(text).stream().filter(t -> terms.contains(t.term())).toList();
+        List<Analyzer.Token> found = Analyzer.of(k.lang()).tokens(text).stream().filter(t -> terms.contains(t.term())).toList();
         int start = found.isEmpty() ? 0 : Math.max(0, found.getFirst().start() - 60);
         if (start > 0) {                                              // from the start of a word
             int space = text.indexOf(' ', start);
@@ -217,6 +219,7 @@ public class SearchController {
         Map<String, Object> chunk = new LinkedHashMap<>();
         chunk.put("ordinal", k.ordinal());
         chunk.put("kind", k.kind());
+        chunk.put("lang", k.lang());
         chunk.put("heading", k.heading());
         chunk.put("span", k.span());
         chunk.put("sha256", k.sha256());

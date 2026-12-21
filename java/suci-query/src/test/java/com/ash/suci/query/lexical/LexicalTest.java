@@ -18,7 +18,7 @@ class LexicalTest {
 
     @Test
     void wordsAreFoldedTheSameHoweverTheyAreWritten() {
-        Analyzer a = Analyzer.folding();
+        Analyzer a = Analyzer.of("und");
         assertEquals(List.of("credit", "agricole", "s", "a", "limite", "5", "000", "eur"), a.terms("Crédit Agricole S.A. — LIMITE: 5,000 EUR"));
         assertEquals(a.terms("Crédit"), a.terms("Cre\u0301dit"), "composed or not");
         assertEquals(List.of("strasse", "oeuvre", "file"), a.terms("Straße œuvre ﬁle"));
@@ -27,6 +27,16 @@ class LexicalTest {
         assertTrue(a.terms("\ufdfa").stream().allMatch(t -> t.codePoints().allMatch(Character::isLetterOrDigit)), "one letter that unfolds into words");
         assertEquals(Analyzer.LONGEST, a.terms("x".repeat(500)).getFirst().length());
         assertEquals(List.of("a"), a.terms("\ud835\udd38"), "a letter outside the first plane");
+    }
+
+    @Test
+    void theFormsOfAWordAreOneTermInItsLanguage() {
+        assertEquals(Analyzer.of("en").terms("exposure limits"), Analyzer.of("en").terms("Exposures, LIMIT"));
+        assertEquals(Analyzer.of("fr").terms("créance douteuse"), Analyzer.of("fr").terms("Créances douteuses"));
+        assertEquals(Analyzer.of("de").terms("Verpflichtung"), Analyzer.of("de").terms("Verpflichtungen"));
+        assertEquals(List.of("exposures"), Analyzer.of("es").terms("exposures"), "no stemmer: as written");
+        assertEquals("und", Analyzer.group("es"));
+        assertEquals(List.of("529900t8bm49aursdo55", "1", "5"), Analyzer.of("en").terms("529900T8BM49AURSDO55 1.5"), "identifiers are kept");
     }
 
     @Test

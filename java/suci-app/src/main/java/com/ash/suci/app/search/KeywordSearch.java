@@ -5,6 +5,7 @@ import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.persistence.PgChunks;
 import com.ash.suci.persistence.ReaderSql;
+import com.ash.suci.query.lexical.Analyzer;
 import com.ash.suci.query.lexical.Bm25;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -18,7 +19,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -46,45 +49,62 @@ final class KeywordSearch {
 
     /** A passage the reader may see, with its Edition. */
     record Passage(long chunkId, UUID cardId, String edition, CallNumber volume, String volumeName, int version, String title, String classification,
-            Instant committedAt, String protection, String keyId, int ordinal, String kind, String heading, String span, String sha256, String content,
+            Instant committedAt, String protection, String keyId, int ordinal, String kind, String lang, String heading, String span, String sha256, String content,
             byte[] sealed) {
     }
 
     private KeywordSearch() {
     }
 
-    static Ranked rank(Connection c, Scope scope, Collection<String> terms, Bm25.Statistics stats) throws SQLException {
+    /**
+     * The passages of every language, ranked together: the query is read as each language would ({@code terms} by {@link Analyzer#group}), and
+     * finds the passages of that language only, by that language's statistics.
+     */
+    static Ranked rank(Connection c, Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats) throws SQLException {
+        List<Bm25.Hit> all = new ArrayList<>();
+        boolean cut = false;
+        for (String lang : new TreeSet<>(terms.keySet())) {
+            Ranked r = rank(c, scope, lang, terms.get(lang), stats.apply(lang));
+            all.addAll(r.hits());
+            cut |= r.cut();
+        }
+        all.sort(Bm25.BEST_FIRST);
+        return new Ranked(all, cut);
+    }
+
+    private static Ranked rank(Connection c, Scope scope, String lang, Collection<String> terms, Bm25.Statistics stats) throws SQLException {
         if (terms.isEmpty() || scope.nodes().allowed().isEmpty()) {
             return new Ranked(List.of(), false);
         }
         List<String> query = terms.stream().distinct()
                 .sorted(Comparator.<String>comparingDouble(t -> -stats.idf().getOrDefault(t, stats.highestIdf())).thenComparing(Comparator.naturalOrder())).toList();
         Map<Long, Bm25.Passage> found = new LinkedHashMap<>();
-        propose(c, scope, query, query, MOST + 1, found);
+        propose(c, scope, lang, query, query, MOST + 1, found);
         boolean cut = found.size() > MOST;
         if (cut) {
             found.clear();
             for (String t : query) {                                 // the rarest first; within a term, a fixed order
                 if (found.size() < MOST) {
-                    propose(c, scope, List.of(t), query, MOST - found.size(), found);
+                    propose(c, scope, lang, List.of(t), query, MOST - found.size(), found);
                 }
             }
         }
         return new Ranked(Bm25.rank(query, found.values(), stats, found.size()), cut);
     }
 
-    private static void propose(Connection c, Scope scope, List<String> any, List<String> query, int most, Map<Long, Bm25.Passage> found) throws SQLException {
+    private static void propose(Connection c, Scope scope, String lang, List<String> any, List<String> query, int most, Map<Long, Bm25.Passage> found) throws SQLException {
         List<Object> args = new ArrayList<>();
         String from = scope.now()
                 ? "chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now())"
                 : "library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
                         + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE n.node_type = 'VOLUME'";
         String sql = "SELECT i.chunk_id, i.lex_length, (SELECT string_agg(u.lexeme || ' ' || cardinality(u.positions), ' ') FROM unnest(i.lex) u "
-                + "WHERE u.lexeme = ANY(?)) FROM " + from + " AND i.lex @@ ?::tsquery AND " + in(scope.nodes(), args) + " AND NOT i.chunk_id = ANY(?) "
+                + "WHERE u.lexeme = ANY(?)) FROM " + from + (lang.equals(Analyzer.OTHER) ? " AND NOT i.lang = ANY(?)" : " AND i.lang = ANY(?)") + " AND i.lex @@ ?::tsquery AND " + in(scope.nodes(), args) + " AND NOT i.chunk_id = ANY(?) "
                 + "ORDER BY i.chunk_id LIMIT ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             int p = 1;
             ps.setArray(p++, c.createArrayOf("text", query.toArray()));
+            ps.setArray(p++, c.createArrayOf("text", lang.equals(Analyzer.OTHER) ? Analyzer.LANGUAGES.toArray() : new Object[] {lang}));
             ps.setString(p++, any.stream().map(PgChunks::quoted).collect(Collectors.joining(" | ")));
             for (Object a : args) {
                 ps.setObject(p++, a);
@@ -109,7 +129,7 @@ final class KeywordSearch {
         List<Object> args = new ArrayList<>();
         String sql = "SELECT k.chunk_id, cc.card_id, cc.edition_dn, n.call_number, n.display_name, cc.version_num, (SELECT e.value #>> '{}' FROM extractions e "
                 + "WHERE e.card_id = cc.card_id AND e.kind = 'FRONTMATTER' AND e.label = 'title' LIMIT 1), cc.classification, cc.committed_at, cc.protection, "
-                + "cc.key_id, k.ordinal, k.kind, k.heading, k.span_ref, k.chunk_sha256, k.content, k.content_enc FROM catalog_chunks k "
+                + "cc.key_id, k.ordinal, k.kind, k.lang, k.heading, k.span_ref, k.chunk_sha256, k.content, k.content_enc FROM catalog_chunks k "
                 + "JOIN catalog_cards cc ON cc.card_id = k.card_id JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE " + in(scope.nodes(), args)
                 + " AND k.chunk_id = ANY(?) AND NOT search_is_off(n.node_id) AND "
                 + (scope.now() ? ReaderSql.publishedNow("cc") : ReaderSql.published("cc", scope.validAt(), scope.knownAt()));
@@ -124,7 +144,7 @@ final class KeywordSearch {
                 while (rs.next()) {
                     out.put(rs.getLong(1), new Passage(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3), CallNumber.parse(rs.getString(4)),
                             rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), rs.getTimestamp(9).toInstant(), rs.getString(10), rs.getString(11),
-                            rs.getInt(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17), rs.getBytes(18)));
+                            rs.getInt(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17), rs.getString(18), rs.getBytes(19)));
                 }
             }
             return out;

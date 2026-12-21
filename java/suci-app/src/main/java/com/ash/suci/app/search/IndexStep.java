@@ -25,6 +25,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -40,13 +41,18 @@ public class IndexStep implements DockStep {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private final Analyzer analyzer = Analyzer.folding();
     private final EditionKeys keys;
     private final DataSource ds;
+    private final String defaultLanguage;
 
-    public IndexStep(EditionKeys keys, DataSource ds) {
+    /** @param defaultLanguage of a document whose front matter names none ({@code und}: unknown, so its words are not reduced to stems) */
+    public IndexStep(EditionKeys keys, DataSource ds, @Value("${suci.search.default-language:und}") String defaultLanguage) {
         this.keys = keys;
         this.ds = ds;
+        if (!defaultLanguage.matches("[a-z]{2,3}")) {
+            throw new IllegalArgumentException("suci.search.default-language is a language code, such as en.");
+        }
+        this.defaultLanguage = defaultLanguage;
     }
 
     @Override
@@ -69,7 +75,7 @@ public class IndexStep implements DockStep {
         }
         long t0 = System.nanoTime();
         List<Chunk> chunks = Chunker.chunks(text.get());
-        String lang = Chunker.language(text.get());
+        String named = Chunker.language(text.get()), lang = named.equals("und") ? defaultLanguage : named;
         PgEditions.Card card = ctx.card();
         List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, Chunker.title(text.get()));
         Map<String, Object> detail = new TreeMap<>();
@@ -91,7 +97,7 @@ public class IndexStep implements DockStep {
                     : Envelope.seal(key.dataKey(), k.text().getBytes(StandardCharsets.UTF_8), aad(card.cardId(), k.ordinal(), key.keyId()));
             out.add(new PgChunks.Row(k.ordinal(), k.kind().name(), lang, k.heading(), k.spanRef(), k.words(), k.sha256(), Chunker.VERSION,
                     key == null ? k.text() : null, sealed,
-                    analyzer.terms((k.ordinal() == 0 ? title + "\n" : "") + k.heading() + "\n" + k.text())));
+                    Analyzer.of(lang).terms((k.ordinal() == 0 ? title + "\n" : "") + k.heading() + "\n" + k.text())));
         }
         return out;
     }
