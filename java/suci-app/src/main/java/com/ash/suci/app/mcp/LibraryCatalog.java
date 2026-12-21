@@ -52,13 +52,19 @@ public final class LibraryCatalog implements McpCatalog {
     }
 
     @Override
-    public List<Hit> search(String who, String query, String under, int limit) {
+    public List<Hit> search(String who, String query, String under, int limit, String validAt, List<String> modes) {
         if (query == null || query.codePoints().filter(Character::isLetterOrDigit).count() < 2) {
             throw new Refused("search with words of two letters or more");
         }
         ObjectNode body = JSON.createObjectNode().put("query", query).put("limit", LibrarySearch.MAX_LIMIT).put("perEdition", 3);
         if (under != null && !under.isBlank()) {
             body.put("under", under);
+        }
+        if (validAt != null && !validAt.isBlank()) {
+            body.put("validAt", validAt);
+        }
+        if (modes != null && !modes.isEmpty()) {
+            modes.forEach(body.putArray("modes")::add);
         }
         Map<String, Object> answer;
         try {

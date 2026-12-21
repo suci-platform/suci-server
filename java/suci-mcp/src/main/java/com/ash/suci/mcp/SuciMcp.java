@@ -87,7 +87,10 @@ public final class SuciMcp {
         Map<String, Object> schema = Map.of("type", "object", "required", List.of("query"), "properties", Map.of(
                 "query", Map.of("type", "string", "description", "Words to find, best matches first: a title, a term, an identifier (LEI, ISIN, IBAN, control id), an amount"),
                 "under", Map.of("type", "string", "description", "Only under this node, by its Call Number (e.g. ou=Risk,o=Bank)"),
-                "limit", Map.of("type", "integer", "minimum", 1, "maximum", MAX_LIMIT, "default", 10)));
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", MAX_LIMIT, "default", 10),
+                "validAt", Map.of("type", "string", "description", "Search as of this time (ISO-8601, e.g. 2026-06-30T00:00:00Z): what you could have found then"),
+                "mode", Map.of("type", "array", "items", Map.of("type", "string", "enum", List.of("lexical", "vector", "graph")),
+                        "description", "How to match: by words, by meaning, by banking concept; all by default")));
         McpSchema.Tool tool = McpSchema.Tool.builder().name("search_catalog").title("Search the catalogue")
                 .description("Finds the Editions your Library Card may read whose text, headings, title or Volume name best match the query. Returns each "
                         + "Edition's name and title, and the passages that matched, each with a snippet and its place in the text.")
@@ -100,7 +103,7 @@ public final class SuciMcp {
                     throw new McpCatalog.Refused("give a query");
                 }
                 int limit = Math.max(1, Math.min(MAX_LIMIT, integer(a, "limit", 10)));
-                List<McpCatalog.Hit> hits = catalog.search(principal(ctx), query, string(a, "under"), limit);
+                List<McpCatalog.Hit> hits = catalog.search(principal(ctx), query, string(a, "under"), limit, string(a, "validAt"), strings(a, "mode"));
                 StringBuilder text = new StringBuilder(hits.isEmpty() ? "No Edition you may read matches \"" + query + "\"."
                         : hits.size() + " Edition" + (hits.size() == 1 ? "" : "s") + " match \"" + query + "\":\n");
                 List<Map<String, Object>> items = new ArrayList<>();
