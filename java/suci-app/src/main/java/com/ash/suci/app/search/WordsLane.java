@@ -158,8 +158,10 @@ final class WordsLane {
         }
         g.append(" END");
         r.append(" END");
+        // as of a time, the Editions the search mapped once for all its lanes (S11 speed §7), when it did
         String from = scope.now()
                 ? "FROM docs JOIN chunk_index i ON i.volume_node_id = docs.node_id WHERE i.library_id = ANY (?) AND (i.window_to IS NULL OR i.window_to > now())"
+                : scope.editions() != null ? "FROM catalog_chunks i WHERE i.card_id = ANY (?)"
                 : "FROM docs JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("docs.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
                         + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE TRUE";
         sql.append(", m AS MATERIALIZED (SELECT i.chunk_id, ").append(g).append(" AS g, ").append(r).append(" AS r ").append(from)
@@ -172,6 +174,8 @@ final class WordsLane {
         args.addAll(rArgs);
         if (scope.now()) {
             args.add(c.createArrayOf("uuid", libraries.toArray()));
+        } else if (scope.editions() != null) {
+            args.add(c.createArrayOf("uuid", scope.editions().toArray()));
         }
         args.addAll(matchArgs);
         for (int k = 0; k < groups.size(); k++) {

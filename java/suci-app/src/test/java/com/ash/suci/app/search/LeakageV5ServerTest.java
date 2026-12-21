@@ -647,11 +647,13 @@ class LeakageV5ServerTest {
             }
             c.commit();
             for (int round = 0; round < 2; round++) {
-                for (int mostExact : new int[] {KeywordSearch.MOST_EXACT, 0}) {
-                    List<Long> got = KeywordSearch.nearest(c, scope, near, MODEL, mostExact);
+                assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope, MeaningLane.MOST_EXACT));
+                c.commit();
+                for (MeaningLane.Route route : ROUTES) {
+                    List<Long> got = MeaningLane.nearest(c, scope, near, MODEL, route, MeaningLane.RERANK);
                     c.commit();
-                    assertEquals(bChunk, got.getFirst(), "B is nearest of hers on route " + mostExact + ": " + got);
-                    assertFalse(got.stream().anyMatch(hiddenChunks::contains), "no hidden passage on route " + mostExact + ": " + got);
+                    assertEquals(bChunk, got.getFirst(), "B is nearest of hers on route " + route + ": " + got);
+                    assertFalse(got.stream().anyMatch(hiddenChunks::contains), "no hidden passage on route " + route + ": " + got);
                 }
                 if (round == 0) {
                     planted = plantNearDuplicates(c, hiddenChunks.getFirst(), near, 3_000);
@@ -660,15 +662,18 @@ class LeakageV5ServerTest {
             Answer rest = rest("vera", q(passageText("B"), "modes", List.of("vector"), "limit", 50));
             assertEquals(card.get("B"), cards(rest).getFirst());
             assertFalse(hiddenCards().stream().anyMatch(rest.text()::contains), rest.text());
-            for (int mostExact : new int[] {KeywordSearch.MOST_EXACT, 0}) {
-                sameTime("vector route " + (mostExact == 0 ? "index" : "exact") + " (" + planted + " hidden near-duplicates)", c, scope, near, far, mostExact);
+            for (MeaningLane.Route route : ROUTES) {
+                sameTime("vector route " + route.label + " (" + planted + " hidden near-duplicates)", c, scope, near, far, route);
             }
         } finally {
             exec("DELETE FROM catalog_chunks WHERE ordinal >= 100000");
         }
     }
 
-    /** Copies of one hidden passage, each with the query's own vector, straight into the index: the hard case for a filtered scan. */
+    /** The routes a scope with a Wing takes: exact over bits (hers is small), and the filtered index (forced). */
+    static final List<MeaningLane.Route> ROUTES = List.of(MeaningLane.Route.EXACT, MeaningLane.Route.FILTERED);
+
+    /** Copies of one hidden passage, each with the query's own vector, straight into the index and its bits: the hard case for a filtered scan. */
     long plantNearDuplicates(Connection c, long chunk, String vector, int n) throws Exception {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, "
                 + "chunker_version, content, content_enc, lex, lex_length) SELECT card_id, card_no, 100000 + g, kind, lang, heading, span_ref, words, chunk_sha256, "
@@ -684,6 +689,10 @@ class LeakageV5ServerTest {
             ps.setString(2, vector);
             ps.setLong(3, chunk);
             long rows = ps.executeUpdate();
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits) SELECT i.volume_node_id, i.chunk_id, i.model_id, "
+                        + "binary_quantize(i.embedding)::bit(384) FROM chunk_index i JOIN catalog_chunks k ON k.chunk_id = i.chunk_id WHERE k.ordinal >= 100000");
+            }
             c.commit();
             try (Statement st = c.createStatement()) {
                 st.execute("ANALYZE chunk_index");
@@ -698,12 +707,12 @@ class LeakageV5ServerTest {
     static final double MAX_D = 0.1;
 
     /** Times the two queries alternately, the order swapped each round, and fails only if they differ both significantly and by enough to use. */
-    static void sameTime(String what, Connection c, KeywordSearch.Scope scope, String hidden, String ghost, int mostExact) throws Exception {
+    static void sameTime(String what, Connection c, KeywordSearch.Scope scope, String hidden, String ghost, MeaningLane.Route route) throws Exception {
         double[] h = new double[TIMED], g = new double[TIMED];
         for (int i = -WARM_UP; i < TIMED; i++) {
             boolean hiddenFirst = (i & 1) == 0;
-            long a = time(c, scope, hiddenFirst ? hidden : ghost, mostExact);
-            long b = time(c, scope, hiddenFirst ? ghost : hidden, mostExact);
+            long a = time(c, scope, hiddenFirst ? hidden : ghost, route);
+            long b = time(c, scope, hiddenFirst ? ghost : hidden, route);
             if (i >= 0) {
                 h[i] = hiddenFirst ? a : b;
                 g[i] = hiddenFirst ? b : a;
@@ -719,9 +728,9 @@ class LeakageV5ServerTest {
         assertTrue(p > 0.01 || d < MAX_D, "the two can be told apart by time: " + summary);
     }
 
-    static long time(Connection c, KeywordSearch.Scope scope, String vector, int mostExact) throws Exception {
+    static long time(Connection c, KeywordSearch.Scope scope, String vector, MeaningLane.Route route) throws Exception {
         long t = System.nanoTime();
-        KeywordSearch.nearest(c, scope, vector, MODEL, mostExact);
+        MeaningLane.nearest(c, scope, vector, MODEL, route, MeaningLane.RERANK);
         c.commit();
         return System.nanoTime() - t;
     }

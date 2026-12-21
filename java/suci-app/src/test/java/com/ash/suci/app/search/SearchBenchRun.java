@@ -58,9 +58,11 @@ import org.postgresql.copy.CopyManager;
 
 /**
  * suci-eval bench, search at scale (Sprint 11, contract section 9). It lives here, beside {@link KeywordSearch}, because suci-app depends on
- * suci-eval and the search code is package-private: every timed query runs the real {@link LexStats#of}, {@link KeywordSearch#rank},
- * {@link KeywordSearch#nearest}, {@link Fuser#fuse} and {@link KeywordSearch#confirm} over JDBC, as {@link LibrarySearch} does (the Card
- * lookup, the concept lane and the audit line are left out). Its name keeps it out of surefire's patterns; {@code bin/bench.sh --search} runs it.
+ * suci-eval and the search code is package-private: every timed query runs the real {@link LexStats#of}, {@link WordsLane#rank} and
+ * {@link MeaningLane#search} side by side on virtual threads, each padded to its step ({@link Pad}), as-of mapped once
+ * ({@link KeywordSearch#editions}), then {@link Fuser#fuse} and {@link KeywordSearch#confirm} (a first page of {@link LibrarySearch#firstPage}),
+ * over JDBC, as {@link LibrarySearch} does (the Card lookup, the concept lane and the audit line are left out). Each cell reports the routes
+ * taken, each lane's unpadded time and the searches with a lane over the 500 ms budget. Its name keeps it out of surefire's patterns; {@code bin/bench.sh --search} runs it.
  *
  * <p>Corpus: 100k Editions (80k documents, 20% superseded) in 100 Wings x 10 Stacks, written by SQL as the S10 bench does; then passages by
  * COPY into catalog_chunks, chunk_index and chunk_vectors, staged (1M, 3M, 10M passages in catalog_chunks). Text is seeded Zipfian
@@ -563,9 +565,15 @@ class SearchBenchRun {
             s.execute("DROP INDEX IF EXISTS chunk_index_volume, chunk_index_lex, chunk_index_e5_small");
             String[][] ddl = {{"btreeVolumeMs", "CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id)"},
                     {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex)"},
-                    {"hnswMs", "CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 64) "
+                    {"hnswMs", "CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128) "
                             + "WHERE model_id = 'multilingual-e5-small'"},
-                    {"vacuumAnalyzeMs", "VACUUM (ANALYZE) chunk_index, catalog_chunks, chunk_vectors, catalog_cards, library_nodes"}};
+                    // as chunk_index_refresh keeps them: each document's passage count (the routes' input) and the passages' bits
+                    {"passagesPerDocumentMs", "UPDATE chunk_index_documents d SET passages = x.n FROM (SELECT volume_node_id, count(*)::int AS n FROM chunk_index "
+                            + "GROUP BY volume_node_id) x WHERE d.volume_node_id = x.volume_node_id AND d.passages IS DISTINCT FROM x.n"},
+                    {"chunkBitsMs", "INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits) SELECT i.volume_node_id, i.chunk_id, i.model_id, "
+                            + "binary_quantize(i.embedding)::bit(384) FROM chunk_index i WHERE i.model_id IS NOT NULL "
+                            + "AND NOT EXISTS (SELECT 1 FROM chunk_bits b WHERE b.volume_node_id = i.volume_node_id AND b.chunk_id = i.chunk_id)"},
+                    {"vacuumAnalyzeMs", "VACUUM (ANALYZE) chunk_index, chunk_bits, chunk_index_documents, catalog_chunks, chunk_vectors, catalog_cards, library_nodes"}};
             for (String[] d : ddl) {
                 say(d[0]);
                 long t0 = System.nanoTime();
@@ -577,7 +585,8 @@ class SearchBenchRun {
                     + "pg_total_relation_size('chunk_vectors'), (SELECT sum(pg_relation_size(relid)) FROM pg_partition_tree('chunk_index_lex')), "
                     + "(SELECT sum(pg_relation_size(relid)) FROM pg_partition_tree('chunk_index_e5_small')), "
                     + "(SELECT sum(pg_relation_size(relid)) FROM pg_partition_tree('chunk_index_volume')), "
-                    + "(SELECT sum(octet_length(coalesce(content, '')) + octet_length(coalesce(content_enc, ''::bytea))) FROM catalog_chunks)")) {
+                    + "(SELECT sum(octet_length(coalesce(content, '')) + octet_length(coalesce(content_enc, ''::bytea))) FROM catalog_chunks), "
+                    + "pg_total_relation_size('chunk_bits')")) {
                 rs.next();
                 m.put("chunkIndexRows", rs.getLong(1));
                 double g = 1L << 30;
@@ -589,6 +598,7 @@ class SearchBenchRun {
                 m.put("hnswGb", round(rs.getLong(7) / g));
                 m.put("volumeBtreeGb", round(rs.getLong(8) / g));
                 m.put("passageTextGb", round(rs.getLong(9) / g));
+                m.put("chunkBitsGb", round(rs.getLong(10) / g));
             }
         }
         st.put("index", m);
@@ -610,7 +620,14 @@ class SearchBenchRun {
         List<CallNumber> allowed = new ArrayList<>(), denied = new ArrayList<>();
         int w = r.nextInt(WINGS);
         switch (cls) {
-            case "0.1%" -> allowed.add(stack(w, r.nextInt(STACKS)));
+            case "0.1%", "asof-80-docs" -> allowed.add(stack(w, r.nextInt(STACKS)));
+            case "asof-480-docs", "asof-2000-docs" -> {               // 6 or 25 Stacks of 80 documents, from random Wings
+                Set<Integer> ss = new TreeSet<>();
+                while (ss.size() < (cls.equals("asof-480-docs") ? 6 : 25)) {
+                    ss.add(r.nextInt(WINGS * STACKS));
+                }
+                ss.forEach(x -> allowed.add(stack(x / STACKS, x % STACKS)));
+            }
             case "10%" -> {
                 Set<Integer> ws = new TreeSet<>(List.of(w));
                 while (ws.size() < 10) {
@@ -662,33 +679,89 @@ class SearchBenchRun {
         return terms;
     }
 
-    /** One timed search, as LibrarySearch.answer runs it. */
-    record Outcome(double ms, double decryptMs, int sealedHits, int hits, boolean cut, boolean refused, String failed) {
+    /**
+     * One timed search, as LibrarySearch.answer runs it: the lanes side by side on virtual threads, each on its own connection and padded to its
+     * step ({@link Pad}); a lane whose statements take over {@link #BUDGET_MS} is counted late (a reader's search would leave it out). Then the
+     * confirm, a first page of {@link LibrarySearch#firstPage} and pages of 200 after it.
+     */
+    record Outcome(double ms, double wordsMs, double meaningMs, double embedMs, String wordsRoute, String meaningRoute, int late, double decryptMs,
+            int sealedHits, int hits, boolean cut, boolean refused, String failed) {
+        static Outcome failed(double ms, String why) {
+            return new Outcome(ms, -1, -1, -1, null, null, 0, 0, 0, 0, false, false, why);
+        }
     }
 
-    private Outcome search(Query q, String mode, boolean past) {
+    static final int BUDGET_MS = 500;
+
+    /** A lane's answer, its route and how long its statements took (unpadded). */
+    record Lane<T>(T value, String route, double ms) {
+    }
+
+    private Outcome search(Query q, String mode, boolean past, boolean embed) throws Exception {
         long t0 = System.nanoTime();
         Map<String, Set<String>> terms = terms(q.text());
         Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
-        KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), past ? asOf : null, past ? asOf : null);
-        if (past && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
-            return new Outcome((System.nanoTime() - t0) / 1e6, 0, 0, 0, false, true, null);
+        KeywordSearch.Scope asked = new KeywordSearch.Scope(q.nodes(), past ? asOf : null, past ? asOf : null);
+        if (past && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
+            return new Outcome((System.nanoTime() - t0) / 1e6, -1, -1, -1, null, null, 0, 0, 0, 0, false, true, null);
         }
-        KeywordSearch.Ranked words = !mode.equals("meaning") ? read(c -> KeywordSearch.rank(c, scope, terms, stats::get)) : new KeywordSearch.Ranked(List.of(), false);
-        List<Long> near = !mode.equals("words") ? read(c -> KeywordSearch.nearest(c, scope, q.vector(), model.id())) : List.of();
-        List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(2, near),
-                new Fuser.Ranking(1, List.of())));
+        KeywordSearch.Scope scope = past ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : asked;
+        java.util.concurrent.FutureTask<Lane<List<Long>>> meaning = null;
+        double[] embedMs = {-1};
+        if (!mode.equals("words")) {
+            meaning = new java.util.concurrent.FutureTask<>(() -> {
+                if (embed) {                                       // the real worker's time; the corpus's own vector is searched with
+                    long e = System.nanoTime();
+                    vectors.of(q.text(), model);
+                    embedMs[0] = (System.nanoTime() - e) / 1e6;
+                }
+                return lane(c -> {
+                    MeaningLane.Near near = MeaningLane.search(c, scope, q.vector(), model.id());
+                    return new Lane<>(near.ids(), near.route().label, 0);
+                });
+            });
+            Thread.ofVirtual().start(meaning);
+        }
+        java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
+        if (!mode.equals("meaning")) {
+            words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
+                WordsLane.Route route = WordsLane.route(c, scope, WordsLane.MOST_SCOPE);
+                return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
+            }));
+            Thread.ofVirtual().start(words);
+        }
+        Lane<KeywordSearch.Ranked> w = words == null ? null : words.get();
+        Lane<List<Long>> m = meaning == null ? null : meaning.get();
+        int late = (w != null && w.ms() > BUDGET_MS ? 1 : 0) + (m != null && m.ms() > BUDGET_MS ? 1 : 0);
+        List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, w == null ? List.of() : w.value().hits().stream().map(Bm25.Hit::id).toList()),
+                new Fuser.Ranking(2, m == null ? List.of() : m.value()), new Fuser.Ranking(1, List.of())));
         long[] dec = new long[2];
         int hits = collect(ranked, scope, terms, dec);
-        return new Outcome((System.nanoTime() - t0) / 1e6, dec[0] / 1e6, (int) dec[1], hits, words.cut(), false, null);
+        return new Outcome((System.nanoTime() - t0) / 1e6, w == null ? -1 : w.ms(), m == null ? -1 : m.ms(), embedMs[0], w == null ? null : w.route(),
+                m == null ? null : m.route(), late, dec[0] / 1e6, (int) dec[1], hits, w != null && w.value().cut(), false, null);
     }
 
-    /** LibrarySearch.collect: confirms in pages of 200 until 10 are shown, three at most from one Edition; opens sealed passages. */
+    /** One lane's statements in one transaction, timed, then padded to the step as LibrarySearch pads them. */
+    private <T> Lane<T> lane(Jdbc.Work<Lane<T>> work) {
+        long[] t0 = new long[1];
+        Lane<T> out = Jdbc.tx(ds, c -> {
+            try (Statement st = c.createStatement()) {
+                st.execute("SET LOCAL statement_timeout = '10s'");
+            }
+            t0[0] = System.nanoTime();
+            return work.run(c);
+        });
+        double ms = (System.nanoTime() - t0[0]) / 1e6;
+        Pad.to(t0[0]);
+        return new Lane<>(out.value(), out.route(), ms);
+    }
+
+    /** LibrarySearch.collect: confirms a first page, then pages of 200, until 10 are shown, three at most from one Edition; opens sealed passages. */
     private int collect(List<Fuser.Fused> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, long[] dec) {
         Map<UUID, Integer> of = new HashMap<>();
         int hits = 0;
-        for (int from = 0; from < ranked.size(); from += 200) {
-            List<Long> ids = ranked.subList(from, Math.min(ranked.size(), from + 200)).stream().map(Fuser.Fused::id).toList();
+        for (int from = 0, page = LibrarySearch.firstPage(LIMIT); from < ranked.size(); from += page, page = LibrarySearch.PAGE) {
+            List<Long> ids = ranked.subList(from, Math.min(ranked.size(), from + page)).stream().map(Fuser.Fused::id).toList();
             Map<Long, KeywordSearch.Passage> seen = read(c -> KeywordSearch.confirm(c, scope, ids));
             for (long id : ids) {
                 KeywordSearch.Passage k = seen.get(id);
@@ -725,133 +798,245 @@ class SearchBenchRun {
 
     // ---------------------------------------------------------------------------------------------------------------------------- measure
 
+    /** The as-of classes, by documents in scope: 1, 6 and 25 Stacks of 80 documents (the cap is 2,000); the 10% class is refused. */
+    static final List<String> AS_OF_CLASSES = List.of("asof-80-docs", "asof-480-docs", "asof-2000-docs", "10%");
+
     private void measure(Map<String, Object> st) throws Exception {
-        int clients = num("clients", 8), n = num("queries", 300), nPast = num("asof-queries", 60), nRecall = num("recall-queries", 30);
-        ExecutorService pool = Executors.newFixedThreadPool(clients);
+        int n = num("queries", 400), nPast = num("asof-queries", 60), nRecall = num("recall-queries", 50), nSweep = num("sweep-queries", 40);
+        int[] clientCounts = Arrays.stream(opt("clients", "8,24").split(",")).mapToInt(Integer::parseInt).toArray();
         SplittableRandom r = new SplittableRandom(st.get("passages").hashCode());
-        // warm the caches: a pass over every class and mode, not counted
-        say("warm-up");
-        run(pool, r, "whole", "fused", false, 4 * clients);
-        for (String cls : CLASSES) {
-            run(pool, r, cls, "fused", false, 2 * clients);
+        String endpoint = opt("embed-endpoint", "");
+        if (!endpoint.isEmpty()) {
+            vectors = new QueryVectors(new EmbedSettings(endpoint, 4, java.time.Duration.ofSeconds(30), 1, java.time.Duration.ofMillis(200), 8));
         }
         Map<String, Object> routes = new LinkedHashMap<>();
         for (String cls : CLASSES) {
             Query q = query(cls, r);
-            List<Object> args = new ArrayList<>();
-            long inScope = Jdbc.tx(ds, c -> {
-                StringBuilder sql = new StringBuilder("SELECT count(*) FROM (SELECT 1 FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE "
-                        + "(i.window_to IS NULL OR i.window_to > now()) AND i.model_id = ? AND (");
-                q.nodes().allowed().forEach(x -> args.add(x.ltree()));
-                sql.append(String.join(" OR ", q.nodes().allowed().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
-                if (!q.nodes().denied().isEmpty()) {
-                    q.nodes().denied().forEach(x -> args.add(x.ltree()));
-                    sql.append(" AND NOT (").append(String.join(" OR ", q.nodes().denied().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
-                }
-                sql.append(" LIMIT 20000000) x");
-                try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
-                    ps.setString(1, MODEL);
-                    for (int i = 0; i < args.size(); i++) {
-                        ps.setObject(i + 2, args.get(i));
-                    }
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        return rs.getLong(1);
-                    }
-                }
-            });
-            routes.put(cls, Map.of("inScopePassages", inScope, "vectorRoute", inScope <= KeywordSearch.MOST_EXACT ? "exact" : "filtered HNSW (iterative relaxed_order)"));
+            KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), null, null);
+            routes.put(cls, Jdbc.tx(ds, c -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("inScopePassages", ScopeDocs.passages(c, q.nodes(), 100_000_000));
+                m.put("wordsRoute", WordsLane.route(c, scope, WordsLane.MOST_SCOPE).name().toLowerCase());
+                m.put("meaningRoute", MeaningLane.route(c, scope, MeaningLane.MOST_EXACT).label);
+                return m;
+            }));
         }
         st.put("routes", routes);
-        Map<String, Object> now = new LinkedHashMap<>(), past = new LinkedHashMap<>(), decrypt = new LinkedHashMap<>();
-        List<Double> allDecrypt = new ArrayList<>();
-        for (boolean p : new boolean[] {false, true}) {
+        Map<String, Object> byClients = new LinkedHashMap<>();
+        st.put("now", byClients);
+        for (int clients : clientCounts) {
+            ExecutorService pool = Executors.newFixedThreadPool(clients);
+            say("warm-up, " + clients + " clients");
+            run(pool, r, "whole", "fused", false, 4 * clients, false);
+            for (String cls : CLASSES) {
+                run(pool, r, cls, "fused", false, 2 * clients, false);
+            }
+            Map<String, Object> now = new LinkedHashMap<>();
+            byClients.put(clients + " clients", now);
             for (String cls : CLASSES) {
                 for (String mode : MODES) {
-                        say((p ? "as-of " : "now ") + cls + " " + mode + " at " + Math.round(minutes()) + " min");
-                    int want = p ? nPast : n;
-                    List<Outcome> os = run(pool, r, cls, mode, p, Math.min(40, want));
-                    // a slow cell (median over a second) stops at 40 searches, so the time goes to the larger stages
-                    if (want > 40 && os.stream().mapToDouble(Outcome::ms).sorted().skip(20).findFirst().orElse(0) < 1_000) {
-                        os.addAll(run(pool, r, cls, mode, p, want - 40));
-                    }
-                    Map<String, Object> m = new LinkedHashMap<>(Stats.of(os.stream().filter(o -> !o.refused() && o.failed() == null).map(Outcome::ms).toList()));
-                    long failed = os.stream().filter(o -> o.failed() != null).count();
-                    if (failed > 0) {
-                        m.put("failed", failed);
-                        m.put("failedExample", os.stream().filter(o -> o.failed() != null).findFirst().get().failed());
-                    }
-                    long refused = os.stream().filter(Outcome::refused).count();
-                    if (refused > 0) {
-                        m.put("refusedOver50kDocuments", refused);
-                    }
-                    m.put("meanHits", round(os.stream().mapToInt(Outcome::hits).average().orElse(0)));
-                    if (!mode.equals("meaning")) {
-                        m.put("wordsCut", os.stream().filter(Outcome::cut).count());
-                    }
-                    os.stream().filter(o -> o.sealedHits() > 0).forEach(o -> allDecrypt.add(o.decryptMs()));
-                    ((Map<String, Object>) (p ? past : now).computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, m);
-                    if (minutes() > num("minutes", 130) + 10) {
-                        throw new IllegalStateException("past the time budget while measuring");
-                    }
+                    say("now " + cls + " " + mode + ", " + clients + " clients, at " + Math.round(minutes()) + " min");
+                    ((Map<String, Object>) now.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, false, n, false));
+                    budget();
+                }
+                if (vectors != null && clients == clientCounts[0]) {
+                    ((Map<String, Object>) now.get(cls)).put("fused end to end", cell(pool, r, cls, "fused", false, n, true));
                 }
             }
+            if (clients == clientCounts[0]) {
+                Map<String, Object> past = new LinkedHashMap<>();
+                for (String cls : AS_OF_CLASSES) {
+                    for (String mode : MODES) {
+                        say("as-of " + cls + " " + mode + " at " + Math.round(minutes()) + " min");
+                        ((Map<String, Object>) past.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, true, nPast, false));
+                        budget();
+                    }
+                }
+                st.put("asOf", past);
+                st.put("routeSweep", sweep(pool, r, nSweep));
+            }
+            pool.shutdown();
         }
-        st.put("now", now);
-        st.put("asOf", past);
-        decrypt.put("perQueryWithSealedHits", Stats.of(allDecrypt));
-        st.put("decryptSnippets", decrypt);
+        if (vectors != null) {
+            say("query embedding");
+            List<Double> e = new ArrayList<>();
+            for (int i = 0; i < num("embed-queries", 200); i++) {
+                long t = System.nanoTime();
+                vectors.of(query("whole", r).text(), model);
+                e.add((System.nanoTime() - t) / 1e6);
+            }
+            st.put("queryEmbedding", Stats.of(e));
+        } else {
+            st.put("queryEmbedding", "not measured: pass --embed-endpoint host:port of a running worker");
+        }
         say("recall");
         Map<String, Object> recall = new LinkedHashMap<>();
         for (String cls : CLASSES) {
-            double sum = 0;
+            double[] sum = new double[2];
+            int[] depths = {400, MeaningLane.RERANK};
             for (int i = 0; i < nRecall; i++) {
                 Query q = query(cls, r);
                 KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), null, null);
-                List<Long> got = read(c -> KeywordSearch.nearest(c, scope, q.vector(), model.id()));
-                // the reference: every in-scope passage's distance, over the narrow chunk_vectors table (chunk ids are card * 100 + ordinal + 1, and
-                // the documents' current Editions are cards 20,000 to 99,999), so the whole-Library reference does not read chunk_index's wide rows
-                List<Long> exact = Jdbc.tx(ds, c -> {
-                    try (Statement s = c.createStatement()) {
-                        s.execute("SET LOCAL statement_timeout = 0; SET LOCAL max_parallel_workers_per_gather = 12");
-                    }
-                    List<Object> args = new ArrayList<>();
-                    StringBuilder sql = new StringBuilder("SELECT v.chunk_id FROM chunk_vectors v JOIN (SELECT bv.idx FROM bench_volumes bv JOIN library_nodes n "
-                            + "ON n.node_id = bv.node_id WHERE (");
-                    q.nodes().allowed().forEach(x -> args.add(x.ltree()));
-                    sql.append(String.join(" OR ", q.nodes().allowed().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
-                    if (!q.nodes().denied().isEmpty()) {
-                        q.nodes().denied().forEach(x -> args.add(x.ltree()));
-                        sql.append(" AND NOT (").append(String.join(" OR ", q.nodes().denied().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
-                    }
-                    sql.append(") s ON s.idx = ((v.chunk_id - 1) / 100) % ").append(VOLUMES).append(" WHERE (v.chunk_id - 1) / 100 >= ").append(EDITIONS - VOLUMES)
-                            .append(" ORDER BY (v.embedding <#> ?::halfvec) + 0, v.chunk_id LIMIT 10");
-                    try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
-                        int p = 1;
-                        for (Object x : args) {
-                            ps.setObject(p++, x);
-                        }
-                        ps.setString(p, q.vector());
-                        List<Long> out = new ArrayList<>();
-                        try (ResultSet rs = ps.executeQuery()) {
-                            while (rs.next()) {
-                                out.add(rs.getLong(1));
-                            }
-                        }
-                        return out;
-                    }
-                });
-                Set<Long> top = new HashSet<>(exact.subList(0, Math.min(10, exact.size())));
-                long found = got.subList(0, Math.min(10, got.size())).stream().filter(top::contains).count();
-                sum += top.isEmpty() ? 1 : found / (double) top.size();
+                Set<Long> top = new HashSet<>(exact(q));
+                for (int d = 0; d < depths.length; d++) {
+                    int depth = depths[d];
+                    List<Long> got = read(c -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.route(c, scope, MeaningLane.MOST_EXACT), depth));
+                    long found = got.subList(0, Math.min(10, got.size())).stream().filter(top::contains).count();
+                    sum[d] += top.isEmpty() ? 1 : found / (double) top.size();
+                }
             }
-            recall.put(cls, Math.round(sum / nRecall * 1000) / 1000.0);
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (int d = 0; d < depths.length; d++) {
+                m.put("rerank" + depths[d], Math.round(sum[d] / nRecall * 1000) / 1000.0);
+            }
+            recall.put(cls, m);
         }
         st.put("recallAt10", recall);
-        pool.shutdown();
     }
 
-    private List<Outcome> run(ExecutorService pool, SplittableRandom r, String cls, String mode, boolean past, int n) throws Exception {
+    private void budget() {
+        if (minutes() > num("minutes", 130) + 10) {
+            throw new IllegalStateException("past the time budget while measuring");
+        }
+    }
+
+    private QueryVectors vectors;
+
+    /** One cell: a slow cell (median over a second) stops at 40 searches, so the time goes to the larger stages. */
+    private Map<String, Object> cell(ExecutorService pool, SplittableRandom r, String cls, String mode, boolean past, int want, boolean embed) throws Exception {
+        List<Outcome> os = run(pool, r, cls, mode, past, Math.min(40, want), embed);
+        if (want > 40 && os.stream().mapToDouble(Outcome::ms).sorted().skip(20).findFirst().orElse(0) < 1_000) {
+            os.addAll(run(pool, r, cls, mode, past, want - 40, embed));
+        }
+        List<Outcome> ok = os.stream().filter(o -> !o.refused() && o.failed() == null).toList();
+        Map<String, Object> m = new LinkedHashMap<>(Stats.of(ok.stream().map(Outcome::ms).toList()));
+        if (!mode.equals("meaning")) {
+            m.put("wordsLane", Stats.of(ok.stream().map(Outcome::wordsMs).toList()));
+            m.put("wordsRoutes", counts(ok.stream().map(Outcome::wordsRoute).toList()));
+            m.put("wordsCut", ok.stream().filter(Outcome::cut).count());
+        }
+        if (!mode.equals("words")) {
+            m.put("meaningLane", Stats.of(ok.stream().map(Outcome::meaningMs).toList()));
+            m.put("meaningRoutes", counts(ok.stream().map(Outcome::meaningRoute).toList()));
+        }
+        if (embed) {
+            m.put("queryEmbedding", Stats.of(ok.stream().map(Outcome::embedMs).toList()));
+        }
+        m.put("searchesWithALateLane", ok.stream().filter(o -> o.late() > 0).count());
+        long failed = os.stream().filter(o -> o.failed() != null).count();
+        if (failed > 0) {
+            m.put("failed", failed);
+            m.put("failedExample", os.stream().filter(o -> o.failed() != null).findFirst().get().failed());
+        }
+        long refused = os.stream().filter(Outcome::refused).count();
+        if (refused > 0) {
+            m.put("refusedOverTheCap", refused);
+        }
+        m.put("meanHits", round(os.stream().mapToInt(Outcome::hits).average().orElse(0)));
+        List<Double> dec = ok.stream().filter(o -> o.sealedHits() > 0).map(Outcome::decryptMs).toList();
+        if (!dec.isEmpty()) {
+            m.put("decryptSnippets", Stats.of(dec));
+        }
+        return m;
+    }
+
+    static Map<String, Long> counts(List<String> xs) {
+        Map<String, Long> m = new java.util.TreeMap<>();
+        xs.forEach(x -> m.merge(String.valueOf(x), 1L, Long::sum));
+        return m;
+    }
+
+    /**
+     * Each route forced in each class, its lane alone (unpadded), to find where it crosses 200 ms: words "scope" up to 1M passages in scope and
+     * "stop"; meaning "exact" up to 3M and "filtered". The thresholds (WordsLane.MOST_SCOPE, MeaningLane.MOST_EXACT) are set from it.
+     */
+    private Map<String, Object> sweep(ExecutorService pool, SplittableRandom r, int n) throws Exception {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String cls : CLASSES) {
+            Query probe = query(cls, r);
+            long inScope = Jdbc.tx(ds, c -> ScopeDocs.passages(c, probe.nodes(), 100_000_000));
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("inScopePassages", inScope);
+            List<String> forced = new ArrayList<>(List.of("words stop", "meaning filtered"));
+            if (inScope <= 1_000_000) {
+                forced.add("words scope");
+            }
+            if (inScope <= 3_000_000) {
+                forced.add("meaning exact");
+            }
+            for (String route : forced) {
+                say("sweep " + cls + " " + route);
+                List<Future<Double>> fs = new ArrayList<>();
+                for (int i = 0; i < n; i++) {
+                    Query q = query(cls, r);
+                    KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), null, null);
+                    Map<String, Set<String>> terms = terms(q.text());
+                    Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
+                    fs.add(pool.submit(() -> {
+                        long t = System.nanoTime();
+                        read(c -> switch (route) {
+                            case "words stop" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST);
+                            case "words scope" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.SCOPE, KeywordSearch.MOST);
+                            case "meaning exact" -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.EXACT, MeaningLane.RERANK);
+                            default -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.FILTERED, MeaningLane.RERANK);
+                        });
+                        return (System.nanoTime() - t) / 1e6;
+                    }));
+                }
+                List<Double> ms = new ArrayList<>();
+                for (Future<Double> f : fs) {
+                    try {
+                        ms.add(f.get());
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        ms.add(10_000.0);                          // the statement timeout
+                    }
+                }
+                m.put(route, Stats.of(ms));
+                budget();
+            }
+            out.put(cls, m);
+        }
+        return out;
+    }
+
+    /**
+     * The reference for recall: every in-scope passage's distance, over the narrow chunk_vectors table (chunk ids are card * 100 + ordinal + 1,
+     * and the documents' current Editions are cards 20,000 to 99,999), so the whole-Library reference does not read chunk_index's wide rows.
+     */
+    private List<Long> exact(Query q) {
+        return Jdbc.tx(ds, c -> {
+            try (Statement s = c.createStatement()) {
+                s.execute("SET LOCAL statement_timeout = 0; SET LOCAL max_parallel_workers_per_gather = 12");
+            }
+            List<Object> args = new ArrayList<>();
+            StringBuilder sql = new StringBuilder("SELECT v.chunk_id FROM chunk_vectors v JOIN (SELECT bv.idx FROM bench_volumes bv JOIN library_nodes n "
+                    + "ON n.node_id = bv.node_id WHERE (");
+            q.nodes().allowed().forEach(x -> args.add(x.ltree()));
+            sql.append(String.join(" OR ", q.nodes().allowed().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
+            if (!q.nodes().denied().isEmpty()) {
+                q.nodes().denied().forEach(x -> args.add(x.ltree()));
+                sql.append(" AND NOT (").append(String.join(" OR ", q.nodes().denied().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
+            }
+            sql.append(") s ON s.idx = ((v.chunk_id - 1) / 100) % ").append(VOLUMES).append(" WHERE (v.chunk_id - 1) / 100 >= ").append(EDITIONS - VOLUMES)
+                    .append(" ORDER BY (v.embedding <#> ?::halfvec) + 0, v.chunk_id LIMIT 10");
+            try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+                int p = 1;
+                for (Object x : args) {
+                    ps.setObject(p++, x);
+                }
+                ps.setString(p, q.vector());
+                List<Long> out = new ArrayList<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getLong(1));
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
+    private List<Outcome> run(ExecutorService pool, SplittableRandom r, String cls, String mode, boolean past, int n, boolean embed) throws Exception {
         List<Query> qs = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             qs.add(query(cls, r));
@@ -861,9 +1046,9 @@ class SearchBenchRun {
             fs.add(pool.submit(() -> {
                 long t0 = System.nanoTime();
                 try {
-                    return search(q, mode, past);
-                } catch (RuntimeException e) {            // the 10 s statement timeout, as a reader would get it
-                    return new Outcome((System.nanoTime() - t0) / 1e6, 0, 0, 0, false, false, String.valueOf(e.getMessage()));
+                    return search(q, mode, past, embed);
+                } catch (Exception e) {                          // the 10 s statement timeout, as a reader would get it
+                    return Outcome.failed((System.nanoTime() - t0) / 1e6, String.valueOf(e.getMessage()));
                 }
             }));
         }

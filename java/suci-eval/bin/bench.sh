@@ -9,6 +9,9 @@
 #   suci-eval/bin/bench.sh --search --db-url jdbc:postgresql://localhost:15499/postgres --stages 1000000,3000000,10000000 --minutes 130
 #       search at scale (S11, contract section 9): runs suci-app's SearchBenchRun (the search code is package-private there); a bench container of
 #       suci-platform/postgres:17 with shared_buffers 12GB; writes ~/suci-bench-scratch/s11-bench/search-bench.json unless --out is given.
+#       S11 speed options: --clients 8,24 (one run per count; as of and the route sweep at the first) --queries 400 (per cell) --asof-queries 60
+#       --recall-queries 50 (re-rank 400 and 1,000) --sweep-queries 40 (each route forced per class) --embed-endpoint host:port (a running worker:
+#       the query embedding apart and a fused end-to-end row; without it, not measured).
 #
 # The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
 # MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.

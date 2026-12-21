@@ -366,7 +366,9 @@ class EmbedServerTest {
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
             c.setAutoCommit(false);
             c.createStatement().execute("SET search_path = suci, public");
-            List<Long> exact = KeywordSearch.nearest(c, scope, asked, "multilingual-e5-small"), index = KeywordSearch.nearest(c, scope, asked, "multilingual-e5-small", 0);
+            assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope, MeaningLane.MOST_EXACT), "a small scope is searched exactly, over bits");
+            List<Long> exact = MeaningLane.nearest(c, scope, asked, "multilingual-e5-small"),
+                    index = MeaningLane.nearest(c, scope, asked, "multilingual-e5-small", MeaningLane.Route.FILTERED, MeaningLane.RERANK);
             assertEquals(exact.getFirst(), index.getFirst(), "the index's route finds the nearest one too, in the same scope");
             assertTrue(exact.containsAll(index), exact + " " + index);
         }

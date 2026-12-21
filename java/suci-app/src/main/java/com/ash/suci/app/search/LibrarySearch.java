@@ -43,6 +43,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.springframework.stereotype.Component;
 
@@ -60,7 +62,7 @@ public class LibrarySearch {
     static final String WORDS = "lexical", MEANING = "vector", CONCEPTS = "graph";
     /** In the order their lists are fused. */
     static final List<String> MODES = List.of(WORDS, MEANING, CONCEPTS);
-    static final int SNIPPET = 320, AT_ONCE = 4;
+    static final int SNIPPET = 320, AT_ONCE = 4, PAGE = 200;
     private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LibrarySearch.class);
@@ -76,13 +78,23 @@ public class LibrarySearch {
     private final String nodeId;
     /** How long the graph may take ({@code suci.search.concept-wait-millis}); a reader is waiting. */
     private final int conceptWait;
+    /**
+     * How long a lane's statements may take in a search of now ({@code suci.search.lane-budget-millis}), from its first statement: a safety net
+     * (S11 speed §7), not the way to be fast. A lane past it is left out of the answer and named in {@code late}.
+     */
+    private final int laneBudget;
 
     public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
-            SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait) {
+            SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait,
+            @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget) {
         if (conceptWait < 10 || conceptWait > 5_000) {
             throw new IllegalArgumentException("suci.search.concept-wait-millis must be between 10 and 5000: " + conceptWait);
         }
+        if (laneBudget < 50 || laneBudget > 10_000) {
+            throw new IllegalArgumentException("suci.search.lane-budget-millis must be between 50 and 10000: " + laneBudget);
+        }
         this.conceptWait = conceptWait;
+        this.laneBudget = laneBudget;
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
@@ -158,47 +170,55 @@ public class LibrarySearch {
         List<Map<String, Object>> hits = new ArrayList<>();
         boolean truncated = false;
         String model = null;
+        List<String> late = new ArrayList<>();
         if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
-            KeywordSearch.Scope scope = new KeywordSearch.Scope(nodes.get(), asOf ? validAt : null, asOf ? knownAt : null);
-            if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
+            KeywordSearch.Scope asked = new KeywordSearch.Scope(nodes.get(), asOf ? validAt : null, asOf ? knownAt : null);
+            if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
-            Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
-            // the graph is asked while the words are ranked, and waited for only as long as a reader should wait
-            FutureTask<Set<String>> graph = new FutureTask<>(() -> named.isEmpty() ? Set.<String>of() : concepts.near(who, named, validAt, knownAt, conceptWait));
-            Thread.ofVirtual().name("suci-search-concepts").start(graph);
-            KeywordSearch.Ranked words = modes.contains(WORDS) ? read(c -> KeywordSearch.rank(c, scope, terms, stats::get))
-                    : new KeywordSearch.Ranked(List.of(), false);
-            List<Long> near = List.of();
-            if (modes.contains(MEANING) && vectors.on()) {
+            // as of a time, the scope's documents are mapped to their Editions once, and every lane reads those Editions' passages
+            KeywordSearch.Scope scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : asked;
+            // the lanes run side by side, each on its own connection: the query's embedding first, as it takes longest to start
+            boolean byMeaning = modes.contains(MEANING) && vectors.on();
+            Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, lane -> {
                 PgVectors.Model m = Jdbc.tx(ds, PgVectors::model);
                 Optional<String> vector = vectors.of(query, m);
-                if (vector.isPresent()) {
-                    near = read(c -> KeywordSearch.nearest(c, scope, vector.get(), m.id()));
-                    model = m.id();
-                }
-            }
-            List<Long> about = List.of();
-            if (!named.isEmpty()) {
+                return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id())), m.id());
+            }) : null;
+            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) ? lane(WORDS, asOf, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
+                    : null;
+            Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
+            AtomicBoolean conceptsCut = new AtomicBoolean();
+            Lane<List<Long>> about = named.isEmpty() ? null : lane(CONCEPTS, asOf, lane -> {
+                // the graph is asked first, and waited for only as long as a reader should wait
+                FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, validAt, knownAt, conceptWait));
+                Thread.ofVirtual().name("suci-search-graph").start(graph);
                 Set<String> beside;
                 try {
                     beside = graph.get(conceptWait, TimeUnit.MILLISECONDS);
                 } catch (TimeoutException | ExecutionException e) {
                     graph.cancel(true);
                     beside = Set.of();
-                    detail.put("conceptsCut", true);
+                    conceptsCut.set(true);
                     LOG.info("Search: the concepts' neighbours were not ready in time, so the asked concepts alone were used");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("interrupted", e);
                 }
-                Set<String> near2 = beside;
-                about = read(c -> KeywordSearch.about(c, scope, named, near2));
+                Set<String> near = beside;
+                return lane.read(c -> KeywordSearch.about(c, scope, named, near));
+            });
+            KeywordSearch.Ranked ranked = words == null ? null : words.await(late);
+            ByMeaning near = meaning == null ? null : meaning.await(late);
+            List<Long> concept = about == null ? null : about.await(late);
+            if (concept != null && conceptsCut.get()) {
+                detail.put("conceptsCut", true);
+            }
+            List<Bm25.Hit> wordHits = ranked == null ? List.of() : ranked.hits();
+            if (near != null) {
+                model = near.model();
             }
             // a concept counts half: it says what a passage is about, not that it answers
-            List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(2, near),
-                    new Fuser.Ranking(1, about)));
-            truncated = collect(ranked, scope, terms, limit, perEdition, hits) || words.cut();
+            List<Fuser.Fused> fused = Fuser.fuse(List.of(new Fuser.Ranking(2, wordHits.stream().map(Bm25.Hit::id).toList()),
+                    new Fuser.Ranking(2, near == null ? List.of() : near.ids()), new Fuser.Ranking(1, concept == null ? List.of() : concept)));
+            truncated = collect(fused, scope, terms, limit, perEdition, hits) || ranked != null && ranked.cut();
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("hits", hits);
@@ -207,17 +227,26 @@ public class LibrarySearch {
         out.put("knownAt", knownAt.toString());
         out.put("statsVersion", stats.values().iterator().next().version());
         out.put("embedModel", model);                                 // null: searched by words alone
+        if (!late.isEmpty()) {                                        // a lane past its budget was left out, and is named
+            out.put("late", late);
+            detail.put("late", late);
+        }
         detail.put("hits", hits.size());
         detail.put("truncated", truncated);
         write(who, reader, target, "ALLOWED", detail);
         return out;
     }
 
+    /** The first page confirmed: enough for the limit when most proposals are shown (S11 speed §7); then pages of {@link #PAGE}. */
+    static int firstPage(int limit) {
+        return Math.max(30, 3 * limit);
+    }
+
     /** Confirms the ranked passages in order until {@code limit} are shown; returns whether another one could have been. */
     private boolean collect(List<Fuser.Fused> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
         Map<UUID, Integer> of = new HashMap<>();
-        for (int from = 0; from < ranked.size(); from += 200) {
-            List<Fuser.Fused> some = ranked.subList(from, Math.min(ranked.size(), from + 200));
+        for (int from = 0, page = firstPage(limit); from < ranked.size(); from += page, page = PAGE) {
+            List<Fuser.Fused> some = ranked.subList(from, Math.min(ranked.size(), from + page));
             List<Long> ids = some.stream().map(Fuser.Fused::id).toList();
             Map<Long, KeywordSearch.Passage> seen = read(c -> KeywordSearch.confirm(c, scope, ids));
             for (Fuser.Fused f : some) {
@@ -320,6 +349,96 @@ public class LibrarySearch {
             }
             return work.run(c);
         });
+    }
+
+    /** The meaning lane's answer: the nearest passages, and the model they were searched with (null: the worker gave no vector). */
+    record ByMeaning(List<Long> ids, String model) {
+    }
+
+    @FunctionalInterface
+    interface LaneWork<T> {
+        T run(Lane<T> lane) throws Exception;
+    }
+
+    /**
+     * One lane of a search, on its own virtual thread and connection. In a search of now its statements have {@link #laneBudget} from the first
+     * one (the query's embedding and the graph wait apart); one still running then is cut off by the database, and the lane left out.
+     */
+    final class Lane<T> {
+        final String name;
+        final boolean budgeted;
+        /** When the lane's first statement started ({@code nanoTime}); 0 before. */
+        final AtomicLong from = new AtomicLong();
+        final FutureTask<T> task;
+
+        Lane(String name, boolean budgeted, LaneWork<T> work) {
+            this.name = name;
+            this.budgeted = budgeted;
+            this.task = new FutureTask<>(() -> work.run(this));
+        }
+
+        /** Its answer, or null when it was late: then it is named in {@code late}. */
+        T await(List<String> late) {
+            try {
+                while (true) {
+                    long started = from.get();
+                    if (!budgeted) {
+                        return task.get();
+                    }
+                    long left = started == 0 ? TimeUnit.MILLISECONDS.toNanos(5) : started + TimeUnit.MILLISECONDS.toNanos(laneBudget + Pad.STEP_MILLIS) - System.nanoTime();
+                    if (started != 0 && left <= 0 && !task.isDone()) {
+                        task.cancel(false);                           // its statement is cut off by its own timeout; nothing waits for it
+                        late.add(name);
+                        return null;
+                    }
+                    try {
+                        return task.get(Math.max(0, left), TimeUnit.NANOSECONDS);
+                    } catch (TimeoutException e) {
+                        // look again: not started yet, or past the budget now
+                    }
+                }
+            } catch (ExecutionException e) {
+                if (budgeted && cancelled(e.getCause())) {
+                    late.add(name);
+                    return null;
+                }
+                throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted", e);
+            }
+        }
+
+        /** {@code work} in one transaction, its statements limited to what is left of the lane's budget in a search of now. */
+        <R> R read(Jdbc.Work<R> work) {
+            long[] t0 = new long[1];
+            R out = Jdbc.tx(ds, c -> {
+                try (Statement st = c.createStatement()) {
+                    st.execute("SET LOCAL statement_timeout = '" + (budgeted ? laneBudget + "ms" : "10s") + "'");
+                }
+                t0[0] = System.nanoTime();
+                from.compareAndSet(0, t0[0]);
+                return work.run(c);
+            });
+            Pad.to(t0[0]);                                            // the lane's time shows only its step, its connection given back
+            return out;
+        }
+    }
+
+    private <T> Lane<T> lane(String name, boolean asOf, LaneWork<T> work) {
+        Lane<T> lane = new Lane<>(name, !asOf, work);
+        Thread.ofVirtual().name("suci-search-" + name).start(lane.task);
+        return lane;
+    }
+
+    /** Whether the database cut the statement off at its timeout (SQLSTATE 57014). */
+    private static boolean cancelled(Throwable t) {
+        for (; t != null; t = t.getCause()) {
+            if (t instanceof SQLException q && "57014".equals(q.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -11,7 +11,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,18 +28,36 @@ import java.util.stream.Collectors;
  * Search by words, by meaning and by concept in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
  * the scope is in the statement that finds them, and the weights are frozen ({@link Bm25}). What is found is only a proposal: {@link #confirm}
  * reads the passages themselves in one statement that applies the scope and the publication rule again, and only that is shown.
+ * Searching by words is {@link WordsLane}'s and by meaning {@link MeaningLane}'s (S11 search speed); {@link #rank} stays as the reference their
+ * tests compare with.
  */
 final class KeywordSearch {
 
     /** At most this many passages are ranked. Past it the query's rarest terms choose which, and the answer says it was cut. */
     static final int MOST = 5_000;
-    /** An as-of search asks the publication rule of every document in scope. */
-    static final int MOST_VOLUMES_AS_OF = 50_000;
+    /**
+     * An as-of search asks the publication rule of every document in scope (S11 speed §7: 2,000 until the bench sets the largest size with p95
+     * under 3 s).
+     */
+    static final int MOST_VOLUMES_AS_OF = 2_000;
+    /** How many passages a lane proposes by concept. */
+    static final int NEAREST = 100;
 
-    /** What to search: {@code validAt} and {@code knownAt} both null for now. */
-    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt) {
+    /**
+     * What to search: {@code validAt} and {@code knownAt} both null for now. {@code editions}, as of a time only: the Editions the reader would
+     * have seen of the scope's documents ({@link #editions}), mapped once a search and shared by its lanes; null until mapped.
+     */
+    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions) {
+        Scope(SubtreeScope nodes, Instant validAt, Instant knownAt) {
+            this(nodes, validAt, knownAt, null);
+        }
+
         boolean now() {
             return validAt == null;
+        }
+
+        Scope withEditions(List<UUID> mapped) {
+            return new Scope(nodes, validAt, knownAt, List.copyOf(mapped));
         }
     }
 
@@ -125,83 +142,31 @@ final class KeywordSearch {
         }
     }
 
-    /** In a scope of up to this many passages every distance is computed; past it the index chooses which. */
-    static final int MOST_EXACT = 200_000;
-    static final int NEAREST = 100;
-
-    /**
-     * The passages in scope whose vectors are nearest to the query's, nearest first. How they are looked for is decided by the scope's own size
-     * alone, never by what is outside it.
-     */
-    static List<Long> nearest(Connection c, Scope scope, String vector, String model) throws SQLException {
-        return nearest(c, scope, vector, model, MOST_EXACT);
-    }
-
-    static List<Long> nearest(Connection c, Scope scope, String vector, String model, int mostExact) throws SQLException {
-        List<Object> args = new ArrayList<>();
-        String in = in(scope.nodes(), args);
-        String now = "FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.model_id = ? AND " + in;
-        String from = scope.now() ? now
-                : "FROM library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
-                        + " JOIN catalog_chunks k ON k.card_id = cc.card_id JOIN chunk_vectors i ON i.chunk_id = k.chunk_id WHERE n.node_type = 'VOLUME' AND i.model_id = ? AND " + in;
-        boolean exact = !scope.now() || count(c, "SELECT count(*) FROM (SELECT 1 " + now + " LIMIT " + (mostExact + 1) + ") x", model, args) <= mostExact;
-        String sql;
-        if (exact) {
-            // the + 0 keeps the planner off the approximate index, which could miss passages in a narrow scope
-            sql = "SELECT i.chunk_id " + from + " ORDER BY (i.embedding <#> ?::halfvec) + 0, i.chunk_id LIMIT " + NEAREST;
-        } else {
-            try (Statement st = c.createStatement()) {
-                st.execute("SET LOCAL hnsw.ef_search = 100; SET LOCAL hnsw.iterative_scan = 'relaxed_order'; SET LOCAL hnsw.max_scan_tuples = 20000");
-            }
-            sql = "SELECT chunk_id FROM (SELECT i.chunk_id, i.embedding <#> ?::halfvec AS far " + from + " ORDER BY far LIMIT " + NEAREST + ") x ORDER BY far + 0, chunk_id";
-        }
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int p = 1;
-            if (!exact) {
-                ps.setString(p++, vector);
-            }
-            ps.setString(p++, model);
-            for (Object a : args) {
-                ps.setObject(p++, a);
-            }
-            if (exact) {
-                ps.setString(p, vector);
-            }
-            List<Long> out = new ArrayList<>();
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(rs.getLong(1));
-                }
-            }
-            return out;
-        }
-    }
-
     /**
      * The passages in scope that name one of the concepts, whatever words they use for it: those that name an asked one first, then by how
      * often. Terms are read as recorded by {@code knownAt}.
      */
     static List<Long> about(Connection c, Scope scope, Collection<String> asked, Collection<String> near) throws SQLException {
         List<Object> args = new ArrayList<>();
-        String in = in(scope.nodes(), args);
-        String from = scope.now()
-                ? "FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id JOIN catalog_chunks k ON k.chunk_id = i.chunk_id"
-                : "FROM library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
-                        + " JOIN catalog_chunks k ON k.card_id = cc.card_id";
         String at = "split_part(substr(%s.span_ref, 6), ',', %d)::int";
-        String sql = "SELECT k.chunk_id " + from + " JOIN extractions e ON e.card_id = k.card_id AND e.tier = 1 AND e.kind = 'TERM' AND e.label = ANY (?) AND "
-                + at.formatted("e", 1) + " >= " + at.formatted("k", 1) + " AND " + at.formatted("e", 1) + " < " + at.formatted("k", 2)
-                + (scope.now() ? " WHERE (i.window_to IS NULL OR i.window_to > now()) AND " : " AND e.recorded_at <= " + ReaderSql.ts(scope.knownAt()) + " WHERE n.node_type = 'VOLUME' AND ") + in
-                + " GROUP BY k.chunk_id ORDER BY bool_or(e.label = ANY (?)) DESC, count(*) DESC, k.chunk_id LIMIT " + NEAREST;
+        String terms = " JOIN extractions e ON e.card_id = k.card_id AND e.tier = 1 AND e.kind = 'TERM' AND e.label = ANY (?) AND "
+                + at.formatted("e", 1) + " >= " + at.formatted("k", 1) + " AND " + at.formatted("e", 1) + " < " + at.formatted("k", 2);
         List<String> all = new ArrayList<>(asked);
         all.addAll(near);
+        args.add(all);
+        String sql;
+        if (scope.now()) {
+            sql = "SELECT k.chunk_id FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id JOIN catalog_chunks k ON k.chunk_id = i.chunk_id" + terms
+                    + " WHERE (i.window_to IS NULL OR i.window_to > now()) AND " + ScopeDocs.in(scope.nodes(), args);
+        } else {
+            // the Editions mapped once for the search: they are the scope's, so the scope is not asked again here
+            args.add((scope.editions() != null ? scope.editions() : editions(c, scope)).toArray(new UUID[0]));
+            sql = "SELECT k.chunk_id FROM catalog_chunks k" + terms + " AND e.recorded_at <= " + ReaderSql.ts(scope.knownAt()) + " WHERE k.card_id = ANY (?)";
+        }
+        sql += " GROUP BY k.chunk_id ORDER BY bool_or(e.label = ANY (?)) DESC, count(*) DESC, k.chunk_id LIMIT " + NEAREST;
+        args.add(new ArrayList<>(asked));
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int p = 1;
-            ps.setArray(p++, c.createArrayOf("text", all.toArray()));
-            for (Object a : args) {
-                ps.setObject(p++, a);
-            }
-            ps.setArray(p, c.createArrayOf("text", asked.toArray()));
+            bind(c, ps, args);
             List<Long> out = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -212,15 +177,39 @@ final class KeywordSearch {
         }
     }
 
-    private static int count(Connection c, String sql, String model, List<Object> args) throws SQLException {
+    /**
+     * The Editions the reader would have seen at the scope's time of each document in scope (an as-of search), in one statement; a search maps
+     * them once and its lanes read those Editions' passages.
+     */
+    static List<UUID> editions(Connection c, Scope scope) throws SQLException {
+        if (scope.now()) {
+            throw new IllegalArgumentException("a search of now reads chunk_index");
+        }
+        List<Object> args = new ArrayList<>();
+        String sql = "SELECT e FROM (SELECT " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                + " AS e FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + ScopeDocs.in(scope.nodes(), args) + ") x WHERE e IS NOT NULL ORDER BY e";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, model);
-            for (int i = 0; i < args.size(); i++) {
-                ps.setObject(i + 2, args.get(i));
-            }
+            ScopeDocs.bind(ps, 1, args);
+            List<UUID> out = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
+                while (rs.next()) {
+                    out.add(rs.getObject(1, UUID.class));
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Binds the arguments in order; a list is bound as a text array, and a {@code UUID[]} as a uuid array. */
+    private static void bind(Connection c, PreparedStatement ps, List<Object> args) throws SQLException {
+        int p = 1;
+        for (Object a : args) {
+            if (a instanceof UUID[] ids) {
+                ps.setArray(p++, c.createArrayOf("uuid", ids));
+            } else if (a instanceof List<?> l) {
+                ps.setArray(p++, c.createArrayOf("text", l.toArray()));
+            } else {
+                ps.setObject(p++, a);
             }
         }
     }

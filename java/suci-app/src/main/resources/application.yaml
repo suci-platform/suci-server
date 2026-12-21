@@ -57,7 +57,7 @@ suci:
     user: ${db.catalog.user:${SUCI_DB_USER:suci}}
     password: ${db.catalog.password:${SUCI_DB_PASSWORD:}}   # secret: secrets.ini ([db.catalog] password=...) or the environment
     password-file: ${db.catalog.password-file:${SUCI_DB_PASSWORD_FILE:}}   # a file whose first line is the password (a mounted secret)
-    pool-size: ${SUCI_DB_POOL_SIZE:10}                   # connections per node (1..500)
+    pool-size: ${SUCI_DB_POOL_SIZE:20}                   # connections per node (1..500); a search uses up to 3 at once
   lake:
     root: ${lake.editions.root:${SUCI_LAKE_ROOT:./data/lake}}   # the named lake "editions" ([lake.editions] root=): a folder, s3://, abfss://, gs://
     format: ${SUCI_LAKE_FORMAT:delta}                    # delta | iceberg
