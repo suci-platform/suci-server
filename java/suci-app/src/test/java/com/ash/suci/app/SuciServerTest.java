@@ -253,7 +253,7 @@ class SuciServerTest {
                 .andExpect(jsonPath("$.menus[*].label", hasItem("Admin")))
                 .andExpect(jsonPath("$.menus[*].label", not(hasItem("Library"))))    // administrators get no content access by default
                 .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/roles')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
-                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/access')].planned", org.hamcrest.Matchers.contains("S17")));
+                .andExpect(jsonPath("$.menus[?(@.label == 'Admin')].items[?(@.href == '/admin/access')].planned", org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
     }
 
     @Test

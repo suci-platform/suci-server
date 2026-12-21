@@ -140,7 +140,7 @@ public class LibrarySearch {
         }
         Optional<SubtreeScope> nodes = reader.blocked() ? Optional.empty()
                 : reader.rule().map(r -> new SubtreeScope(r.allowed(), r.denied())).map(s -> under == null ? s : s.under(under));
-        Bm25.Statistics stats = Bm25.uniform();
+        Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
         List<Map<String, Object>> hits = new ArrayList<>();
         boolean truncated = false;
         String model = null;
@@ -149,7 +149,7 @@ public class LibrarySearch {
             if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
-            KeywordSearch.Ranked words = modes.contains(WORDS) ? read(c -> KeywordSearch.rank(c, scope, terms, l -> stats))
+            KeywordSearch.Ranked words = modes.contains(WORDS) ? read(c -> KeywordSearch.rank(c, scope, terms, stats::get))
                     : new KeywordSearch.Ranked(List.of(), false);
             List<Long> near = List.of();
             if (modes.contains(MEANING) && vectors.on()) {
@@ -168,7 +168,7 @@ public class LibrarySearch {
         out.put("truncated", truncated);
         out.put("validAt", validAt.toString());
         out.put("knownAt", knownAt.toString());
-        out.put("statsVersion", stats.version());
+        out.put("statsVersion", stats.values().iterator().next().version());
         out.put("embedModel", model);                                 // null: searched by words alone
         detail.put("hits", hits.size());
         detail.put("truncated", truncated);

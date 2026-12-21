@@ -6,6 +6,7 @@ menus:
   - label: Library
     items:
       - {href: /stacks, icon: library, label: Stacks, note: "Browse the Directory, add nodes, upload", requires: content.read}
+      - {href: /search, icon: search, label: Search, note: "Find passages by word and by meaning", requires: content.read}
       - {href: /shelves, icon: shelf, label: Shelves, note: Focus groups across nodes and ontologies, requires: content.read, planned: S13}
       - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read, planned: S14}
       - "-"
@@ -28,13 +29,14 @@ menus:
       - {href: /admin/directory, icon: library, label: Directory, note: "Nodes, editions, windows: never what a document says", requires: directory.manage}
       - {href: /admin/people, icon: users, label: People and groups, note: "People, groups, agents and their keys", requires: role.assign}
       - {href: /admin/roles, icon: key, label: Roles, note: "Reader, writer, curator, admin at any node", requires: role.assign}
-      - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, as of when", requires: acl.manage, planned: S17}
+      - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, and why", requires: access.explain}
       - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: change.approve}
       - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage, planned: S16}
       - {href: /admin/audit, icon: audit, label: Audit log, note: "Privileged reads are flagged", requires: audit.read}
       - "-"
       - {href: /admin/cluster, icon: server, label: Cluster, note: "Servers and their readiness", requires: cluster.operate}
 tiles:
+  - {href: /search, icon: search, title: Search, text: Find a passage in what you may read., requires: content.read}
   - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read, planned: S14}
   - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read}
   - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read}

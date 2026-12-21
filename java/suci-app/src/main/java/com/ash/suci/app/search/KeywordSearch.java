@@ -134,13 +134,17 @@ final class KeywordSearch {
      * alone, never by what is outside it.
      */
     static List<Long> nearest(Connection c, Scope scope, String vector, String model) throws SQLException {
+        return nearest(c, scope, vector, model, MOST_EXACT);
+    }
+
+    static List<Long> nearest(Connection c, Scope scope, String vector, String model, int mostExact) throws SQLException {
         List<Object> args = new ArrayList<>();
         String in = in(scope.nodes(), args);
         String now = "FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.model_id = ? AND " + in;
         String from = scope.now() ? now
                 : "FROM library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
                         + " JOIN catalog_chunks k ON k.card_id = cc.card_id JOIN chunk_vectors i ON i.chunk_id = k.chunk_id WHERE n.node_type = 'VOLUME' AND i.model_id = ? AND " + in;
-        boolean exact = !scope.now() || count(c, "SELECT count(*) FROM (SELECT 1 " + now + " LIMIT " + (MOST_EXACT + 1) + ") x", model, args) <= MOST_EXACT;
+        boolean exact = !scope.now() || count(c, "SELECT count(*) FROM (SELECT 1 " + now + " LIMIT " + (mostExact + 1) + ") x", model, args) <= mostExact;
         String sql;
         if (exact) {
             // the + 0 keeps the planner off the approximate index, which could miss passages in a narrow scope

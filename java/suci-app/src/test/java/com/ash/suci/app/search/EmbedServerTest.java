@@ -92,7 +92,7 @@ class EmbedServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning")) {
+            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning", "S1", "S2", "S3", "S4", "S5", "S6")) {
                 dir.add(CallNumber.parse(volume(CREDIT, v)), NodeType.VOLUME, v);
             }
             dir.add(CallNumber.parse(volume(OPS_STACK, "Hidden")), NodeType.VOLUME, "Hidden");
@@ -103,11 +103,11 @@ class EmbedServerTest {
             PgAccessControl ac = new PgAccessControl(ds);
             Instant before = Instant.now().minusSeconds(60);
             for (String[] p : List.of(new String[] {"wes", "writer", "o=Bank"}, new String[] {"rita", "reader", RISK}, new String[] {"adam", "admin", RISK},
-                    new String[] {"cleo", "compliance-officer", "o=Bank"},
+                    new String[] {"cleo", "compliance-officer", null}, new String[] {"gita", "admin", null},
                     new String[] {"olga", "reader", OPS}, new String[] {"noah", null, null})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 if (p[1] != null) {
-                    ac.assignRole(p[0], p[1], CallNumber.parse(p[2]), before, "setup");
+                    ac.assignRole(p[0], p[1], p[2] == null ? null : CallNumber.parse(p[2]), before, "setup");
                 }
             }
         }
@@ -258,9 +258,41 @@ class EmbedServerTest {
         }
     }
 
+    org.springframework.test.web.servlet.ResultActions send(String who, String path, String body) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path).header("Authorization", bearer(who))
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    /** Six short documents have "common"; one also has a word none of the others has, once, and another has "common" often. */
+    @Test
+    void aRareWordOutweighsACommonOneOnceTwoPeopleSetTheStatistics() throws Exception {
+        java.util.Map<Integer, String> cards = new java.util.HashMap<>();
+        for (int i = 1; i <= 6; i++) {
+            String text = i == 1 ? "zebrafish appears beside one frobnicated word of the general kind and several more to make it longer" : i == 2 ? "frobnicated frobnicated frobnicated" : "frobnicated words";
+            cards.put(i, publish(volume(CREDIT, "S" + i), "# Note " + i + "\n\n" + text + "\n", true).get("cardId").asText());
+        }
+        String query = "zebrafish frobnicated";
+        JsonNode before = search("rita", query, List.of("lexical"));
+        assertEquals("none", before.get("statsVersion").asText());
+        String ask = "{\"under\":\"" + CREDIT + "\",\"reason\":\"a test\"}";
+        send("adam", "/api/v1/search/stats", ask).andExpect(status().isForbidden());
+        send("gita", "/api/v1/search/stats", ask.replace("Credit", "Nowhere")).andExpect(status().isNotFound());
+        JsonNode made = json.readTree(send("gita", "/api/v1/search/stats", ask).andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        assertEquals("none", search("rita", query, List.of("lexical")).get("statsVersion").asText(), "not before a second person agrees");
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement();
+                var rs = st.executeQuery("SELECT count(*) FILTER (WHERE term LIKE 'zebra%'), count(*) FILTER (WHERE term LIKE 'frobnic%') FROM suci.lex_stats")) {
+            rs.next();
+            assertEquals("0 1", rs.getInt(1) + " " + rs.getInt(2), "a word only one document has is not kept");
+        }
+        send("cleo", "/api/v1/admin/changes/" + made.get("changeId").asText() + "/approve", "{\"note\":\"agreed\"}").andExpect(status().isOk());
+        JsonNode after = search("rita", query, List.of("lexical"));
+        assertEquals(made.get("version").asText(), after.get("statsVersion").asText());
+        assertEquals(cards.get(1), after.get("hits").get(0).get("cardId").asText(), "the rare word decides: " + after);
+        assertEquals(6, after.get("hits").size());
+    }
+
     JsonNode search(String who, String query, List<String> modes) throws Exception {
-        return json.readTree(mvc.perform(post("/api/v1/search").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(java.util.Map.of("query", query, "modes", modes)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        return json.readTree(send(who, "/api/v1/search", json.writeValueAsString(java.util.Map.of("query", query, "modes", modes))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
     }
 
     @Test
@@ -281,6 +313,15 @@ class EmbedServerTest {
         JsonNode both = search("rita", query, List.of("lexical", "vector"));
         assertEquals(mine, both.get("hits").get(0).get("cardId").asText());
         assertEquals("{\"lexical\":1,\"vector\":1}", both.get("hits").get(0).get("ranks").toString(), both.toString());
+        var scope = new KeywordSearch.Scope(new com.ash.suci.app.security.SubtreeScope(List.of(CallNumber.parse(RISK)), List.of()), null, null);
+        String asked = FakeEmbedServer.axis(Math.floorMod(query.hashCode(), 384)).getValuesList().toString();
+        try (Connection c = DriverManager.getConnection(url, user, pw)) {
+            c.setAutoCommit(false);
+            c.createStatement().execute("SET search_path = suci, public");
+            List<Long> exact = KeywordSearch.nearest(c, scope, asked, "multilingual-e5-small"), index = KeywordSearch.nearest(c, scope, asked, "multilingual-e5-small", 0);
+            assertEquals(exact.getFirst(), index.getFirst(), "the index's route finds the nearest one too, in the same scope");
+            assertTrue(exact.containsAll(index), exact + " " + index);
+        }
         worker.down = true;
         try {
             JsonNode words = search("rita", "MEANING" + RUN, List.of("lexical", "vector"));

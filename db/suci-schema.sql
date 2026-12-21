@@ -941,6 +941,12 @@ CREATE TABLE lex_stats (
   idf            DOUBLE PRECISION NOT NULL CHECK (idf >= 0),
   PRIMARY KEY (stats_version, lang, term),
   FOREIGN KEY (stats_version, lang) REFERENCES lex_stats_languages(stats_version, lang));
+-- Which version search ranks with: the last row; each came from an approved change.
+CREATE TABLE lex_stats_used (
+  used_no        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  stats_version  TEXT NOT NULL REFERENCES lex_stats_versions(stats_version),
+  used_from      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id      UUID NOT NULL REFERENCES admin_changes(change_id));
 CREATE TABLE embed_models (
   model_id       TEXT PRIMARY KEY,
   sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- of the model file the worker loads
