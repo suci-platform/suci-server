@@ -38,9 +38,56 @@ public final class TestDatabase implements AutoCloseable {
         ds = Database.open(new SuciConfig.Database(url, user, password, 4), "test");
     }
 
+    /**
+     * Drops what earlier runs left: a test JVM that is killed never drops its databases. Only names tests make, untouched for six hours, with
+     * nobody connected; in the background, so no test waits, and what is not reached is left for the next run.
+     */
+    static int sweep(String admin, String user, String password, String kind, String age) throws SQLException {
+        int dropped = 0;
+        try (Connection c = DriverManager.getConnection(admin, user, password); Statement st = c.createStatement()) {
+            java.util.List<String> old = new java.util.ArrayList<>();
+            try (java.sql.ResultSet rs = st.executeQuery("SELECT datname FROM pg_database d WHERE datname ~ '^suci_" + kind + "_[0-9a-f]{12}$' "
+                    + "AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname) "
+                    + "AND (pg_stat_file('base/' || oid || '/PG_VERSION', true)).modification < now() - interval '" + age + "' ORDER BY oid")) {
+                while (rs.next()) {
+                    old.add(rs.getString(1));
+                }
+            }
+            for (String name : old) {
+                try {
+                    st.execute("DROP DATABASE IF EXISTS " + name);        // not FORCE: one that came into use since is left alone
+                    dropped++;
+                } catch (SQLException inUse) {
+                    // somebody connected: leave it
+                }
+            }
+        }
+        return dropped;
+    }
+
+    /** One sweep for each test JVM. */
+    private static final class Sweep {
+        private static final Thread THREAD = Thread.ofPlatform().daemon().name("suci-test-sweep").start(() -> {
+            for (String url : new java.util.LinkedHashSet<>(java.util.Arrays.asList(System.getenv("SUCI_TEST_DB_URL"), System.getenv("SUCI_TEST_RELAY_DB_URL")))) {
+                try {
+                    if (url != null) {
+                        sweep(url, System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres"), System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", ""), "[a-z0-9]+", "6 hours");
+                    }
+                } catch (SQLException e) {
+                    // the sweep is a courtesy: the tests do not depend on it
+                }
+            }
+        });
+
+        static void start() {
+            THREAD.getName();                                        // loads the class, once
+        }
+    }
+
     /** A fresh database, or the test is skipped when no server is configured. */
     public static TestDatabase create() throws SQLException {
         Assumptions.assumeTrue(System.getenv("SUCI_TEST_DB_URL") != null, "SUCI_TEST_DB_URL is not set: database tests skipped");
+        Sweep.start();
         return new TestDatabase();
     }
 

@@ -27,13 +27,13 @@ public class GraphMcp implements McpGraph {
     }
 
     @Override
-    public Map<String, Object> query(String principal, String sparql, String validAt, String under, int limit, int maxChars) {
+    public Map<String, Object> query(String principal, String sparql, String validAt, String under, List<String> kg, int limit, int maxChars) {
         try {
             if (sparql.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > GraphQueries.MAX_QUERY_BYTES) {
                 throw GraphQueries.bad("A query may be up to " + GraphQueries.MAX_QUERY_BYTES + " bytes long.");
             }
             return queries.query(principal, new GraphQueries.Request(sparql, GraphQueries.instant("validAt", validAt), null,
-                    GraphQueries.callNumber("under", under), null, List.of(), limit, GraphQueries.DEFAULT_TIMEOUT_MS, "mcp", maxChars));
+                    GraphQueries.callNumber("under", under), null, GraphQueries.slugs(kg), limit, GraphQueries.DEFAULT_TIMEOUT_MS, "mcp", maxChars));
         } catch (GraphQueryException e) {
             throw new McpCatalog.Refused(e.queryId() == null ? e.getMessage() : e.getMessage() + " (queryId " + e.queryId() + ")");
         } catch (SuciException e) {
