@@ -28,6 +28,17 @@ final class CopyBuffer {
         i4(0);
     }
 
+    /** Ends a COPY that did not finish, so its connection can be rolled back and closed. Does nothing after {@link #finish}. */
+    void cancelIfOpen() {
+        try {
+            if (sink.isActive()) {
+                sink.cancelCopy();
+            }
+        } catch (java.sql.SQLException ignored) {
+            // the failure that stopped the COPY is the one to report
+        }
+    }
+
     void row(int fields) {
         ensure(2);
         b[n++] = (byte) (fields >> 8);

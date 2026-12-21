@@ -1,11 +1,15 @@
 <!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
 # Changelog
 
+## Sprint 11
+
+- **Bulk loader no longer hangs when a worker fails mid-COPY.** The open COPY is cancelled before its connection is closed, so the load reports the error and pooled connections go back to the pool. `BulkLoaderFailureTest` reproduces the hang without the fix.
+
 ## Sprint 10
 
 - **Gate fixes (Sprint 10 gate).** New `LeakageV4ServerTest`: each narrowing change (end a grant, add a DENY, remove a member, move a node, revoke a key, quarantine, shred, let a window expire, remove a KG route) is committed by direct SQL and every door is probed at once (REST graph query, node, neighbourhood, content, extracts, tables, facts; MCP query_graph, get_edition, search_catalog), with the epoch listener killed and notifications dropped and again with both working; every door shows the Edition before, none after, and undone changes show again within 2 s. 0 findings. It also pins today's catalogue search (10x over-fetch, can return fewer than the limit). The shredding canary (in the title and a table cell) is now looked for in every text, varchar, JSON, array and bytea column of schema `suci` and in the raw bytes of every file under the server's home: none found. `docs/LIMITS.md` states exactly what Lens equality evidence was run (600 random cases and a 75 s concurrent run; the 10,000 cases are a condition for turning the Lens on, for S11). `extractions.recorded_at` is declared in its `CREATE TABLE`.
 - **Benchmark (Sprint 10), `suci-eval/bin/bench.sh`.** Builds a synthetic bank KG in a database of its own (up to 10M vertices, 40M quads, 100k Editions with slices, 1,000 Wings) and measures bulk-load rate; 1–3 hop and path latency for SQL and the Graph Lens under random readers; Lens build time, memory and publish-to-Lens lag; epoch propagation across three nodes; Tier 3 gateway overhead against the local stub; and facts query latency. It runs under heavy.sh and nice with a disk guard, writes JSON and cleans up. A small run is part of the build (`BenchTest`). The 10M-vertex figures are in `docs/LIMITS.md` ("Benchmark (S10)").
-  - **Known issue recorded.** A bulk load whose worker fails mid-COPY hangs instead of reporting the error.
+  - **Known issue recorded.** A bulk load whose worker fails mid-COPY hangs instead of reporting the error. Fixed in Sprint 11.
 - **Graph Lens (Sprint 10), off by default (`suci.graph.lens.enabled`).** An in-memory, off-heap copy of the object edges answers the explorer's 2–3 hop neighbourhood reads.
   - **Confirm.** Every answer is confirmed in one SQL statement (scope, publication, the outbox and publication-log heads, the graph-bulk epoch) and computed again in SQL if anything fails, or if the Lens errs, is busy, or runs out of its work budget or the request's deadline.
   - **Cost.** A read skips hidden graphs without reading them, so it costs the same however many statements its anchor has in hidden graphs (pooled K-S at 1M hidden statements: D = 0.04).
