@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.20.0');
+INSERT INTO schema_info (version) VALUES ('0.21.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -739,6 +739,7 @@ BEGIN
      WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY e.at, e.event_id;
   FOR v IN SELECT DISTINCT cc.volume_node_id FROM written e JOIN catalog_cards cc ON cc.card_id = e.card_id
             WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY 1 LOOP
+    PERFORM chunk_index_refresh(v);                    -- search's copy, in the same transaction
     PERFORM pg_notify('suci_visibility', v::text);
   END LOOP;
   RETURN NULL;
@@ -751,6 +752,7 @@ DECLARE v UUID;
 BEGIN
   FOR v IN SELECT DISTINCT w.volume_node_id FROM written w ORDER BY 1 LOOP
     INSERT INTO publication_log (kind, volume_node_id) VALUES ('WINDOW', v);
+    PERFORM chunk_index_refresh(v);
     PERFORM pg_notify('suci_visibility', v::text);
   END LOOP;
   RETURN NULL;
@@ -769,7 +771,7 @@ CREATE TRIGGER volume_windows_publication_log_upd AFTER UPDATE ON volume_windows
 -- Passages (Sprint 11): the authoritative copy of every Edition's text as search reads it, whatever the Edition's state; written by the Dock's
 -- index step. No path is copied here, so moving a node rewrites no passage. An Edition with a key has its text sealed under that key
 -- (content_enc), so shredding covers it; the heading is plain, and the shred deletes the rows. What readers search is a separate copy that holds
--- only Editions they can see now (next: chunk_index).
+-- only Editions they can see now (chunk_index).
 CREATE TABLE catalog_chunks (
   chunk_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   card_id         UUID NOT NULL REFERENCES catalog_cards(card_id),
@@ -786,6 +788,73 @@ CREATE TABLE catalog_chunks (
   content_enc     BYTEA,
   UNIQUE (card_id, ordinal),
   CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
+
+-- What readers search (Sprint 11): the passages of the Editions a reader can see now (reader_edition), and of no other. Kept by
+-- chunk_index_refresh in the transaction of the change itself (the publication log's triggers), so a quarantined, superseded or shredded
+-- Edition leaves with the commit that hides it. What changes by the clock alone is bounded by window_to: a query must ask for
+-- (window_to IS NULL OR window_to > now()), and chunk_index_sweep then brings the document up to date. The Library Card is applied by the
+-- query, and it confirms its hits against the publication rule as every reader query does. 16 fixed partitions, so no DDL at run time.
+CREATE TABLE chunk_index (
+  chunk_id       BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,   -- a shred deletes the passage, and this with it
+  library_id     UUID NOT NULL,
+  volume_node_id UUID NOT NULL,
+  card_no        BIGINT NOT NULL,
+  lang           TEXT NOT NULL,
+  window_to      TIMESTAMPTZ,                         -- the first instant at which what readers see of the document may change
+  PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
+CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
+DO $$ BEGIN
+  FOR i IN 0..15 LOOP
+    EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
+  END LOOP;
+END $$;
+
+-- One row for each document: the lock that makes its refreshes take turns, and when the clock next changes what readers see of it.
+CREATE TABLE chunk_index_documents (
+  volume_node_id UUID PRIMARY KEY REFERENCES library_nodes(node_id),
+  next_at        TIMESTAMPTZ);
+CREATE INDEX chunk_index_documents_due ON chunk_index_documents (next_at) WHERE next_at IS NOT NULL;
+
+-- Makes the search copy of one document what a reader sees of it now. The row lock comes first, and clock_timestamp() after it: a refresh that
+-- waited for another then sees what that one committed (READ COMMITTED takes a new snapshot for each statement), where now() is still the time
+-- its own transaction began.
+CREATE FUNCTION chunk_index_refresh(volume UUID) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE t TIMESTAMPTZ; shown UUID; shown_no BIGINT; library UUID; next TIMESTAMPTZ;
+BEGIN
+  INSERT INTO chunk_index_documents (volume_node_id) VALUES (volume) ON CONFLICT (volume_node_id) DO UPDATE SET next_at = NULL;
+  t := clock_timestamp();
+  shown := reader_edition(volume, t, t);
+  SELECT min(b.at) INTO next FROM (
+      SELECT x.at FROM catalog_cards cc, LATERAL (VALUES (cc.effective_at), (cc.expires_at), (cc.committed_at)) x(at) WHERE cc.volume_node_id = volume
+      UNION ALL SELECT x.at FROM volume_windows w, LATERAL (VALUES (w.effective_at), (w.expires_at), (w.tx_from), (w.tx_to)) x(at)
+       WHERE w.volume_node_id = volume AND (w.tx_to IS NULL OR w.tx_to > t)
+      UNION ALL SELECT e.at FROM edition_events e JOIN catalog_cards cc ON cc.card_id = e.card_id WHERE cc.volume_node_id = volume) b
+   WHERE b.at > t;
+  UPDATE chunk_index_documents SET next_at = next WHERE volume_node_id = volume AND next IS NOT NULL;
+  SELECT cc.card_no INTO shown_no FROM catalog_cards cc WHERE cc.card_id = shown;
+  DELETE FROM chunk_index i WHERE i.volume_node_id = volume AND i.card_no IS DISTINCT FROM shown_no;
+  IF shown IS NULL THEN
+    RETURN;
+  END IF;
+  UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
+  SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
+   WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
+  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, window_to)
+    SELECT k.chunk_id, library, volume, k.card_no, k.lang, next FROM catalog_chunks k WHERE k.card_id = shown
+       AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
+END $$;
+
+-- Refreshes the documents the clock has changed; any number of nodes may run it at once. Returns how many it did.
+CREATE FUNCTION chunk_index_sweep(most INT) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE v UUID; n INT := 0;
+BEGIN
+  FOR v IN SELECT d.volume_node_id FROM chunk_index_documents d WHERE d.next_at <= clock_timestamp() ORDER BY d.volume_node_id LIMIT most
+            FOR UPDATE SKIP LOCKED LOOP
+    PERFORM chunk_index_refresh(v);
+    n := n + 1;
+  END LOOP;
+  RETURN n;
+END $$;
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never
