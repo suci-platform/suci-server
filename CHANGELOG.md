@@ -4,6 +4,8 @@
 ## Sprint 11
 
 - **Bulk loader no longer hangs when a worker fails mid-COPY.** The open COPY is cancelled before its connection is closed, so the load reports the error and pooled connections go back to the pool. `BulkLoaderFailureTest` reproduces the hang without the fix.
+- **The Graph Lens's confirm statement has a time limit (2 s).** Past it nothing is confirmed and SQL answers, so a blocked confirm cannot hold a request (`LensConfirmTimeoutTest`).
+- **NOTICE** gains gRPC (with the shaded Netty) and Protocol Buffers.
 
 ## Sprint 10
 

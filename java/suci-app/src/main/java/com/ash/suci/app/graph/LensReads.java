@@ -54,6 +54,9 @@ final class LensReads implements Explorer.Source {
         static final Checks ALL = new Checks(true, true, true);
     }
 
+    /** The longest the confirm statement may run; past it nothing is confirmed, and SQL answers. */
+    static final int CONFIRM_SECONDS = 2;
+
     static final Confirm CONFIRM = (ds, rule, answers) -> confirm(ds, rule, answers, Checks.ALL);
 
     /** Answers the Lens gave and SQL confirmed; answers that went to SQL (declined, not confirmed, or the Lens failed). */
@@ -149,6 +152,7 @@ final class LensReads implements Explorer.Source {
         }
         String sql = "SELECT (SELECT count(*) FROM rdf_graphs g WHERE g.iri = ANY(?) AND " + ScopeSql.admitsNow(rule) + "), " + CONFIRM_HEADS;
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setQueryTimeout(CONFIRM_SECONDS);
             ps.setArray(1, c.createArrayOf("text", graphs.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
