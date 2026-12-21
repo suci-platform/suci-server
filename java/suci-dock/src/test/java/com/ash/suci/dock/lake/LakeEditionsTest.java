@@ -158,12 +158,13 @@ class LakeEditionsTest {
         lake.appendFiles(lib, row(UUID.randomUUID().toString(), 3));
     }
 
-    @Test
-    void handOversLeftByAStoppedNodeAreSweptAtStart(@TempDir Path tmp) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"delta", "iceberg"})
+    void handOversLeftByAStoppedNodeAreSweptAtStart(String format, @TempDir Path tmp) throws Exception {
         Files.createDirectories(tmp.resolve("work/edition-123"));
         Files.writeString(tmp.resolve("work/edition-123/suci_editions.2026-12-18.jsonl"), "{}");
         Files.writeString(tmp.resolve("work/keep.txt"), "not ours");
-        new LakeEditions(tmp.resolve("lake").toString(), "delta", tmp.resolve("work"));
+        new LakeEditions(tmp.resolve("lake").toString(), format, tmp.resolve("work"));
         assertTrue(Files.notExists(tmp.resolve("work/edition-123")));
         assertTrue(Files.exists(tmp.resolve("work/keep.txt")));
     }
