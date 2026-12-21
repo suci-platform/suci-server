@@ -208,6 +208,17 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **Turning search on again does not bring passages back by itself.** Turning it off for a subtree deletes the passages there, and a document moved to where it is off loses its own. After it is turned on again, or the document is moved out, only documents indexed from then on have passages; there is no re-index job yet.
 - **Headings are plain text.** An encrypted Edition's passage text is sealed under its key, but its headings are not. Shredding deletes both.
 
+## Access Explorer (S11)
+
+- **As-of answers use today's paths, sponsors and role definitions.** Node moves, an agent's sponsor (and whether the sponsor is active) and what a role permits are not replayed; enforcement does the same.
+- **Only the last deactivation is known.** Someone who left and came back counts as active throughout. A person inactive at the time asked about is DENIED, and `principalActive` says so.
+- **Hidden nodes are left out without a word.** The answer to someone asking about themselves may show a subtree as allowed without saying that a part of it they cannot see is denied.
+- **Visibility is today's.** What an asker may see is decided as of now, also for an as-of question.
+- **Only the Library Card permissions** (READ, WRITE, CURATE, ADMIN) are explained, not administrative ones such as `acl.manage`.
+- **The decision is about rights.** With `edition`, whether readers are shown that Edition is given beside it as `state`.
+- **`who` lists those a line names, and groups to open.** A person who has access only through a group appears when it is opened. One call looks at no more than 1,000 candidates and may return a short page with a `next`. At most 50 lines are shown per principal and node; past that the answer says `moreChains`.
+- **Nothing is cached**, so a large `who` page costs a few statements per candidate.
+
 ## Benchmark (S10)
 - **What it is.** `suci-eval/bin/bench.sh` (the class is `com.ash.suci.eval.bench.Bench`; a small run is `BenchTest` in every build) makes a database of its own on the test PostgreSQL, builds a synthetic bank KG in it, measures, writes a JSON file and drops everything. It runs under `heavy.sh` and `nice`, with a disk guard that cleans up and stops the run when free space falls under 40 GB. Results of the runs below: `~/suci-bench-scratch/s10-out/bench-10m.json` and `bench-1m.json` (not kept in the repository).
 - **The data.** 10,102,485 IRIs, 39.8M quads (35.9M of them edges between IRIs; the rest are `rdf:type`), 100,000 Editions each with a graph, a Domain KG slice of every third Edition (133,334 graphs), 1,000 Wings, 5,000 Stacks and 50,000 Volumes (two Editions each, so half the Edition graphs are the ones readers see). Each graph draws its statements from a window of 1,000 IRIs at a random place, so neighbourhoods cross graphs. A reader is one to a hundred Wings, or the whole Library, with one Stack denied for one in four. A probe starts at a subject in a Wing the reader holds. Readers hold few graphs, so most answers are small (2.9 nodes at one hop, 7 at two); the figures are for what this data gives, not for a dense KG.

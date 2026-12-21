@@ -7,6 +7,7 @@ import com.ash.suci.core.access.AccessException;
 import com.ash.suci.core.access.AclEntry;
 import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.access.CardScope;
+import com.ash.suci.core.access.Derivation;
 import com.ash.suci.core.access.Effect;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.access.PrincipalKind;
@@ -20,8 +21,10 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -301,32 +304,144 @@ public final class PgAccessControl implements AccessControl {
     public CardScope scope(String principalId, Permission permission, AsOf asOf) {
         return tx(c -> {
             Set<String> ids = identities(c, principalId, asOf);
-            Set<CallNumber> allowed = new LinkedHashSet<>();
-            Set<CallNumber> denied = new LinkedHashSet<>();
-            for (AclEntry e : lines(c, ids, asOf)) {
-                if (e.effect() == Effect.ALLOW && e.permission().includes(permission)) {
-                    allowed.add(e.node());
-                } else if (e.effect() == Effect.DENY && permission.includes(e.permission())) {
-                    denied.add(e.node());
+            return fold(principalId, permission, asOf, ids, bearing(c, ids, permission, asOf));
+        });
+    }
+
+    @Override
+    public Derivation derive(String principalId, Permission permission, AsOf asOf) {
+        return tx(c -> {
+            Set<String> ids = identities(c, principalId, asOf);
+            List<Derivation.Line> lines = bearing(c, ids, permission, asOf);
+            CardScope scope = fold(principalId, permission, asOf, ids, lines);
+            Map<String, List<String>> paths = groupPaths(c, principalId, ids, asOf);
+            // each statement has its own snapshot, so a membership may have ended since the identities were read: the holder alone is then named
+            return new Derivation(scope, lines.stream().map(l -> l.through(paths.getOrDefault(l.holder(), List.of(l.holder())))).toList());
+        });
+    }
+
+    /** The Library Card the lines add up to. Enforcement and the Access Explorer both get their answer here. */
+    private static CardScope fold(String principalId, Permission permission, AsOf asOf, Set<String> ids, List<Derivation.Line> lines) {
+        Set<CallNumber> allowed = new LinkedHashSet<>();
+        Set<CallNumber> denied = new LinkedHashSet<>();
+        for (Derivation.Line l : lines) {
+            (l.effect() == Effect.ALLOW ? allowed : denied).add(l.at());
+        }
+        List<CallNumber> deny = outermost(denied).stream().filter(d -> allowed.stream().anyMatch(a -> a.contains(d) || d.contains(a))).toList();
+        List<CallNumber> allow = outermost(allowed).stream().filter(a -> deny.stream().noneMatch(d -> d.contains(a))).toList();
+        return new CardScope(principalId, permission, asOf, ids, allow, allow.isEmpty() ? List.of() : deny);
+    }
+
+    /** Every line that allows or denies {@code permission} to any of {@code ids}: ACL lines and role assignments, not yet with group paths. */
+    private static List<Derivation.Line> bearing(Connection c, Set<String> ids, Permission permission, AsOf asOf) throws SQLException {
+        List<Derivation.Line> out = new ArrayList<>();
+        for (Acl a : acls(c, ids, asOf)) {
+            AclEntry e = a.entry();
+            if (e.effect() == Effect.ALLOW ? e.permission().includes(permission) : permission.includes(e.permission())) {
+                out.add(new Derivation.Line(Derivation.Via.DIRECT, e.principalId(), List.of(), e.id(), null, e.node(), false, e.effect(),
+                        e.permission().name(), a.purpose(), e.validFrom(), e.validTo(), a.txFrom(), a.txTo(), e.grantedBy(), null));
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT n.ltree_path::text, n.rdn_types, ra.principal_id, ra.assignment_id, ra.role_id, "
+                + "nlevel(ra.scope_path) = 0, g.gives, ra.valid_from, ra.valid_to, ra.tx_from, ra.tx_to, ra.granted_by, ra.change_id FROM role_assignments ra "
+                // one row per assignment, however many of its role's permissions include the one asked about: the nearest is named
+                + "JOIN LATERAL (SELECT rp.permission AS gives FROM role_permissions rp WHERE rp.role_id = ra.role_id AND rp.permission = ANY(?) "
+                + "ORDER BY array_position(?::text[], rp.permission) LIMIT 1) g ON TRUE "
+                // a role at a node covers its subtree; a role over the whole installation (the empty path) covers every Library
+                + "JOIN library_nodes n ON n.ltree_path = ra.scope_path OR (nlevel(ra.scope_path) = 0 AND n.node_type = 'LIBRARY') "
+                + "WHERE ra.principal_id = ANY(?) AND" + AT.formatted("ra"))) {
+            Array giving = c.createArrayOf("text", giving(permission));
+            bind(ps, giving, giving, c.createArrayOf("text", ids.toArray()));
+            at(ps, 4, asOf);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Derivation.Line(Derivation.Via.ROLE, rs.getString(3), List.of(), (UUID) rs.getObject(4), rs.getString(5), callNumber(rs, 1),
+                            rs.getBoolean(6), Effect.ALLOW, rs.getString(7), null, instant(rs, 8), instant(rs, 9), instant(rs, 10), instant(rs, 11),
+                            rs.getString(12), (UUID) rs.getObject(13)));
                 }
             }
-            List<String> grantingPerms = CONTENT.entrySet().stream().filter(x -> x.getValue().includes(permission)).map(Map.Entry::getKey).toList();
-            try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT n.ltree_path::text, n.rdn_types FROM role_assignments ra "
-                    + "JOIN role_permissions rp ON rp.role_id = ra.role_id "
-                    // a role at a node covers its subtree; a role over the whole installation (the empty path) covers every Library
-                    + "JOIN library_nodes n ON n.ltree_path = ra.scope_path OR (nlevel(ra.scope_path) = 0 AND n.node_type = 'LIBRARY') "
-                    + "WHERE ra.principal_id = ANY(?) AND rp.permission = ANY(?) AND" + AT.formatted("ra"))) {
-                bind(ps, c.createArrayOf("text", ids.toArray()), c.createArrayOf("text", grantingPerms.toArray()));
-                at(ps, 3, asOf);
+        }
+        return out;
+    }
+
+    /** The role permissions that give {@code permission}, the nearest first. */
+    private static String[] giving(Permission permission) {
+        return CONTENT.entrySet().stream().filter(x -> x.getValue().includes(permission)).sorted(Map.Entry.comparingByValue()).map(Map.Entry::getKey)
+                .toArray(String[]::new);
+    }
+
+    /**
+     * From the principal to each identity, the groups on the shortest way (none for itself). Breadth first over the memberships among
+     * {@code ids}, so a cycle or many ways to one group cost no more than the memberships there are.
+     */
+    private static Map<String, List<String>> groupPaths(Connection c, String principalId, Set<String> ids, AsOf asOf) throws SQLException {
+        Map<String, List<String>> paths = new HashMap<>(Map.of(principalId, List.of()));
+        if (ids.size() == 1) {
+            return paths;
+        }
+        Map<String, List<String>> groupsOf = new HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT gm.member_id, gm.group_id FROM group_members gm WHERE gm.member_id = ANY(?) "
+                + "AND gm.group_id = ANY(?) AND" + AT.formatted("gm") + "ORDER BY gm.member_id, gm.group_id")) {
+            Array all = c.createArrayOf("text", ids.toArray());
+            bind(ps, all, all);
+            at(ps, 3, asOf);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    groupsOf.computeIfAbsent(rs.getString(1), x -> new ArrayList<>()).add(rs.getString(2));
+                }
+            }
+        }
+        ArrayDeque<String> next = new ArrayDeque<>(List.of(principalId));
+        while (!next.isEmpty()) {
+            String member = next.poll();
+            for (String group : groupsOf.getOrDefault(member, List.of())) {
+                if (!paths.containsKey(group)) {
+                    List<String> path = new ArrayList<>(paths.get(member));
+                    path.add(group);
+                    paths.put(group, path);
+                    next.add(group);
+                }
+            }
+        }
+        return paths;
+    }
+
+    @Override
+    public List<String> candidates(CallNumber node, Permission permission, AsOf asOf, String group, String after, int limit) {
+        return tx(c -> {
+            String from = after == null ? "" : after;
+            List<String> out = new ArrayList<>();
+            // ids compare by their bytes, whatever the database's collation: a page never skips or repeats one
+            String sql = group != null
+                    ? "SELECT DISTINCT gm.member_id COLLATE \"C\" AS id FROM group_members gm WHERE gm.group_id = ? AND" + AT.formatted("gm")
+                    : "SELECT a.principal_id COLLATE \"C\" AS id FROM library_acl_history a JOIN library_nodes n ON n.node_id = a.node_id "
+                            + "WHERE a.effect = 'ALLOW' AND a.permission = ANY(?) AND n.ltree_path @> ?::ltree AND" + AT.formatted("a")
+                            + "UNION SELECT ra.principal_id COLLATE \"C\" FROM role_assignments ra JOIN role_permissions rp ON rp.role_id = ra.role_id "
+                            + "WHERE rp.permission = ANY(?) AND ra.scope_path @> ?::ltree AND" + AT.formatted("ra");
+            try (PreparedStatement ps = c.prepareStatement("SELECT id FROM (" + sql + ") x WHERE id > ? ORDER BY id LIMIT ?")) {
+                int next;
+                if (group != null) {
+                    ps.setString(1, group);
+                    at(ps, 2, asOf);
+                    next = 6;
+                } else {
+                    ps.setArray(1, c.createArrayOf("text", Arrays.stream(Permission.values()).filter(x -> x.includes(permission)).map(Enum::name).toArray()));
+                    ps.setString(2, node.ltree());
+                    at(ps, 3, asOf);
+                    ps.setArray(7, c.createArrayOf("text", giving(permission)));
+                    ps.setString(8, node.ltree());
+                    at(ps, 9, asOf);
+                    next = 13;
+                }
+                ps.setString(next, from);
+                ps.setInt(next + 1, limit);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        allowed.add(callNumber(rs, 1));
+                        out.add(rs.getString(1));
                     }
                 }
             }
-            List<CallNumber> deny = outermost(denied).stream().filter(d -> allowed.stream().anyMatch(a -> a.contains(d) || d.contains(a))).toList();
-            List<CallNumber> allow = outermost(allowed).stream().filter(a -> deny.stream().noneMatch(d -> d.contains(a))).toList();
-            return new CardScope(principalId, permission, asOf, ids, allow, allow.isEmpty() ? List.of() : deny);
+            return out;
         });
     }
 
@@ -386,17 +501,26 @@ public final class PgAccessControl implements AccessControl {
         return ids;
     }
 
+    /** An ACL line with what {@link AclEntry} leaves out. */
+    private record Acl(AclEntry entry, String purpose, Instant txFrom, Instant txTo) {
+    }
+
     private static List<AclEntry> lines(Connection c, Set<String> ids, AsOf asOf) throws SQLException {
-        List<AclEntry> out = new ArrayList<>();
+        return acls(c, ids, asOf).stream().map(Acl::entry).toList();
+    }
+
+    private static List<Acl> acls(Connection c, Set<String> ids, AsOf asOf) throws SQLException {
+        List<Acl> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT a.acl_event_id, n.ltree_path::text, n.rdn_types, a.principal_id, a.permission, a.effect, "
-                + "a.valid_from, a.valid_to, a.granted_by, a.reason FROM library_acl_history a JOIN library_nodes n ON n.node_id = a.node_id "
+                + "a.valid_from, a.valid_to, a.granted_by, a.reason, a.purpose, a.tx_from, a.tx_to FROM library_acl_history a JOIN library_nodes n ON n.node_id = a.node_id "
                 + "WHERE a.principal_id = ANY(?) AND" + AT.formatted("a") + "ORDER BY n.ltree_path, a.valid_from")) {
             ps.setArray(1, c.createArrayOf("text", ids.toArray()));
             at(ps, 2, asOf);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    out.add(new AclEntry((UUID) rs.getObject(1), callNumber(rs, 2), rs.getString(4), Permission.valueOf(rs.getString(5)),
-                            Effect.valueOf(rs.getString(6)), instant(rs, 7), instant(rs, 8), rs.getString(9), rs.getString(10)));
+                    out.add(new Acl(new AclEntry((UUID) rs.getObject(1), callNumber(rs, 2), rs.getString(4), Permission.valueOf(rs.getString(5)),
+                            Effect.valueOf(rs.getString(6)), instant(rs, 7), instant(rs, 8), rs.getString(9), rs.getString(10)),
+                            rs.getString(11), instant(rs, 12), instant(rs, 13)));
                 }
             }
         }
