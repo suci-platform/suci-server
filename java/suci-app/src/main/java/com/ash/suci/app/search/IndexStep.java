@@ -77,7 +77,7 @@ public class IndexStep implements DockStep {
         List<Chunk> chunks = Chunker.chunks(text.get());
         String named = Chunker.language(text.get()), lang = named.equals("und") ? defaultLanguage : named;
         PgEditions.Card card = ctx.card();
-        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, Chunker.title(text.get()));
+        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, card.volume().rdns().getFirst().value() + "\n" + Chunker.title(text.get()));
         Map<String, Object> detail = new TreeMap<>();
         detail.put("chunker", Chunker.VERSION);
         detail.put("chunks", chunks.size());

@@ -7,11 +7,14 @@ import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.mcp.McpCatalog;
+import com.ash.suci.app.search.LibrarySearch;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgCatalogSearch;
 import com.ash.suci.persistence.PgDock;
 import com.ash.suci.persistence.PgEditions;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -31,14 +34,16 @@ import java.util.UUID;
 public final class LibraryCatalog implements McpCatalog {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private final PgCatalogSearch search;
+    private final LibrarySearch search;
+    private final PgCatalogSearch names;
     private final EditionService editions;
     private final PgDock dock;
     private final Authority authority;
     private final PgAudit audit;
 
-    public LibraryCatalog(PgCatalogSearch search, EditionService editions, PgDock dock, Authority authority, PgAudit audit) {
+    public LibraryCatalog(LibrarySearch search, PgCatalogSearch names, EditionService editions, PgDock dock, Authority authority, PgAudit audit) {
         this.search = search;
+        this.names = names;
         this.editions = editions;
         this.dock = dock;
         this.authority = authority;
@@ -47,40 +52,36 @@ public final class LibraryCatalog implements McpCatalog {
 
     @Override
     public List<Hit> search(String who, String query, String under, int limit) {
-        CallNumber scope = null;
-        if (under != null && !under.isBlank()) {
-            try {
-                scope = CallNumber.parse(under.strip());
-            } catch (IllegalArgumentException e) {
-                throw new Refused("under is a Call Number, such as ou=Risk,o=Bank: " + under);
-            }
-        }
-        if (PgCatalogSearch.words(query).isEmpty()) {
+        if (query == null || query.codePoints().filter(Character::isLetterOrDigit).count() < 2) {
             throw new Refused("search with words of two letters or more");
         }
-        List<Hit> out = new ArrayList<>();
-        for (PgCatalogSearch.Hit h : search.search(query, scope, Math.min(500, limit * 10))) {
-            if (out.size() == limit) {
-                break;
-            }
-            if (!authority.holds(who, "content.read", h.volume())) {
-                continue;                                         // never said to exist
-            }
-            List<Map<String, Object>> matches = new ArrayList<>();
-            for (PgCatalogSearch.Match m : h.matches()) {
-                Map<String, Object> mm = new LinkedHashMap<>();
-                mm.put("kind", m.kind());
-                mm.put("label", m.label());
-                mm.put("value", value(m.valueJson()));
-                mm.put("span", m.spanRef());
-                matches.add(mm);
-            }
-            out.add(new Hit(h.editionDn(), h.cardId().toString(), h.volume().toString(), h.volumeName(), h.version(), h.title(),
-                    h.committedAt().toString(), h.classification(), matches));
+        ObjectNode body = JSON.createObjectNode().put("query", query).put("limit", LibrarySearch.MAX_LIMIT).put("perEdition", 3);
+        if (under != null && !under.isBlank()) {
+            body.put("under", under);
         }
-        audit.record(who, "catalog.search", "MCP search_catalog \"" + clip(query, 200) + "\"" + (scope == null ? "" : " under " + scope) + ": "
-                + out.size() + " found", "ALLOWED", false);
-        return out;
+        Map<String, Object> answer;
+        try {
+            answer = search.search(who, body, "MCP search_catalog");
+        } catch (SuciException e) {
+            throw new Refused(e.getMessage());
+        }
+        Map<String, Hit> out = new LinkedHashMap<>();                 // by Edition, in the order of its best passage
+        for (JsonNode h : JSON.valueToTree(answer.get("hits"))) {
+            String card = h.get("cardId").asText();
+            if (!out.containsKey(card) && out.size() == limit) {
+                continue;
+            }
+            JsonNode chunk = h.get("chunk");
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", "PASSAGE");
+            m.put("label", chunk.get("heading").asText());
+            m.put("value", chunk.get("snippet").asText());
+            m.put("span", chunk.get("span").asText());
+            out.computeIfAbsent(card, k -> new Hit(h.get("edition").asText(), card, h.get("volume").asText(), h.get("volumeName").asText(),
+                    h.get("version").asInt(), h.get("title").textValue(), h.get("publishedAt").asText(), h.get("classification").asText(),
+                    new ArrayList<>())).matches().add(m);
+        }
+        return new ArrayList<>(out.values());
     }
 
     @Override
@@ -136,7 +137,7 @@ public final class LibraryCatalog implements McpCatalog {
             // a name
         }
         if (ref.contains("@")) {
-            return search.cardNamed(ref).flatMap(editions::card);
+            return names.cardNamed(ref).flatMap(editions::card);
         }
         CallNumber volume;
         try {

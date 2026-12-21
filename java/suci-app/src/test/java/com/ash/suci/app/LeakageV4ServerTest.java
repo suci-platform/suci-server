@@ -536,16 +536,15 @@ class LeakageV4ServerTest {
     }
 
     /**
-     * The pin (§3): today's catalogue search fetches 10x the limit and filters in Java, so when hidden hits rank above visible ones it can
-     * return fewer than the limit, here none at all, though the reader sees a match. S11 replaces the search, and this test then expects
-     * the new behaviour.
+     * The first catalogue search read ten times the limit and filtered in Java, so an agent's own Edition could be crowded out by newer ones it
+     * may not read. Search in the reader's scope finds it whatever else matches.
      */
     @Test
-    void theCatalogueSearchPinOverFetchesTenfoldAndFiltersInJava() throws Exception {
+    void hiddenEditionsDoNotCrowdOutAnAgentsOwn() throws Exception {
         world();
         String pin = bearer("v4pin");
         String one = mcp(pin, "search_catalog", Map.of("query", COMMON, "limit", 1));
-        assertTrue(!one.contains(pinnedCard), "limit 1 reads 10 hits, every one hidden from this reader and newer than its own: " + one);
+        assertTrue(one.contains(pinnedCard), "found with a limit of one, though many hidden ones match: " + one);
         String many = mcp(pin, "search_catalog", Map.of("query", COMMON, "limit", 50));
         assertTrue(many.contains(pinnedCard), "with room, the reader's own Edition is found: " + many);
         for (Target t : targets.values()) {

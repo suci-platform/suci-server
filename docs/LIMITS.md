@@ -210,6 +210,7 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **A search ranks at most 5,000 passages.** When more of what the reader may see matches, the query's rarest terms choose which, and the answer says `truncated`. An as-of search covers at most 50,000 documents.
 - **How long a search takes is not hidden.** Finding passages by word reads index entries of documents outside the reader's scope before the scope removes them, so many hidden matches may make a search slower. The answer itself never depends on them. Not measured yet (leakage v5).
 - **The terms of a passage are readable in the database**, for an encrypted Edition too: they have to be searched. Shredding deletes them; WAL archives and backups keep them until their own retention ends.
+- **A document is found by its title and its Volume's name as they were when it was indexed.** Renaming or moving the Volume does not change them until it is indexed again.
 - **Headings are plain text.** An encrypted Edition's passage text is sealed under its key, but its headings are not. Shredding deletes both.
 
 ## Benchmark (S10)

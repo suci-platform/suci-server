@@ -153,9 +153,9 @@ public class ServerConfiguration {
 
     /** The MCP server (F-MCP-01) at /api/v1/mcp: behind the same token filter as the API, so every call carries a Library Card. */
     @Bean
-    com.ash.suci.mcp.SuciMcp suciMcp(com.ash.suci.persistence.PgCatalogSearch search, EditionService editions, PgDock dock,
+    com.ash.suci.mcp.SuciMcp suciMcp(com.ash.suci.app.search.LibrarySearch search, com.ash.suci.persistence.PgCatalogSearch names, EditionService editions, PgDock dock,
             com.ash.suci.app.security.Authority authority, com.ash.suci.persistence.PgAudit audit) {
-        var catalog = new com.ash.suci.app.mcp.LibraryCatalog(search, editions, dock, authority, audit);
+        var catalog = new com.ash.suci.app.mcp.LibraryCatalog(search, names, editions, dock, authority, audit);
         return new com.ash.suci.mcp.SuciMcp(catalog, new com.fasterxml.jackson.databind.ObjectMapper()
                 .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()), "/api/v1/mcp", "0.1.0", req -> {
                     Object p = req.getAttribute(com.ash.suci.app.security.Principal.ATTRIBUTE);
