@@ -25,6 +25,11 @@ import java.util.regex.Pattern;
  * transaction's, and is passed over. The gap and the transaction id that settles it are kept together, so a barrier taken for one gap is
  * never used to pass another.
  *
+ * <p><b>The barrier</b> is a transaction id given out after the gap was seen, so it is above that of whoever holds the gap: a writer has
+ * its id before it takes a position (the {@code *_writer_id} triggers). A snapshot's xmax will not do: it is one past the newest
+ * <em>finished</em> transaction, and a running one can be at or above it. A reader in autocommit takes the barrier at once; a reader inside
+ * a transaction has its own id from before the gap, so it takes its next transaction's.
+ *
  * <p>One cursor belongs to one reader; it is not shared between threads that read different positions. Its state is only the gap being
  * waited out: {@link #reset} forgets it (a reader that lost its lease starts afresh).
  *
@@ -47,7 +52,8 @@ public final class OutboxCursor<R> {
     private final String sql;
     private final RowReader<R> reader;
     private Long gapPosition;
-    private Long gapBarrier;
+    private Long gapSeenBy;       // the reader's transaction when the gap was first seen
+    private Long gapBarrier;      // null: not taken yet
 
     /**
      * @param table   the log ({@code graph_outbox}, {@code publication_log})
@@ -68,7 +74,7 @@ public final class OutboxCursor<R> {
      * contiguous from {@code after + 1}, except across a gap proven to be a rolled-back transaction's. Empty while a gap is waited out.
      */
     public synchronized List<Entry<R>> next(Connection c, long after, int limit) throws SQLException {
-        long[] before = snapshot(c);
+        long before = oldestRunning(c);
         List<Entry<R>> rows = read(c, after, limit);
         List<Entry<R>> out = new ArrayList<>();
         long expected = after + 1;
@@ -78,10 +84,16 @@ public final class OutboxCursor<R> {
                 gapSeen = true;
                 if (gapPosition == null || gapPosition != expected) {
                     gapPosition = expected;
-                    gapBarrier = snapshot(c)[1];
+                    gapSeenBy = transactionId(c);
+                    gapBarrier = c.getAutoCommit() ? gapSeenBy : null;
                     break;
                 }
-                if (before[0] < gapBarrier) {
+                if (gapBarrier == null) {
+                    long own = transactionId(c);
+                    gapBarrier = c.getAutoCommit() || own != gapSeenBy ? Long.valueOf(own) : null;
+                    break;
+                }
+                if (before < gapBarrier) {
                     break;
                 }
                 reset();
@@ -104,6 +116,7 @@ public final class OutboxCursor<R> {
     /** Forgets the gap being waited out. */
     public synchronized void reset() {
         gapPosition = null;
+        gapSeenBy = null;
         gapBarrier = null;
     }
 
@@ -121,12 +134,20 @@ public final class OutboxCursor<R> {
         return out;
     }
 
-    /** {xmin, xmax} of a fresh snapshot: everything below xmin has ended; everything below xmax has begun. */
-    static long[] snapshot(Connection c) throws SQLException {
-        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
-                "SELECT pg_snapshot_xmin(pg_current_snapshot())::text, pg_snapshot_xmax(pg_current_snapshot())::text")) {
+    /** The xmin of a fresh snapshot: every transaction below it has ended. */
+    private static long oldestRunning(Connection c) throws SQLException {
+        return id(c, "SELECT pg_snapshot_xmin(pg_current_snapshot())::text");
+    }
+
+    /** The id of the connection's transaction, given out now if it had none (in autocommit: a new one). */
+    private static long transactionId(Connection c) throws SQLException {
+        return id(c, "SELECT pg_current_xact_id()::text");
+    }
+
+    private static long id(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();
-            return new long[] {Long.parseLong(rs.getString(1)), Long.parseLong(rs.getString(2))};
+            return Long.parseLong(rs.getString(1));
         }
     }
 

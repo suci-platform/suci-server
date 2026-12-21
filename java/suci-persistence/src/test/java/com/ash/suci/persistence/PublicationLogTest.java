@@ -200,6 +200,66 @@ class PublicationLogTest {
         assertThrows(IllegalArgumentException.class, () -> new OutboxCursor<>("graph_outbox; drop table x", "", rs -> null));
     }
 
+    @Test
+    void aGapHeldByTheNewestTransactionIsWaitedForByAReaderInAutocommit() throws SQLException {
+        aGapHeldByTheNewestTransactionIsWaitedFor(true);
+    }
+
+    @Test
+    void aGapHeldByTheNewestTransactionIsWaitedForByAReaderInItsOwnTransaction() throws SQLException {
+        aGapHeldByTheNewestTransactionIsWaitedFor(false);
+    }
+
+    /** The gap's transaction began after the one that committed, and nothing has ended since: it is above every finished transaction id. */
+    private static void aGapHeldByTheNewestTransactionIsWaitedFor(boolean autocommit) throws SQLException {
+        OutboxCursor<String> cursor = new OutboxCursor<>("publication_log", "kind", rs -> rs.getString(2));
+        long start = head();
+        try (Connection older = open(); Connection reader = open(); Connection newest = open()) {
+            xid(older);
+            if (!autocommit) {
+                xid(reader);                                         // as the relay: its own id is taken before the gap's
+            }
+            event(newest, version - 1, "PUBLISHED");                 // start + 1, still running
+            event(older, version, "QUARANTINED");                    // start + 2
+            older.commit();
+            reader.setAutoCommit(autocommit);
+            for (int i = 0; i < 4; i++) {
+                assertEquals(List.of(), cursor.next(reader, start, 100), "start + 1 is still on its way, read " + i);
+                if (!autocommit) {
+                    reader.commit();
+                    xid(reader);
+                }
+            }
+            newest.commit();
+            if (!autocommit) {
+                reader.commit();
+            }
+            assertEquals(List.of(start + 1, start + 2), cursor.next(reader, start, 100).stream().map(OutboxCursor.Entry::position).toList());
+        }
+    }
+
+    /** A position is never held by a transaction without an id, which no snapshot would show: the id is taken first. */
+    @Test
+    void aWriterHasItsTransactionIdBeforeItTakesAPosition() throws SQLException {
+        for (String insert : List.of("INSERT INTO publication_log (kind, volume_node_id) SELECT 'WINDOW', NULL::uuid WHERE false",
+                "INSERT INTO graph_outbox (change_id, kind, graph_iri, body) SELECT 'x', 'DROP_GRAPH', 'urn:x', ''::bytea WHERE false")) {
+            try (Connection c = open(); Statement st = c.createStatement()) {
+                st.executeUpdate(insert);
+                try (ResultSet rs = st.executeQuery("SELECT pg_current_xact_id_if_assigned()::text")) {
+                    rs.next();
+                    assertNotNull(rs.getString(1), insert);
+                }
+                c.rollback();
+            }
+        }
+    }
+
+    private static void xid(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SELECT pg_current_xact_id()");
+        }
+    }
+
     private static Connection open() throws SQLException {
         Connection c = ds.getConnection();
         c.setAutoCommit(false);

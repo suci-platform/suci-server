@@ -80,25 +80,37 @@ final class QuadWorker implements Callable<QuadWorker.Result> {
     @Override
     public Result call() throws Exception {
         try (quadConn; Connection tc = termConn; InputStream in = input.get()) {
-            quadConn.setAutoCommit(false);
-            quads = new CopyBuffer(quadConn.unwrap(PGConnection.class).getCopyAPI().copyIn(quadSql));
-            if (tc != null) {
-                tc.setAutoCommit(false);
-                terms = new CopyBuffer(tc.unwrap(PGConnection.class).getCopyAPI().copyIn(termSql));
+            try {
+                quadConn.setAutoCommit(false);
+                quads = new CopyBuffer(quadConn.unwrap(PGConnection.class).getCopyAPI().copyIn(quadSql));
+                if (tc != null) {
+                    tc.setAutoCommit(false);
+                    terms = new CopyBuffer(tc.unwrap(PGConnection.class).getCopyAPI().copyIn(termSql));
+                }
+                RDFParser.create().source(in).lang(Lang.NQUADS).labelToNode(LabelToNode.createUseLabelEncoded()).build().parse(new Sink());
+                quads.finish();
+                quadConn.commit();
+                if (terms != null) {
+                    terms.finish();
+                    tc.commit();
+                }
+                return new Result(count);
+            } finally {
+                // An open COPY holds the connection: a pool's rollback on close would wait for it for ever.
+                cancel(quads);
+                cancel(terms);
             }
-            RDFParser.create().source(in).lang(Lang.NQUADS).labelToNode(LabelToNode.createUseLabelEncoded()).build().parse(new Sink());
-            quads.finish();
-            quadConn.commit();
-            if (terms != null) {
-                terms.finish();
-                tc.commit();
-            }
-            return new Result(count);
         } catch (RuntimeException e) {
             if (e instanceof IllegalArgumentException || e instanceof org.apache.jena.riot.RiotException) {
                 throw new IOException(e.getMessage(), e);
             }
             throw e;
+        }
+    }
+
+    private static void cancel(CopyBuffer copy) {
+        if (copy != null) {
+            copy.cancelIfOpen();
         }
     }
 
