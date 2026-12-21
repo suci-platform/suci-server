@@ -51,6 +51,11 @@ public class EmbedJob implements DockJob {
     }
 
     @Override
+    public boolean background() {
+        return true;
+    }
+
+    @Override
     public boolean wanted(PgEditions.Card card) {
         return Jdbc.tx(ds, c -> PgVectors.anyPassage(c, card.cardId()));
     }

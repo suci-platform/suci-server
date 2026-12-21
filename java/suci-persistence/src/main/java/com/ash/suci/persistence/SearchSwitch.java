@@ -39,7 +39,7 @@ public final class SearchSwitch {
         }
     }
 
-    /** Turns search on again at the node where it was turned off. Passages come back only as documents are indexed again. */
+    /** Turns search on again at the node where it was turned off, and queues its Editions to be indexed again. */
     public static void on(Connection c, CallNumber node) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM search_off WHERE node_id = (SELECT node_id FROM library_nodes WHERE call_number = ?)")) {
             ps.setString(1, node.toString());
@@ -47,5 +47,6 @@ public final class SearchSwitch {
                 throw new IllegalStateException("Search is not turned off at " + node + ".");
             }
         }
+        PgReindex.under(c, node);
     }
 }

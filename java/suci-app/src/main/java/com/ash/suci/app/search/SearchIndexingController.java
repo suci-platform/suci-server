@@ -4,6 +4,7 @@ package com.ash.suci.app.search;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.changes.AdminChangesController;
+import com.ash.suci.app.dock.DockService;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
@@ -11,6 +12,7 @@ import com.ash.suci.core.CallNumber;
 import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgAudit;
+import com.ash.suci.persistence.PgReindex;
 import com.ash.suci.persistence.PgStacks;
 import com.ash.suci.persistence.SearchSwitch;
 import java.util.LinkedHashMap;
@@ -22,6 +24,7 @@ import javax.sql.DataSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -34,6 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
  * <li>{@code GET /api/v1/search/indexing?node=}: whether documents at the node are indexed (search.manage there).</li>
  * <li>{@code PUT /api/v1/search/indexing} {@code {"node", "indexed", "reason"}}: {@code indexed: false} applies at once and deletes the
  * passages there (200); {@code true} is a maker-checker change a second person approves (202).</li>
+ * <li>{@code POST /api/v1/search/reindex} {@code {"node", "reason"}}: the Editions there are indexed again in the background (202), e.g. after
+ * the default language changed.</li>
  * </ul>
  * A node the caller cannot see answers 404.
  */
@@ -46,8 +51,11 @@ public class SearchIndexingController {
     private final PgAudit audit;
     private final PgAdminChanges changes;
     private final PgStacks stacks;
+    private final DockService dock;
 
-    public SearchIndexingController(DataSource ds, Authority authority, Entitlements entitlements, PgAudit audit, PgAdminChanges changes, PgStacks stacks) {
+    public SearchIndexingController(DataSource ds, Authority authority, Entitlements entitlements, PgAudit audit, PgAdminChanges changes, PgStacks stacks,
+            DockService dock) {
+        this.dock = dock;
         this.ds = ds;
         this.authority = authority;
         this.entitlements = entitlements;
@@ -100,6 +108,35 @@ public class SearchIndexingController {
         out.put("indexed", false);
         out.put("state", "APPLIED");
         return ResponseEntity.ok(out);
+    }
+
+    /** @param reason why, for the record */
+    public record Reindex(String node, String reason) {
+    }
+
+    /** How many Editions were queued is not said: some may be ones the caller cannot see. */
+    @PostMapping("/api/v1/search/reindex")
+    public ResponseEntity<Map<String, Object>> reindex(@RequestBody Reindex r, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        if (r.reason() == null || r.reason().isBlank()) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "The request gives node and a reason.");
+        }
+        CallNumber at = managed(who, r.node());
+        if (Jdbc.tx(ds, c -> SearchSwitch.offAt(c, at)).isPresent()) {
+            throw new SuciException(ErrorCode.CONFLICT, "Search is turned off at " + at + ", so nothing there is indexed.");
+        }
+        try {
+            Jdbc.tx(ds, c -> PgReindex.request(c, at, who, r.reason().strip()));
+        } catch (RuntimeException e) {
+            audit.record(who, "search.reindex", at.toString(), "FAILED", false);
+            throw e;
+        }
+        audit.record(who, "search.reindex", at.toString(), "ALLOWED", false);
+        dock.wake();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("node", at.toString());
+        out.put("state", "QUEUED");
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(out);
     }
 
     /** The node, if the caller sees it and may manage search there. */

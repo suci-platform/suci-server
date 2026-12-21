@@ -332,6 +332,7 @@ public final class PgStacks {
                     ps.setObject(1, me.id);
                     ps.execute();
                 }
+                PgReindex.moved(c, me.id, me.type == NodeType.VOLUME && !to.rdns().getFirst().equals(node.rdns().getFirst()));
                 c.commit();                                         // the library_nodes trigger bumped the epochs
                 return new Moved(moveId, node, to, subtree.size(), roles);
             } catch (SQLException | RuntimeException e) {

@@ -804,6 +804,27 @@ CREATE TABLE catalog_chunks (
   UNIQUE (card_id, ordinal),
   CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
 
+-- What an Edition's passages were made with, also when there are none (a document with no text): how the re-index sweep finds Editions never
+-- indexed, or indexed by an older version, without reading a document. A row goes with the passages when they are deleted.
+CREATE TABLE chunk_state (
+  card_id    UUID PRIMARY KEY REFERENCES catalog_cards(card_id) ON DELETE CASCADE,
+  version    TEXT NOT NULL,                           -- the chunker, analyzer and reader versions
+  passages   INT NOT NULL,
+  vectors_of TEXT,                                    -- the model every passage has a vector of; null until then
+  indexed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- Deletes Editions' passages for good (a shred, search turned off) and asks for a vacuum of each Library that lost some. The request carries this
+-- transaction's id: a vacuum started while any transaction can still see the rows would leave them.
+CREATE FUNCTION chunks_erase(cards UUID[]) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  DELETE FROM chunk_state WHERE card_id = ANY (cards);
+  WITH gone AS (DELETE FROM catalog_chunks WHERE card_id = ANY (cards) RETURNING card_id)
+    INSERT INTO work_queue (kind, partition_key, payload)
+    SELECT DISTINCT 'shred-vacuum', l.node_id::text, jsonb_build_object('library', l.node_id, 'xid', pg_current_xact_id()::text)
+      FROM (SELECT DISTINCT card_id FROM gone) g JOIN catalog_cards cc USING (card_id) JOIN library_nodes n ON n.node_id = cc.volume_node_id
+      JOIN library_nodes l ON l.ltree_path = subpath(n.ltree_path, 0, 1);
+END $$;
+
 -- Where search is turned off (Sprint 11): a node and everything under it, with no exception lower down (an MNPI Wing). Turning it off deletes the
 -- passages there in the same transaction, and nothing there is indexed while it is off; who did it, and when, is in the audit log too.
 CREATE TABLE search_off (
@@ -831,8 +852,8 @@ END $$;
 CREATE FUNCTION search_off_apply(node UUID) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
 BEGIN
   IF search_is_off(node) THEN
-    DELETE FROM catalog_chunks WHERE card_id IN (SELECT cc.card_id FROM library_nodes o JOIN library_nodes n ON n.ltree_path <@ o.ltree_path
-      JOIN catalog_cards cc ON cc.volume_node_id = n.node_id WHERE o.node_id = node);
+    PERFORM chunks_erase(ARRAY(SELECT cc.card_id FROM library_nodes o JOIN library_nodes n ON n.ltree_path <@ o.ltree_path
+      JOIN catalog_cards cc ON cc.volume_node_id = n.node_id WHERE o.node_id = node));
   END IF;
 END $$;
 CREATE FUNCTION search_off_set() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
@@ -1503,6 +1524,8 @@ CREATE INDEX work_queue_claimed ON work_queue (claim_expires) WHERE state = 'CLA
 -- A claim takes the oldest open work by work_id. Without this, that walk passes every DONE row first: about 85 ms a claim at 110,000 rows,
 -- which held the Dock to 7 Editions/s in the Sprint 10 ingest check (67/s with it).
 CREATE INDEX work_queue_open ON work_queue (work_id) WHERE state IN ('READY','CLAIMED');
+-- The re-index sweep asks whether an Edition has such work already.
+CREATE INDEX work_queue_indexing ON work_queue (partition_key, kind) WHERE kind IN ('reindex','embed');
 
 -- Retries on another node take effect once: the result of each mutating call, by idempotency key
 CREATE TABLE idempotency_keys (
