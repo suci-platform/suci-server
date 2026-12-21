@@ -206,9 +206,9 @@ class SliceLeakageServerTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
     }
 
-    String mcp(String who, String sparql) throws Exception {
+    String mcp(String who, String sparql, String... kg) throws Exception {
         String call = json.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/call", "params",
-                Map.of("name", "query_graph", "arguments", Map.of("sparql", sparql, "limit", 500))));
+                Map.of("name", "query_graph", "arguments", Map.of("sparql", sparql, "limit", 500, "kg", List.of(kg)))));
         HttpRequest req = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/mcp")).header("Authorization", bearer(who))
                 .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(call)).build();
@@ -309,6 +309,9 @@ class SliceLeakageServerTest {
                 probes++;
             }
             noneOf(who + " MCP", mcp(who, ALL));
+            for (String[] kg : new String[][] {{"mentions"}, {"facts"}, {"mentions", "facts", "tier3"}}) {
+                noneOf(who + " MCP kg " + List.of(kg), mcp(who, ALL, kg));
+            }
             noneOf(who + " facts", mvc.perform(get("/api/v1/facts").param("limit", "1000").header("Authorization", bearer(who))).andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString());
             noneOf(who + " facts as of", mvc.perform(get("/api/v1/facts").param("limit", "1000").param("validAt", afterAll).param("knownAt", afterAll)
@@ -331,6 +334,10 @@ class SliceLeakageServerTest {
         assertTrue(byDefault.contains(shown.graph()), "the Edition graph is read");
         assertFalse(byDefault.contains(mentions) || byDefault.contains(facts), "no built-in slice by default: " + byDefault);
         assertFalse(mcp("rita", ALL).contains(mentions), "nor over MCP");
+        assertTrue(mcp("rita", ALL, "mentions").contains(mentions), "but named, over MCP too");
+        assertFalse(mcp("rita", ALL, "mentions").contains(facts), "and only what is named");
+        assertTrue(mcp("rita", ALL, "facts").contains(facts));
+        assertTrue(mcp("rita", ALL, "Not a slug").contains("kg names Domain KGs by their slugs"), "a wrong name is refused in words");
         mvc.perform(get("/api/v1/graph/node").param("iri", shown.graph() + "#m0").header("Authorization", bearer("rita"))).andExpect(status().isNotFound());
 
         ObjectNode m = json.createObjectNode().put("query", ALL);

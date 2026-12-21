@@ -192,6 +192,8 @@ public final class SuciMcp {
                 "sparql", Map.of("type", "string", "description", "A SPARQL 1.1 SELECT or ASK query"),
                 "validAt", Map.of("type", "string", "description", "Answer as of this time (ISO-8601); now when left out"),
                 "under", Map.of("type", "string", "description", "Only graphs under this node, by its Call Number (e.g. ou=Risk,o=Bank)"),
+                "kg", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Only these Domain KGs, by slug (e.g. risk); "
+                        + "facts and mentions name the graphs of extracted facts and mentions, which are read only when named"),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", GRAPH_MAX_LIMIT, "default", GRAPH_DEFAULT_LIMIT)));
         McpSchema.Tool tool = McpSchema.Tool.builder().name("query_graph").title("Query the knowledge graph")
                 .description("Runs a SPARQL SELECT or ASK over the graphs your Library Card may read: the graphs of the Editions in effect and "
@@ -208,7 +210,8 @@ public final class SuciMcp {
                 if (limit < 1 || limit > GRAPH_MAX_LIMIT) {
                     throw new McpCatalog.Refused("limit is between 1 and " + GRAPH_MAX_LIMIT + ".");
                 }
-                Map<String, Object> answer = graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), limit, GRAPH_MAX_CHARS);
+                Map<String, Object> answer = graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), strings(a, "kg"), limit,
+                        GRAPH_MAX_CHARS);
                 // the JSON once, as text: the same payload again as structured content would double what is sent past the cap
                 return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).isError(false).build();
             } catch (McpCatalog.Refused e) {
@@ -226,6 +229,17 @@ public final class SuciMcp {
     private static String string(Map<String, Object> a, String k) {
         Object v = a.get(k);
         return v == null ? null : v.toString();
+    }
+
+    private static List<String> strings(Map<String, Object> a, String k) {
+        Object v = a.get(k);
+        if (v == null) {
+            return List.of();
+        }
+        if (v instanceof List<?> l && l.stream().allMatch(String.class::isInstance)) {
+            return l.stream().map(String.class::cast).toList();
+        }
+        throw new McpCatalog.Refused(k + " is a list of texts.");
     }
 
     private static int integer(Map<String, Object> a, String k, int dflt) {
