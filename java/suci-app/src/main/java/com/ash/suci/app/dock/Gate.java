@@ -4,6 +4,7 @@ package com.ash.suci.app.dock;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AsOf;
+import com.ash.suci.dock.extract.Tier1;
 import com.ash.suci.dock.graph.EditionGraphBuilder;
 import com.ash.suci.dock.graph.EditionProvenance;
 import com.ash.suci.graph.model.GraphTier;
@@ -169,11 +170,17 @@ public final class Gate {
         String dn = card.editionDn();
         String previous = card.version() > 1 ? EditionService.graphUri(dn.substring(0, dn.lastIndexOf('@') + 1) + (card.version() - 1)) : null;
         List<Quad> prov = EditionProvenance.build(new EditionProvenance.Facts(card.cardId(), card.editionGraphUri(), previous, card.committedAt(),
-                acquiredBy, card.sha256(), conforms ? bindings.stream().map(Binding::versionIri).sorted().toList() : List.of()));
+                acquiredBy, card.sha256(), conforms ? bindings.stream().map(Binding::versionIri).sorted().toList() : List.of(), extractor(card)));
         List<Quad> all = new ArrayList<>(built.quads());
         all.addAll(prov);
         return new GraphChange.CreateGraph("edition-graph:" + card.cardId(), new Term.Iri(card.editionGraphUri()), GraphTier.EDITION,
                 EditionGraphBuilder.sorted(all));
+    }
+
+    /** What read the Edition's text, as its extract step recorded it (only a reader other than the text one is recorded). */
+    private String extractor(PgEditions.Card card) {
+        return dock.stepDetail(card.cardId(), "extract").map(d -> DockService.parse(d).path("extractor").asText("")).filter(e -> !e.isEmpty())
+                .orElse("tier1/" + Tier1.VERSION);
     }
 
     private static Object plain(String json) {

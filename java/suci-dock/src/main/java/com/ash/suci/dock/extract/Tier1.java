@@ -7,8 +7,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -26,10 +23,9 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
- * Tier 1 extraction (F-EXT-01): deterministic, no model, no network. From a text document (Markdown, plain text, CSV, JSON, YAML): its
- * front matter, its Markdown tables, identifiers whose check digits hold, dictionary terms (Aho-Corasick) and money amounts. The same
- * document always gives the same result, in the same order (FR-05: Tier 1 is bit-identical on re-run). Other formats (PDF, Office) wait
- * for their text from Tier 2; they are reported as skipped, never guessed at. Thread-safe.
+ * Tier 1 extraction (F-EXT-01): deterministic, no model, no network. From a document's text ({@link DocumentText}): its front matter, its
+ * Markdown tables, identifiers whose check digits hold, dictionary terms (Aho-Corasick) and money amounts. The same document always gives the
+ * same result, in the same order (FR-05: Tier 1 is bit-identical on re-run). Thread-safe.
  */
 public final class Tier1 {
 
@@ -37,8 +33,11 @@ public final class Tier1 {
     public static final String VERSION = "1";
     public static final String DEFAULT_CONTROL_IDS = "\\b(?:CTRL|CTL|KC)-\\d{2,6}\\b";
 
-    /** What Tier 1 found, and what it could not read. */
-    public record Result(List<Extract> extracts, List<String> warnings, boolean skipped) {
+    /** This extractor as facts and provenance name it. */
+    static final String EXTRACTOR = "tier1/" + VERSION;
+
+    /** What Tier 1 found, and what in the text it could not make sense of. */
+    public record Result(List<Extract> extracts, List<String> warnings) {
     }
 
     private static final Pattern TABLE_SEP = Pattern.compile("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$");
@@ -91,37 +90,6 @@ public final class Tier1 {
         return dictionary.size();
     }
 
-    /** Whether Tier 1 reads this content type. */
-    public static boolean reads(String contentType) {
-        String t = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).split(";")[0].strip();
-        return t.startsWith("text/") || t.equals("application/json") || t.equals("application/yaml") || t.equals("application/x-yaml")
-                || t.equals("application/markdown");
-    }
-
-    public Result extract(byte[] document, String contentType) {
-        if (!reads(contentType)) {
-            return new Result(List.of(), List.of("Tier 1 reads text documents; " + (contentType == null ? "this one has no type" : contentType)
-                    + " waits for its text from Tier 2"), true);
-        }
-        Optional<String> text = text(document);
-        return text.isEmpty() ? new Result(List.of(), List.of("the document is not UTF-8 text"), true) : extract(text.get());
-    }
-
-    /** The text every tier and the index read, with the offsets their spans use; empty when the document is not UTF-8. */
-    public static Optional<String> text(byte[] document) {
-        String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(java.nio.ByteBuffer.wrap(document)).toString();
-        } catch (CharacterCodingException e) {
-            return Optional.empty();
-        }
-        if (text.startsWith("﻿")) {
-            text = " " + text.substring(1);                          // keep offsets: the mark becomes a space
-        }
-        return Optional.of(text);
-    }
-
     public Result extract(String text) {
         List<Extract> out = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
@@ -134,7 +102,7 @@ public final class Tier1 {
         }
         amounts(text, out);
         out.sort(Comparator.comparingInt(Extract::start).thenComparing(e -> e.kind().ordinal()).thenComparing(Extract::label));
-        return new Result(List.copyOf(out), List.copyOf(warnings), false);
+        return new Result(List.copyOf(out), List.copyOf(warnings));
     }
 
     private static void frontMatter(String text, List<Extract> out, List<String> warnings) {

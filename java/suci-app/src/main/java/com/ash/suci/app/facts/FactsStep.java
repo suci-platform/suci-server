@@ -4,6 +4,7 @@ package com.ash.suci.app.facts;
 import com.ash.suci.app.dock.DockStep;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.graph.GraphStores;
+import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.dock.extract.Quantities;
 import com.ash.suci.dock.extract.Tier1;
 import com.ash.suci.dock.graph.EditionGraphBuilder;
@@ -16,9 +17,6 @@ import com.ash.suci.persistence.PgFacts;
 import com.ash.suci.trust.sign.Canonical;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
@@ -55,10 +53,12 @@ public class FactsStep implements DockStep {
     static final String ACTIVITY = "urn:suci:software:tier1-quantities/" + Quantities.VERSION;
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private final DocumentText texts;
     private final Tier1 tier1;
     private final GraphStores store;
 
-    public FactsStep(Tier1 tier1, GraphStores store) {
+    public FactsStep(DocumentText texts, Tier1 tier1, GraphStores store) {
+        this.texts = texts;
         this.tier1 = tier1;
         this.store = store;
     }
@@ -71,24 +71,16 @@ public class FactsStep implements DockStep {
     @Override
     public boolean run(Context ctx) {
         EditionService.Opened opened = ctx.open();
-        if (!Tier1.reads(opened.contentType())) {
-            return ctx.skipped("Tier 1 reads text documents; " + (opened.contentType() == null ? "this one has no type" : opened.contentType()));
+        DocumentText.Read read = texts.read(opened.content(), opened.contentType());
+        if (read.isSkipped()) {
+            return ctx.skipped(read.skipped());
         }
-        String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(opened.content())).toString();
-        } catch (CharacterCodingException e) {
-            return ctx.skipped("the document is not UTF-8 text");
-        }
-        if (text.startsWith("﻿")) {
-            text = " " + text.substring(1);                          // as Tier 1: the same offsets in both
-        }
+        String extractor = Quantities.extractor(read.extractor());
         long t0 = System.nanoTime();
-        Built b = build(ctx.card(), text, tier1);
+        Built b = build(ctx.card(), read.text(), tier1, extractor);
         Map<String, Object> detail = new TreeMap<>();
         detail.put("tier", 1);
-        detail.put("extractor", Quantities.EXTRACTOR);
+        detail.put("extractor", extractor);
         detail.put("found", b.found());
         detail.put("factsSha256", b.factsSha256());
         detail.put("graph", b.graph());
@@ -114,7 +106,7 @@ public class FactsStep implements DockStep {
      * The facts of an Edition's text. A fact the document dates ("as at 31 December 2026") is DOCUMENT-based; any other, when the Edition
      * says when it takes effect, is dated by that (EDITION_EFFECTIVE); otherwise it has no as-of date.
      */
-    static Built build(PgEditions.Card card, String text, Tier1 tier1) {
+    static Built build(PgEditions.Card card, String text, Tier1 tier1, String extractor) {
         List<Quantities.Fact> facts = Quantities.find(text, tier1.extract(text).extracts());
         LocalDate effective = card.effectiveAt() == null ? null : LocalDate.ofInstant(card.effectiveAt(), ZoneOffset.UTC);
         String edition = card.editionGraphUri();
@@ -126,7 +118,7 @@ public class FactsStep implements DockStep {
             String basis = f.asOf() != null ? "DOCUMENT" : effective != null ? "EDITION_EFFECTIVE" : null;
             rows.add(new PgFacts.Row(1, i, f.kind().name(), f.subject() == null ? null : edition + "#" + f.subject(), f.concept(), f.op(),
                     f.value() == null ? null : f.value().stripTrailingZeros(), f.valueHi() == null ? null : f.valueHi().stripTrailingZeros(),
-                    f.valueText(), f.valueDate(), f.unitUcum(), f.currency(), asOf, basis, f.spanRef(), f.tableRef(), Quantities.EXTRACTOR,
+                    f.valueText(), f.valueDate(), f.unitUcum(), f.currency(), asOf, basis, f.spanRef(), f.tableRef(), extractor,
                     f.confidence(), null));
             found.merge(f.kind().name(), 1, Integer::sum);
         }

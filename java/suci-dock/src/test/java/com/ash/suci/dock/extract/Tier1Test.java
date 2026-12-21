@@ -37,11 +37,11 @@ class Tier1Test {
             """;
 
     final Tier1 tier1 = Tier1.standard(null, null);
+    final DocumentText texts = new DocumentText(new PdfText(PdfText.Settings.DEFAULT));
 
     @Test
     void findsWhatTheDocumentSaysAndOnlyWhereChecksHold() {
-        var r = tier1.extract(POLICY.getBytes(StandardCharsets.UTF_8), "text/markdown; charset=utf-8");
-        assertFalse(r.skipped());
+        var r = tier1.extract(texts.read(POLICY.getBytes(StandardCharsets.UTF_8), "text/markdown; charset=utf-8").text());
         assertTrue(r.warnings().isEmpty(), r.warnings().toString());
         Map<Extract.Kind, List<Extract>> by = r.extracts().stream().collect(Collectors.groupingBy(Extract::kind));
 
@@ -91,10 +91,10 @@ class Tier1Test {
 
     @Test
     void otherFormatsAndBadTextAreSkippedWithTheReason() {
-        var pdf = tier1.extract(new byte[] {'%', 'P', 'D', 'F'}, "application/pdf");
-        assertTrue(pdf.skipped() && pdf.warnings().getFirst().contains("Tier 2"));
-        var latin1 = tier1.extract(new byte[] {(byte) 0xE9, 'x'}, "text/plain");
-        assertTrue(latin1.skipped() && latin1.warnings().getFirst().contains("UTF-8"));
+        assertEquals("there is no text reader for image/png", texts.read(new byte[] {1}, "image/png").skipped());
+        assertEquals("the document has no type", texts.read(new byte[] {'x'}, null).skipped());
+        assertEquals("the document is not UTF-8 text", texts.read(new byte[] {(byte) 0xE9, 'x'}, "text/plain").skipped());
+        assertEquals(" x", texts.read("\uFEFFx".getBytes(StandardCharsets.UTF_8), "text/plain").text(), "the mark becomes a space: offsets stay");
         var open = tier1.extract("---\ntitle: x\nno end\n");
         assertTrue(open.warnings().getFirst().contains("not closed"));
     }

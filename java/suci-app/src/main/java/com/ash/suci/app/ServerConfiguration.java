@@ -25,6 +25,8 @@ import org.springframework.core.env.Environment;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import com.ash.suci.app.dock.DockService;
 import com.ash.suci.app.dock.DockWorkers;
+import com.ash.suci.dock.extract.DocumentText;
+import com.ash.suci.dock.extract.PdfText;
 import com.ash.suci.dock.extract.Tier1;
 import com.ash.suci.persistence.PgDock;
 import com.ash.suci.app.editions.EditionService;
@@ -154,8 +156,8 @@ public class ServerConfiguration {
     /** The MCP server (F-MCP-01) at /api/v1/mcp: behind the same token filter as the API, so every call carries a Library Card. */
     @Bean
     com.ash.suci.mcp.SuciMcp suciMcp(com.ash.suci.persistence.PgCatalogSearch search, EditionService editions, PgDock dock,
-            com.ash.suci.app.security.Authority authority, com.ash.suci.persistence.PgAudit audit) {
-        var catalog = new com.ash.suci.app.mcp.LibraryCatalog(search, editions, dock, authority, audit);
+            com.ash.suci.app.security.Authority authority, com.ash.suci.persistence.PgAudit audit, DocumentText texts) {
+        var catalog = new com.ash.suci.app.mcp.LibraryCatalog(search, editions, dock, authority, audit, texts);
         return new com.ash.suci.mcp.SuciMcp(catalog, new com.fasterxml.jackson.databind.ObjectMapper()
                 .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()), "/api/v1/mcp", "0.1.0", req -> {
                     Object p = req.getAttribute(com.ash.suci.app.security.Principal.ATTRIBUTE);
@@ -218,8 +220,19 @@ public class ServerConfiguration {
     }
 
     @Bean
-    DockService dockService(EditionService editions, PgDock dock, Tier1 tier1, SuciConfig config) {
-        return new DockService(editions, dock, tier1, config.node().id());
+    DocumentText documentText(Environment env) {
+        PdfText.Settings d = PdfText.Settings.DEFAULT;
+        return new DocumentText(new PdfText(new PdfText.Settings(
+                env.getProperty("suci.dock.pdf.max-pages", Integer.class, d.maxPages()),
+                env.getProperty("suci.dock.pdf.max-chars", Integer.class, d.maxChars()),
+                env.getProperty("suci.dock.pdf.heap-mb", Integer.class, d.heapMb()),
+                env.getProperty("suci.dock.pdf.seconds", Integer.class, d.seconds()),
+                env.getProperty("suci.dock.pdf.at-once", Integer.class, d.atOnce()), java.util.List.of())));
+    }
+
+    @Bean
+    DockService dockService(EditionService editions, PgDock dock, DocumentText texts, Tier1 tier1, SuciConfig config) {
+        return new DockService(editions, dock, texts, tier1, config.node().id());
     }
 
     @Bean
