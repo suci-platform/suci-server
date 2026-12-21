@@ -407,6 +407,7 @@ class FactsServerTest {
     }
 
     @Test
+    @com.ash.suci.app.LakeParity
     void theLakeCopiesAreSealedUnlessProtectionIsNoneAndShreddingLeavesThemUnreadable() throws Exception {
         String sealedCanary = "FACTCANARY" + RUN + "G", plainCanary = "FACTCANARY" + RUN + "H";
         JsonNode sealedUp = publish(volume(CREDIT, "Shred"), doc(sealedCanary, "EUR 253m"), true);

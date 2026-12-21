@@ -155,6 +155,7 @@ public final class LakeTables {
                 }
                 group = new ArrayList<>(q.subList(0, Math.min(GROUP, q.size())));
             }
+            boolean idle = false;
             try {
                 commit(libraryId, group.stream().map(Pending::edition).toList());
                 group.forEach(p -> p.done().complete(null));
@@ -164,15 +165,16 @@ public final class LakeTables {
                 synchronized (waiting) {
                     List<Pending> q = waiting.get(key);
                     q.removeAll(group);
-                    if (q.isEmpty()) {
+                    idle = q.isEmpty();
+                    if (idle) {
                         waiting.remove(key);
                     }
                 }
             }
-            synchronized (waiting) {
-                if (!waiting.containsKey(key)) {
-                    return;
-                }
+            // The leader that emptied the queue is done. Looking the key up again instead let it carry on into the queue of a job that
+            // arrived after, which that job's own leader was already committing: two leaders, one removed the queue under the other.
+            if (idle) {
+                return;
             }
         }
     }
