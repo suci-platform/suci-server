@@ -241,7 +241,11 @@ public class ServerConfiguration {
         if (workers < 0 || workers > 64) {
             throw new IllegalStateException("suci.dock.workers must be between 0 and 64: " + workers);
         }
-        return new DockWorkers(dock, workers, java.time.Duration.ofMillis(Long.parseLong(env.getProperty("suci.dock.poll-millis", "1000").strip())),
+        int background = Integer.parseInt(env.getProperty("suci.dock.background-workers", "2").strip());
+        if (background < 0 || background > 64) {
+            throw new IllegalStateException("suci.dock.background-workers must be between 0 and 64: " + background);
+        }
+        return new DockWorkers(dock, workers, background, java.time.Duration.ofMillis(Long.parseLong(env.getProperty("suci.dock.poll-millis", "1000").strip())),
                 java.time.Duration.ofSeconds(Long.parseLong(env.getProperty("suci.dock.claim-seconds", "120").strip())),
                 Integer.parseInt(env.getProperty("suci.dock.max-attempts", "5").strip()));
     }

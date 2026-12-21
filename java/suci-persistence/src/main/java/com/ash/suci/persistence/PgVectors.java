@@ -126,7 +126,15 @@ public final class PgVectors {
             ps.setObject(2, card);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                return new Stored(rs.getInt(1), rs.getInt(2), rs.getString(3));
+                Stored s = new Stored(rs.getInt(1), rs.getInt(2), rs.getString(3));
+                if (s.passages() == s.vectors()) {
+                    try (PreparedStatement all = c.prepareStatement("UPDATE chunk_state SET vectors_of = ? WHERE card_id = ?")) {
+                        all.setString(1, model.id());
+                        all.setObject(2, card);
+                        all.executeUpdate();
+                    }
+                }
+                return s;
             }
         }
     }

@@ -16,7 +16,8 @@ import org.springframework.context.SmartLifecycle;
  * This node's share of the Dock's work: a few virtual threads that claim steps from the shared queue (any node takes any step; a step a
  * stopped node had claimed returns to the queue when its claim runs out). They wake at once when this node queues work, and otherwise
  * look every {@code poll}. A failed step is retried with growing pauses up to {@code maxAttempts}; a step that can never succeed (the
- * Edition fails its checks) fails the acquisition at once.
+ * Edition fails its checks) fails the acquisition at once. The background jobs (vectors, indexing again) have {@code background} threads of
+ * their own: however many wait, a new document finds the workers free.
  */
 public final class DockWorkers implements SmartLifecycle {
 
@@ -24,6 +25,7 @@ public final class DockWorkers implements SmartLifecycle {
 
     private final DockService dock;
     private final int workers;
+    private final int background;
     private final Duration poll;
     private final Duration lease;
     private final int maxAttempts;
@@ -31,13 +33,14 @@ public final class DockWorkers implements SmartLifecycle {
     private final List<Thread> threads = new ArrayList<>();
     private volatile boolean running;
 
-    public DockWorkers(DockService dock, int workers, Duration poll, Duration lease, int maxAttempts) {
+    public DockWorkers(DockService dock, int workers, int background, Duration poll, Duration lease, int maxAttempts) {
         this.dock = dock;
         this.workers = workers;
+        this.background = background;
         this.poll = poll;
         this.lease = lease;
         this.maxAttempts = maxAttempts;
-        dock.onQueued(() -> wake.release(workers));
+        dock.onQueued(() -> wake.release(workers + background));
     }
 
     @Override
@@ -47,15 +50,18 @@ public final class DockWorkers implements SmartLifecycle {
         }
         running = true;
         for (int i = 0; i < workers; i++) {
-            threads.add(Thread.ofVirtual().name("suci-dock-" + i).start(this::loop));
+            threads.add(Thread.ofVirtual().name("suci-dock-" + i).start(() -> loop(false)));
         }
-        LOG.info("Receiving Dock: {} workers on this node", workers);
+        for (int i = 0; i < background; i++) {
+            threads.add(Thread.ofVirtual().name("suci-dock-background-" + i).start(() -> loop(true)));
+        }
+        LOG.info("Receiving Dock: {} workers and {} background workers on this node", workers, background);
     }
 
-    private void loop() {
+    private void loop(boolean behind) {
         while (running) {
             try {
-                var work = dock.store().claim(dock.nodeId(), lease, dock.kinds());
+                var work = dock.store().claim(dock.nodeId(), lease, behind ? dock.backgroundKinds() : dock.kinds(), behind);
                 if (work.isEmpty()) {
                     wake.tryAcquire(poll.toMillis(), TimeUnit.MILLISECONDS);
                     continue;

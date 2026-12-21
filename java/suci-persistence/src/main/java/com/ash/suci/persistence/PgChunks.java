@@ -30,23 +30,31 @@ public final class PgChunks {
     }
 
     /**
-     * Replaces an Edition's passages, in the caller's transaction: running the step again gives exactly its new rows. Where search is turned
-     * off, it leaves none.
+     * Makes an Edition's passages exactly these, in the caller's transaction, and records the {@code version} they were made with. Where search
+     * is turned off, it leaves none. Passages that are the same already stay, with their vectors: rewriting them would delete both. Returns
+     * whether it changed anything.
      */
-    public static void write(Connection c, UUID card, List<Row> rows) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("DELETE FROM catalog_chunks WHERE card_id = ?")) {
+    public static boolean write(Connection c, UUID card, List<Row> rows, String version) throws SQLException {
+        if (!yes(c, "SELECT chunks_may_be_written(?)", card)) {
+            erase(c, card);
+            return false;
+        }
+        // the document's lock, before any passage is touched: writers of one Edition take turns, and in the order a refresh locks
+        run(c, "INSERT INTO chunk_index_documents AS d (volume_node_id) SELECT volume_node_id FROM catalog_cards WHERE card_id = ? "
+                + "ON CONFLICT (volume_node_id) DO UPDATE SET next_at = d.next_at", card);
+        boolean same = same(c, card, rows);
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO chunk_state AS s (card_id, version, passages) VALUES (?, ?, ?) ON CONFLICT (card_id) DO UPDATE "
+                + "SET version = EXCLUDED.version, passages = EXCLUDED.passages, indexed_at = now(), vectors_of = CASE WHEN ? THEN s.vectors_of END")) {
             ps.setObject(1, card);
+            ps.setString(2, version);
+            ps.setInt(3, rows.size());
+            ps.setBoolean(4, same);
             ps.executeUpdate();
         }
-        try (PreparedStatement ps = c.prepareStatement("SELECT chunks_may_be_written(?)")) {
-            ps.setObject(1, card);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                if (!rs.getBoolean(1)) {
-                    return;
-                }
-            }
+        if (same) {
+            return false;
         }
+        run(c, "DELETE FROM catalog_chunks WHERE card_id = ?", card);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, "
                 + "chunker_version, content, content_enc, lex, lex_length) SELECT card_id, card_no, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::tsvector, ? FROM catalog_cards WHERE card_id = ?")) {
             int n = 0;
@@ -75,6 +83,60 @@ public final class PgChunks {
         try (PreparedStatement ps = c.prepareStatement("SELECT chunk_index_refresh(volume_node_id) FROM catalog_cards WHERE card_id = ?")) {
             ps.setObject(1, card);
             ps.execute();
+        }
+        return true;
+    }
+
+    /** Whether the stored passages are these. A sealed text is compared by its hash: sealing it again never gives the same bytes. */
+    private static boolean same(Connection c, UUID card, List<Row> rows) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM catalog_chunks WHERE card_id = ?")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                if (rs.getInt(1) != rows.size()) {
+                    return false;
+                }
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT NOT EXISTS (SELECT 1 FROM unnest(?::int[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], "
+                + "?::text[], ?::boolean[], ?::text[]) AS n(ordinal, kind, lang, heading, span_ref, sha256, version, sealed, lex) WHERE NOT EXISTS (SELECT 1 "
+                + "FROM catalog_chunks k WHERE k.card_id = ? AND k.ordinal = n.ordinal AND k.kind = n.kind AND k.lang = n.lang AND k.heading = n.heading "
+                + "AND k.span_ref = n.span_ref AND k.chunk_sha256 = n.sha256 AND k.chunker_version = n.version AND (k.content IS NULL) = n.sealed "
+                + "AND k.lex = n.lex::tsvector))")) {
+            ps.setArray(1, c.createArrayOf("int", rows.stream().map(Row::ordinal).toArray()));
+            int i = 2;
+            for (java.util.function.Function<Row, String> column : List.<java.util.function.Function<Row, String>>of(Row::kind, Row::lang, r -> stored(r.heading()),
+                    Row::spanRef, Row::sha256, Row::chunkerVersion)) {
+                ps.setArray(i++, c.createArrayOf("text", rows.stream().map(column).toArray()));
+            }
+            ps.setArray(i++, c.createArrayOf("boolean", rows.stream().map(r -> r.sealed() != null).toArray()));
+            ps.setArray(i++, c.createArrayOf("text", rows.stream().map(r -> vector(r.terms())).toArray()));
+            ps.setObject(i, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    private static void erase(Connection c, UUID card) throws SQLException {
+        run(c, "SELECT chunks_erase(ARRAY[?::uuid])", card);
+    }
+
+    private static void run(Connection c, String sql, UUID card) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setObject(1, card);
+            ps.execute();
+        }
+    }
+
+    private static boolean yes(Connection c, String sql, UUID card) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
         }
     }
 

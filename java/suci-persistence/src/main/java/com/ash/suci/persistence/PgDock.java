@@ -123,6 +123,11 @@ public final class PgDock {
 
     /** The next piece of work of one of {@code kinds} this node may do, if any, oldest first. */
     public Optional<Work> claim(String node, Duration lease, List<String> kinds) {
+        return claim(node, lease, kinds, false);
+    }
+
+    /** As above; {@code newestFirst}: a new document's work goes before an older backlog of the same kinds. */
+    public Optional<Work> claim(String node, Duration lease, List<String> kinds, boolean newestFirst) {
         String[] k = kinds.toArray(String[]::new);
         return tx(c -> {
             try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'CLAIMED', claimed_by = ?, attempts = attempts + 1, "
@@ -131,7 +136,7 @@ public final class PgDock {
                     // its node is gone (unheard, or restarted since): the claim died with it; no need to wait out the lease
                     " OR (state = 'CLAIMED' AND NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.node_id = work_queue.claimed_by "
                     + "AND m.heartbeat_at > now() - make_interval(secs => ?) AND m.started_at <= work_queue.claim_expires - make_interval(secs => ?)))")
-                    + ") ORDER BY work_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, kind, payload::text, attempts")) {
+                    + ") ORDER BY work_id" + (newestFirst ? " DESC" : "") + " FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING work_id, kind, payload::text, attempts")) {
                 java.sql.Array kindArray = c.createArrayOf("text", k);
                 if (staleAfter == null) {
                     bind(ps, node, (double) lease.toSeconds(), kindArray);

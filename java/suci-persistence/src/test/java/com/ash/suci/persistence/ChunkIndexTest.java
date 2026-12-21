@@ -87,7 +87,7 @@ class ChunkIndexTest {
         for (int i = 0; i < 2; i++) {
             rows.add(new PgChunks.Row(i, "TEXT", "und", "", "char=0,1", 1, "s", "1", "x", null));
         }
-        PgChunks.write(c, UUID.fromString(card), rows);
+        PgChunks.write(c, UUID.fromString(card), rows, "1");
         return card;
     }
 

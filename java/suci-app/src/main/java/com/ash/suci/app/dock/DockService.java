@@ -138,12 +138,21 @@ public final class DockService {
         }
     }
 
-    /** The work_queue kinds this node's workers claim: saga steps and every known job. */
+    /** The work_queue kinds this node's Dock workers claim: saga steps and every known job that is not a background one. */
     public List<String> kinds() {
         List<String> out = new ArrayList<>();
         out.add(PgDock.KIND);
-        jobs.keySet().stream().sorted().forEach(out::add);
+        out.addAll(jobKinds(false));
         return out;
+    }
+
+    /** The kinds only this node's background workers claim. */
+    List<String> backgroundKinds() {
+        return jobKinds(true);
+    }
+
+    private List<String> jobKinds(boolean background) {
+        return jobs.values().stream().filter(j -> j.background() == background).map(DockJob::kind).sorted().toList();
     }
 
     /** The step this node runs for {@code name} (a registered one, or the stub), if the saga names it as a DockStep. */

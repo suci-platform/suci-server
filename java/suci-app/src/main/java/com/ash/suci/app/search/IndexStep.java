@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
@@ -38,6 +39,11 @@ import org.springframework.stereotype.Component;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class IndexStep implements DockStep {
 
+    /**
+     * What an Edition's passages depend on besides its text: a change makes every Edition's be made again. The last part is raised when more
+     * kinds of document can be read, so those passed over are tried again.
+     */
+    static final String VERSION = Chunker.VERSION + "/" + Analyzer.VERSION + "/2";    // 2: PDFs have text
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final DocumentText texts;
@@ -66,17 +72,31 @@ public class IndexStep implements DockStep {
         if (Jdbc.tx(ds, c -> SearchSwitch.offAt(c, ctx.card().volume())).isPresent()) {
             return ctx.skipped("search is turned off here");
         }
-        EditionService.Opened opened = ctx.open();
+        Passages made = passages(ctx.card(), ctx.open(), ctx::permanent);
+        if (made.skipped() != null) {
+            return ctx.skipped(made.skipped());
+        }
+        return ctx.finish(json(made.detail()), c -> PgChunks.write(c, ctx.card().cardId(), made.rows(), VERSION));
+    }
+
+    /** An Edition's passages and the step's detail, or why it has none ({@code skipped}). */
+    record Passages(String skipped, List<PgChunks.Row> rows, Map<String, Object> detail) {
+        static Passages none(String why) {
+            return new Passages(why, List.of(), Map.of("skipped", why));
+        }
+    }
+
+    /** What this step and the {@code reindex} job write for an Edition. {@code permanent} makes the exception that ends the work for good. */
+    Passages passages(PgEditions.Card card, EditionService.Opened opened, Function<String, RuntimeException> permanent) {
         DocumentText.Read read = texts.read(opened.content(), opened.contentType());
         if (read.isSkipped()) {
-            return ctx.skipped(read.skipped());
+            return Passages.none(read.skipped());
         }
         String text = read.text();
         long t0 = System.nanoTime();
         List<Chunk> chunks = Chunker.chunks(text);
         String named = Chunker.language(text), lang = named.equals("und") ? defaultLanguage : named;
-        PgEditions.Card card = ctx.card();
-        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, card.volume().rdns().getFirst().value() + "\n" + Chunker.title(text));
+        List<PgChunks.Row> rows = rows(permanent, card, chunks, lang, card.volume().rdns().getFirst().value() + "\n" + Chunker.title(text));
         Map<String, Object> detail = new TreeMap<>();
         detail.put("chunker", Chunker.VERSION);
         detail.put("chunks", chunks.size());
@@ -85,11 +105,11 @@ public class IndexStep implements DockStep {
         detail.put("lang", lang);
         detail.put("words", chunks.stream().mapToInt(Chunk::words).sum());
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
-        return ctx.finish(json(detail), c -> PgChunks.write(c, card.cardId(), rows));
+        return new Passages(null, rows, detail);
     }
 
-    private List<PgChunks.Row> rows(Context ctx, PgEditions.Card card, List<Chunk> chunks, String lang, String title) {
-        EditionKey key = "NONE".equals(card.protection()) || chunks.isEmpty() ? null : key(ctx, card);
+    private List<PgChunks.Row> rows(Function<String, RuntimeException> permanent, PgEditions.Card card, List<Chunk> chunks, String lang, String title) {
+        EditionKey key = "NONE".equals(card.protection()) || chunks.isEmpty() ? null : key(permanent, card);
         List<PgChunks.Row> out = new ArrayList<>(chunks.size());
         for (Chunk k : chunks) {
             byte[] sealed = key == null ? null
@@ -101,12 +121,12 @@ public class IndexStep implements DockStep {
         return out;
     }
 
-    private EditionKey key(Context ctx, PgEditions.Card card) {
+    private EditionKey key(Function<String, RuntimeException> permanent, PgEditions.Card card) {
         try {
             return keys.open(card.keyId());
         } catch (KeyException e) {
             if (keys.state(card.keyId()).map(s -> !s.equals("ACTIVE")).orElse(true)) {
-                throw ctx.permanent("The Edition was shredded, so its text is not indexed.");
+                throw permanent.apply("The Edition was shredded, so its text is not indexed.");
             }
             throw e;
         }
@@ -117,7 +137,7 @@ public class IndexStep implements DockStep {
         return "chunk|" + card + "|" + ordinal + "|" + keyId;
     }
 
-    private static String json(Map<String, Object> detail) {
+    static String json(Map<String, Object> detail) {
         try {
             return JSON.writeValueAsString(detail);
         } catch (JsonProcessingException e) {

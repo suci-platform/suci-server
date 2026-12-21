@@ -3,6 +3,7 @@ package com.ash.suci.app.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -70,6 +71,12 @@ class EmbedServerTest {
     javax.sql.DataSource ds;
     @Autowired
     com.ash.suci.app.graph.GraphStores stores;
+    @Autowired
+    ReindexSweeper sweeper;
+    @Autowired
+    ReindexJob reindex;
+    @Autowired
+    com.ash.suci.app.editions.EditionService editions;
     final ObjectMapper json = new ObjectMapper();
 
     static String volume(String stack, String v) {
@@ -96,7 +103,8 @@ class EmbedServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning", "S1", "S2", "S3", "S4", "S5", "S6", "Capital", "Near")) {
+            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning", "S1", "S2", "S3", "S4", "S5", "S6", "Capital", "Near", "Again", "Race", "OffRace", "Busy",
+                    "Fresh")) {
                 dir.add(CallNumber.parse(volume(CREDIT, v)), NodeType.VOLUME, v);
             }
             dir.add(CallNumber.parse(volume(OPS_STACK, "Hidden")), NodeType.VOLUME, "Hidden");
@@ -435,5 +443,178 @@ class EmbedServerTest {
             worker.before = () -> {
             };
         }
+    }
+
+    org.springframework.test.web.servlet.ResultActions reindex(String who, String node) throws Exception {
+        return mvc.perform(post("/api/v1/search/reindex").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("node", node, "reason", "a test"))));
+    }
+
+    String chunks(String card) throws Exception {
+        return String.join(",", sql("SELECT chunk_id::text FROM suci.catalog_chunks WHERE card_id = '" + card + "' ORDER BY ordinal"));
+    }
+
+    /** Waits until no work on the Edition is open; returns the latest re-index job's state and whether it changed anything. */
+    String settled(String card) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (!sql("SELECT 1 FROM suci.work_queue WHERE partition_key = '" + card + "' AND state IN ('READY','CLAIMED')").isEmpty()) {
+            assertTrue(System.nanoTime() < until, "the work on " + card + " does not end");
+            Thread.sleep(50);
+        }
+        return String.join("", sql("SELECT state || ' ' || coalesce(payload->'detail'->>'changed', error) FROM suci.work_queue WHERE partition_key = '" + card
+                + "' AND kind = 'reindex' ORDER BY work_id DESC LIMIT 1"));
+    }
+
+    @Test
+    void anEditionIsIndexedAgainOnRequestAfterSearchIsTurnedOnAndWhenTheSweepMissesSomething() throws Exception {
+        String vol = volume(CREDIT, "Again"), card = publish(vol, doc("AGAIN" + RUN, "EUR 5m"), true).get("cardId").asText();
+        job(card, "DONE");
+        String before = chunks(card), full = served(card);
+        reindex("rita", vol).andExpect(status().isForbidden());
+        reindex("olga", vol).andExpect(status().isNotFound());
+        reindex("adam", vol).andExpect(status().isAccepted());
+        assertEquals("DONE false", settled(card));
+        assertEquals(before, chunks(card), "nothing changed, so nothing was rewritten");
+        assertEquals(List.of("adam a test"), sql("SELECT payload->>'by' || ' ' || (payload->>'reason') FROM suci.work_queue WHERE kind = 'reindex' AND partition_key = '" + card + "'"));
+
+        sql2("UPDATE suci.catalog_chunks SET lex = '' WHERE card_id = '" + card + "' AND ordinal = 0");     // as an older analyzer would have left it
+        sql2("UPDATE suci.chunk_state SET version = 'older' WHERE card_id = '" + card + "'");
+        sweeper.sweep();
+        assertEquals("DONE true", settled(card));
+        assertNotEquals(before, chunks(card));
+        assertEquals(full, served(card), "with its vectors");
+
+        sql2("DELETE FROM suci.chunk_vectors USING suci.catalog_chunks k WHERE k.chunk_id = chunk_vectors.chunk_id AND k.card_id = '" + card + "'");
+        sql2("UPDATE suci.chunk_index SET model_id = NULL, embedding = NULL");
+        sql2("UPDATE suci.chunk_state SET vectors_of = NULL WHERE card_id = '" + card + "'");
+        sweeper.sweep();
+        settled(card);
+        assertEquals(full, served(card), "vectors lost to an outage come back");
+
+        sql2("INSERT INTO suci.search_off (node_id, set_by, reason) SELECT node_id, 'u', 'r' FROM suci.library_nodes WHERE call_number = '" + vol + "'");
+        assertEquals("", chunks(card));
+        reindex("adam", vol).andExpect(status().isConflict());
+        try (Connection c = ds.getConnection()) {
+            new SearchOnChange().apply(c, SearchOnChange.payload(CallNumber.parse(vol)), "cleo");
+        }
+        assertEquals("DONE true", settled(card));
+        assertEquals(full, served(card));
+    }
+
+    /** Runs the re-index of an Edition as a node would, with {@code meanwhile} between making the passages and writing them. */
+    void race(String card, org.junit.jupiter.api.function.Executable meanwhile) throws Exception {
+        var c = editions.card(UUID.fromString(card)).orElseThrow();
+        reindex.run(new com.ash.suci.app.dock.DockJob.Context() {
+            @Override
+            public com.ash.suci.persistence.PgDock.Work work() {
+                return new com.ash.suci.persistence.PgDock.Work(0, "reindex", "{}", 1);
+            }
+
+            @Override
+            public com.ash.suci.persistence.PgEditions.Card card() {
+                return c;
+            }
+
+            @Override
+            public String nodeId() {
+                return "embed-1";
+            }
+
+            @Override
+            public com.ash.suci.app.editions.EditionService.Opened open() {
+                return editions.open(c);
+            }
+
+            @Override
+            public void done(com.ash.suci.persistence.PgDock.Results results) {
+                try {
+                    meanwhile.execute();
+                } catch (Throwable e) {
+                    throw new IllegalStateException(e);
+                }
+                com.ash.suci.llm.store.Jdbc.tx(ds, t -> {
+                    results.write(t);
+                    return null;
+                });
+            }
+
+            @Override
+            public RuntimeException permanent(String message) {
+                return new IllegalStateException(message);
+            }
+        });
+    }
+
+    @Test
+    void searchTurnedOffWhileAnEditionIsIndexedAgainLeavesNothing() throws Exception {
+        String vol = volume(CREDIT, "OffRace"), card = publish(vol, doc("OFFRACE" + RUN, "EUR 6m"), true).get("cardId").asText();
+        job(card, "DONE");
+        race(card, () -> sql2("INSERT INTO suci.search_off (node_id, set_by, reason) SELECT node_id, 'u', 'r' FROM suci.library_nodes WHERE call_number = '" + vol + "'"));
+        assertEquals("", chunks(card));
+        assertEquals("0 0", served(card));
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.chunk_state WHERE card_id = '" + card + "'"));
+    }
+
+    @Test
+    void aShredWhileAnEditionIsIndexedAgainLeavesNothing() throws Exception {
+        String card = publish(volume(CREDIT, "Race"), doc("RACE" + RUN, "EUR 7m"), true).get("cardId").asText();
+        job(card, "DONE");
+        String key = sql("SELECT key_id FROM suci.catalog_cards WHERE card_id = '" + card + "'").getFirst();
+        // the real path: the job waits for the key's row, which the shred holds until it commits
+        try (Connection held = DriverManager.getConnection(url, user, pw)) {
+            held.setAutoCommit(false);
+            try (Statement st = held.createStatement()) {
+                st.execute("SET search_path = suci");
+                st.execute("SELECT 1 FROM edition_keys WHERE key_id = '" + key + "' FOR UPDATE");
+                st.execute("UPDATE chunk_state SET version = 'older' WHERE card_id = '" + card + "'");
+                st.execute("SELECT chunks_erase(ARRAY['" + card + "'::uuid])");
+                sql2("INSERT INTO suci.work_queue (kind, partition_key, payload) VALUES ('reindex', '" + card + "', '{\"card\":\"" + card + "\"}')");
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (sql("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%edition_keys%'").isEmpty()) {
+                    assertTrue(System.nanoTime() < until, "the job waits for the shred");
+                    Thread.sleep(20);
+                }
+                st.execute("UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = 'k' WHERE key_id = '" + key + "'");
+                st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'SHREDDED', 'k')");
+            }
+            held.commit();
+        }
+        assertTrue(settled(card).startsWith("FAILED") && settled(card).contains("shredded"), settled(card));
+        assertEquals("", chunks(card));
+        assertEquals("0 0", served(card));
+        sweeper.sweep();
+        assertEquals(List.of(), sql("SELECT 1 FROM suci.work_queue WHERE partition_key = '" + card + "' AND state = 'READY'"));
+    }
+
+    @Test
+    void aNewDocumentIsPublishedWhileEveryBackgroundWorkerIsBusy() throws Exception {
+        String busy = publish(volume(CREDIT, "Busy"), doc("BUSY" + RUN, "EUR 8m"), true).get("cardId").asText();
+        job(busy, "DONE");
+        var release = new java.util.concurrent.CountDownLatch(1);
+        worker.before = () -> {
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try {
+            sql2("DELETE FROM suci.chunk_vectors USING suci.catalog_chunks k WHERE k.chunk_id = chunk_vectors.chunk_id AND k.card_id = '" + busy + "'");
+            sql2("INSERT INTO suci.work_queue (kind, partition_key, payload) SELECT 'embed', '" + busy + "', '{\"card\":\"" + busy + "\"}' FROM generate_series(1, 20)");
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!sql("SELECT count(*) FROM suci.work_queue WHERE partition_key = '" + busy + "' AND state = 'CLAIMED'").equals(List.of("2"))) {
+                assertTrue(System.nanoTime() < until, "both are busy");
+                Thread.sleep(20);
+            }
+            long t0 = System.nanoTime();
+            publish(volume(CREDIT, "Fresh"), doc("FRESH" + RUN, "EUR 9m"), true);
+            assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(30), "no Dock worker waits behind them");
+            assertEquals(List.of("2"), sql("SELECT count(*) FROM suci.work_queue WHERE partition_key = '" + busy + "' AND state = 'CLAIMED'"));
+        } finally {
+            release.countDown();
+            worker.before = () -> {
+            };
+        }
+        settled(busy);
     }
 }
