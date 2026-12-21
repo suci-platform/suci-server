@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.persistence;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * An Edition's passages ({@code catalog_chunks}, Sprint 11): every Edition's, whatever its state. This is not a door for readers: what a
+ * reader may search is decided by the Edition's publication, never by a passage being here.
+ */
+public final class PgChunks {
+
+    /** One passage as stored: its text in {@code content}, or sealed under the Edition's key in {@code sealed}, never both. */
+    public record Row(int ordinal, String kind, String lang, String heading, String spanRef, int words, String sha256, String chunkerVersion,
+            String content, byte[] sealed) {
+    }
+
+    private PgChunks() {
+    }
+
+    /** Replaces an Edition's passages, in the caller's transaction: running the step again gives exactly its new rows. */
+    public static void write(Connection c, UUID card, List<Row> rows) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM catalog_chunks WHERE card_id = ?")) {
+            ps.setObject(1, card);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, "
+                + "chunker_version, content, content_enc) SELECT card_id, card_no, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM catalog_cards WHERE card_id = ?")) {
+            int n = 0;
+            for (Row r : rows) {
+                ps.setInt(1, r.ordinal());
+                ps.setString(2, r.kind());
+                ps.setString(3, r.lang());
+                ps.setString(4, stored(r.heading()));
+                ps.setString(5, r.spanRef());
+                ps.setInt(6, r.words());
+                ps.setString(7, r.sha256());
+                ps.setString(8, r.chunkerVersion());
+                ps.setString(9, stored(r.content()));
+                ps.setBytes(10, r.sealed());
+                ps.setObject(11, card);
+                ps.addBatch();
+                if (++n % 500 == 0) {
+                    ps.executeBatch();
+                }
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** PostgreSQL text cannot hold NUL; the span still says exactly where the passage is. */
+    private static String stored(String s) {
+        return s == null ? null : s.replace('\u0000', '\ufffd');
+    }
+
+    /** An Edition's passages in order, as stored. */
+    public static List<Row> of(Connection c, UUID card) throws SQLException {
+        List<Row> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT ordinal, kind, lang, heading, span_ref, words, chunk_sha256, chunker_version, content, content_enc "
+                + "FROM catalog_chunks WHERE card_id = ? ORDER BY ordinal")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Row(rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getInt(6), rs.getString(7),
+                            rs.getString(8), rs.getString(9), rs.getBytes(10)));
+                }
+            }
+        }
+        return out;
+    }
+}

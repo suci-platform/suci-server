@@ -25,7 +25,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.19.0');
+INSERT INTO schema_info (version) VALUES ('0.20.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -766,21 +766,26 @@ CREATE TRIGGER volume_windows_publication_log_upd AFTER UPDATE ON volume_windows
 -- answered by reader_edition() / edition_readable() and never cached in a view that could drift from the publication rule.)
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
--- Chunks and vectors: several embedding models side by side
+-- Passages (Sprint 11): the authoritative copy of every Edition's text as search reads it, whatever the Edition's state; written by the Dock's
+-- index step. No path is copied here, so moving a node rewrites no passage. An Edition with a key has its text sealed under that key
+-- (content_enc), so shredding covers it; the heading is plain, and the shred deletes the rows. What readers search is a separate copy that holds
+-- only Editions they can see now (next: chunk_index).
 CREATE TABLE catalog_chunks (
-  chunk_id       TEXT PRIMARY KEY,
-  card_id        UUID NOT NULL REFERENCES catalog_cards(card_id),
-  ltree_path     ltree NOT NULL,                      -- denormalised for ACL pushdown
-  edition_graph  TEXT NOT NULL,
-  heading        TEXT,
-  content        TEXT NOT NULL);
-CREATE INDEX catalog_chunks_path_gist ON catalog_chunks USING GIST (ltree_path);
-
-CREATE TABLE chunk_vectors (
-  chunk_id   TEXT NOT NULL REFERENCES catalog_chunks(chunk_id),
-  model_id   TEXT NOT NULL,                           -- e.g. emb-v4; per model card
-  embedding  vector NOT NULL,                         -- dimension fixed per model by a partial index (added with the model)
-  PRIMARY KEY (chunk_id, model_id));
+  chunk_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  card_id         UUID NOT NULL REFERENCES catalog_cards(card_id),
+  card_no         BIGINT NOT NULL,
+  ordinal         INT NOT NULL CHECK (ordinal >= 0),
+  kind            TEXT NOT NULL CHECK (kind IN ('TEXT','TABLE')),
+  lang            TEXT NOT NULL,                      -- the front matter's language, else und
+  heading         TEXT NOT NULL,                      -- the headings above it, outermost first; empty for none
+  span_ref        TEXT NOT NULL,                      -- char=start,end into the Edition's text, as extractions have it
+  words           INT NOT NULL,
+  chunk_sha256    TEXT NOT NULL,
+  chunker_version TEXT NOT NULL,
+  content         TEXT,
+  content_enc     BYTEA,
+  UNIQUE (card_id, ordinal),
+  CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never

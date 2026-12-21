@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -102,17 +103,23 @@ public final class Tier1 {
             return new Result(List.of(), List.of("Tier 1 reads text documents; " + (contentType == null ? "this one has no type" : contentType)
                     + " waits for its text from Tier 2"), true);
         }
+        Optional<String> text = text(document);
+        return text.isEmpty() ? new Result(List.of(), List.of("the document is not UTF-8 text"), true) : extract(text.get());
+    }
+
+    /** The text every tier and the index read, with the offsets their spans use; empty when the document is not UTF-8. */
+    public static Optional<String> text(byte[] document) {
         String text;
         try {
             text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(document)).toString();
         } catch (CharacterCodingException e) {
-            return new Result(List.of(), List.of("the document is not UTF-8 text"), true);
+            return Optional.empty();
         }
         if (text.startsWith("﻿")) {
             text = " " + text.substring(1);                          // keep offsets: the mark becomes a space
         }
-        return extract(text);
+        return Optional.of(text);
     }
 
     public Result extract(String text) {

@@ -263,6 +263,23 @@ public final class Chunker {
         return 0;
     }
 
+    /** The language the front matter gives ({@code lang: fr-CA} is {@code fr}), or {@code und}: it is never guessed. */
+    public static String language(String text) {
+        for (String line : text.substring(0, bodyStart(text)).split("\n")) {
+            if (line.startsWith("lang:") || line.startsWith("language:")) {
+                String v = line.substring(line.indexOf(':') + 1).strip().replace("\"", "").replace("'", "");
+                int n = 0;
+                while (n < v.length() && (v.charAt(n) >= 'a' && v.charAt(n) <= 'z' || v.charAt(n) >= 'A' && v.charAt(n) <= 'Z')) {
+                    n++;
+                }
+                if ((n == 2 || n == 3) && (n == v.length() || "-_ #".indexOf(v.charAt(n)) >= 0)) {
+                    return v.substring(0, n).toLowerCase(java.util.Locale.ROOT);
+                }
+            }
+        }
+        return "und";
+    }
+
     /** The start of the next line, or the end of the text. */
     private int lineEnd(int i) {
         int n = text.indexOf('\n', i);

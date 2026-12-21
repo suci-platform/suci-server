@@ -313,7 +313,6 @@ public final class PgStacks {
                     roles = ps.executeUpdate();
                 }
                 for (String table : List.of("key_rings SET scope_path = " + rebased("scope_path") + " WHERE scope_path <@ ?::ltree",
-                        "catalog_chunks SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree",
                         "rdf_graphs SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree")) {
                     try (PreparedStatement ps = c.prepareStatement("UPDATE " + table)) {
                         bind(ps, node.depth(), to.ltree(), to.ltree(), node.depth(), node.ltree());

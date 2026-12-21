@@ -103,13 +103,14 @@ class FactsServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Plain"},
+            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"},
+                    new String[] {CREDIT, "ChunksPlain"}, new String[] {CREDIT, "Plain"},
                     new String[] {CREDIT, "Versions"}, new String[] {CREDIT, "Shred"}, new String[] {OPS_STACK, "Hidden"})) {
                 dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
             }
             try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
                 st.execute("INSERT INTO encryption_policies (node_id, mode, set_by) SELECT node_id, 'NONE', 'setup' FROM library_nodes "
-                        + "WHERE call_number = '" + volume(CREDIT, "Plain") + "'");     // a Volume whose Editions have no key
+                        + "WHERE call_number IN ('" + volume(CREDIT, "Plain") + "', '" + volume(CREDIT, "ChunksPlain") + "')");     // a Volume whose Editions have no key
             }
             PgAccessControl ac = new PgAccessControl(ds);
             Instant before = Instant.now().minusSeconds(60);
@@ -265,6 +266,35 @@ class FactsServerTest {
         assertEquals(List.of("t=1,r=1,c=2|120000000"), sql("SELECT table_ref || '|' || value FROM suci.facts WHERE card_id = '" + card
                 + "' AND value_text = '120'"));
         assertTrue(fa.get("detail").get("found").has("PERCENT"));
+    }
+
+    @Test
+    void theIndexStepStoresPassagesSealedUnderTheEditionsKeyAndShreddingTakesThem() throws Exception {
+        String canary = "CHUNKCANARY" + RUN;
+        JsonNode a = publish(volume(CREDIT, "Chunks"), doc(canary, "EUR 251m"), true), b = publish(volume(CREDIT, "ChunksPlain"), doc(canary, "EUR 251m"), false);
+        JsonNode ia = step(a, "index"), ib = step(b, "index");
+        assertEquals("DONE", ia.get("state").asText(), ia.toString());
+        assertEquals(ia.get("detail").get("chunksSha256"), ib.get("detail").get("chunksSha256"), "the same document, the same passages, sealed or not");
+        UUID sealed = UUID.fromString(a.get("cardId").asText()), plain = UUID.fromString(b.get("cardId").asText());
+        String keyId = a.get("keyId").asText();
+        List<com.ash.suci.persistence.PgChunks.Row> rows, open;
+        try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
+            st.execute("SET search_path = suci");
+            rows = com.ash.suci.persistence.PgChunks.of(c, sealed);
+            open = com.ash.suci.persistence.PgChunks.of(c, plain);
+        }
+        assertEquals(ia.get("detail").get("chunks").asInt(), rows.size());
+        assertTrue(open.stream().anyMatch(r -> r.content().contains(canary)), "protection NONE: plain, as the Edition is");
+        for (int i = 0; i < rows.size(); i++) {
+            var r = rows.get(i);
+            assertEquals(null, r.content(), "no plaintext beside the sealed one");
+            byte[] text = Envelope.open(keys.open(keyId).dataKey(), r.sealed(), com.ash.suci.app.search.IndexStep.aad(sealed, i, keyId));
+            assertEquals(open.get(i).content(), new String(text, StandardCharsets.UTF_8), "the Edition's key opens it");
+            assertEquals(open.get(i).sha256(), r.sha256());
+        }
+        keys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + sealed + "'"), "shredded with the Edition");
+        assertEquals(List.of(String.valueOf(open.size())), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + plain + "'"), "and only that one");
     }
 
     @Test
