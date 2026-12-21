@@ -328,6 +328,10 @@ public final class PgStacks {
                         moveId = rs.getObject(1, UUID.class);
                     }
                 }
+                try (PreparedStatement ps = c.prepareStatement("SELECT search_off_apply(?)")) {      // moved to where search is off
+                    ps.setObject(1, me.id);
+                    ps.execute();
+                }
                 c.commit();                                         // the library_nodes trigger bumped the epochs
                 return new Moved(moveId, node, to, subtree.size(), roles);
             } catch (SQLException | RuntimeException e) {

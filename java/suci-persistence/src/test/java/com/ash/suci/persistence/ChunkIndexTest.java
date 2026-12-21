@@ -189,6 +189,40 @@ class ChunkIndexTest {
     }
 
     @Test
+    void whereSearchIsOffNothingIsKeptOrWrittenEvenByAWriterAlreadyAtWork() throws Exception {
+        try (Connection c = open(); Connection writer = open(); ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            for (String n : List.of("Mnpi|cn=Mnpi,o=Bank|o_Bank.cn_Mnpi|WING", "S|cn=S,cn=Mnpi,o=Bank|o_Bank.cn_Mnpi.cn_S|VOLUME", "T|cn=T,o=Bank|o_Bank.cn_T|VOLUME")) {
+                String[] f = n.split("\\|");
+                run(c, "INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) VALUES ('" + f[1] + "', '" + f[2]
+                        + "', array_fill('cn'::text, ARRAY[nlevel('" + f[2] + "'::ltree)]), '" + f[3] + "', '" + f[0] + "')");
+            }
+            String in = one(c, "SELECT node_id::text FROM library_nodes WHERE display_name = 'S'"), out = one(c, "SELECT node_id::text FROM library_nodes WHERE display_name = 'T'");
+            event(c, edition(c, in, null, null), "PUBLISHED");
+            event(c, edition(c, out, null, null), "PUBLISHED");
+            String count = "SELECT count(*) FROM catalog_chunks JOIN catalog_cards cc USING (card_id) WHERE cc.volume_node_id = '";
+            assertEquals("2", one(c, count + in + "'"));
+            writer.setAutoCommit(false);
+            edition(writer, in, null, null);                        // written, not committed yet
+            Future<Void> off = pool.submit((Callable<Void>) () -> {
+                run(c, "INSERT INTO search_off (node_id, set_by, reason) SELECT node_id, 'u', 'inside information' FROM library_nodes WHERE display_name = 'Mnpi'");
+                return null;
+            });
+            Thread.sleep(300);
+            assertTrue(!off.isDone(), "it waits for the writer");
+            writer.commit();
+            off.get();
+            assertEquals("0", one(c, count + in + "'"), "both Editions' passages are gone");
+            assertEquals("0", one(c, "SELECT count(*) FROM chunk_index WHERE volume_node_id = '" + in + "'"));
+            event(c, edition(c, in, null, null), "PUBLISHED");
+            assertEquals("0", one(c, count + in + "'"), "and none is written");
+            assertEquals("2", one(c, "SELECT count(*) FROM chunk_index WHERE volume_node_id = '" + out + "'"), "the document beside it is untouched");
+            run(c, "UPDATE library_nodes SET ltree_path = 'o_Bank.cn_Mnpi.cn_T', call_number = 'cn=T,cn=Mnpi,o=Bank', rdn_types = ARRAY['o','cn','cn'] WHERE display_name = 'T'");
+            run(c, "SELECT search_off_apply('" + out + "')");
+            assertEquals("0", one(c, count + out + "'"), "moved to where search is off");
+        }
+    }
+
+    @Test
     void aWindowThatShutsHidesAtOnceAndTheSweepShowsWhatOpened() throws Exception {
         try (Connection c = open()) {
             run(c, "INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) VALUES ('cn=W,o=Bank', 'o_Bank.cn_W', ARRAY['o','cn'], 'VOLUME', 'W')");

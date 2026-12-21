@@ -103,7 +103,7 @@ class FactsServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"},
+            for (String[] v : List.of(new String[] {CREDIT, "Policy"}, new String[] {CREDIT, "Twin"}, new String[] {CREDIT, "Chunks"}, new String[] {CREDIT, "Off"},
                     new String[] {CREDIT, "ChunksPlain"}, new String[] {CREDIT, "Plain"},
                     new String[] {CREDIT, "Versions"}, new String[] {CREDIT, "Shred"}, new String[] {OPS_STACK, "Hidden"})) {
                 dir.add(CallNumber.parse(volume(v[0], v[1])), NodeType.VOLUME, v[1]);
@@ -114,7 +114,8 @@ class FactsServerTest {
             }
             PgAccessControl ac = new PgAccessControl(ds);
             Instant before = Instant.now().minusSeconds(60);
-            for (String[] p : List.of(new String[] {"wes", "writer", "o=Bank"}, new String[] {"rita", "reader", RISK},
+            for (String[] p : List.of(new String[] {"wes", "writer", "o=Bank"}, new String[] {"rita", "reader", RISK}, new String[] {"adam", "admin", RISK},
+                    new String[] {"cleo", "compliance-officer", "o=Bank"},
                     new String[] {"olga", "reader", OPS}, new String[] {"noah", null, null})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 if (p[1] != null) {
@@ -295,6 +296,33 @@ class FactsServerTest {
         keys.destroy(keyId, "key-custodian", UUID.randomUUID());
         assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + sealed + "'"), "shredded with the Edition");
         assertEquals(List.of(String.valueOf(open.size())), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + plain + "'"), "and only that one");
+    }
+
+    ResultActions indexing(String who, String node, boolean on) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/search/indexing").header("Authorization", bearer(who))
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of("node", node, "indexed", on, "reason", "a test"))));
+    }
+
+    @Test
+    void searchIsTurnedOffAtOnceAndOnAgainOnlyByTwoPeople() throws Exception {
+        String off = volume(CREDIT, "Off");
+        String card = publish(off, doc("OFFCANARY" + RUN, "EUR 252m"), true).get("cardId").asText();
+        String count = "SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '";
+        assertNotEquals(List.of("0"), sql(count + card + "'"));
+        indexing("rita", off, false).andExpect(status().isForbidden());
+        indexing("olga", off, false).andExpect(status().isNotFound());
+        indexing("adam", off, false).andExpect(status().isOk());
+        assertEquals(List.of("0"), sql(count + card + "'"), "its passages went at once");
+        JsonNode again = publish(off, doc("OFFCANARY" + RUN + "B", "EUR 252m"), true);
+        assertEquals("search is turned off here", step(again, "index").get("detail").get("skipped").asText(), step(again, "index").toString());
+        assertEquals(List.of("0"), sql(count + again.get("cardId").asText() + "'"));
+        JsonNode change = json.readTree(indexing("adam", off, true).andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        assertEquals(List.of("1"), sql("SELECT count(*) FROM suci.search_off"), "still off until a second person agrees");
+        mvc.perform(post("/api/v1/admin/changes/" + change.get("changeId").asText() + "/approve").header("Authorization", bearer("cleo"))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"agreed\"}")).andExpect(status().isOk());
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.search_off"));
+        assertNotEquals(List.of("0"), sql(count + publish(off, doc("OFFCANARY" + RUN + "C", "EUR 252m"), true).get("cardId").asText() + "'"), "indexed again");
+        indexing("adam", off, true).andExpect(status().isConflict());
     }
 
     @Test
