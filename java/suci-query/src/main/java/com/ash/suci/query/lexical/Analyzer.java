@@ -14,6 +14,9 @@ import java.util.function.UnaryOperator;
  */
 public final class Analyzer {
 
+    /** Changes whenever the same text would give other terms: passages must then be indexed again. */
+    public static final String VERSION = "fold-1";
+
     /** Longer runs are cut: nobody searches for them, and an index entry has a size limit. */
     static final int LONGEST = 64;
 
@@ -33,10 +36,18 @@ public final class Analyzer {
         return new Analyzer(stem);
     }
 
+    /** A term and the characters of the text it was read from. */
+    public record Token(String term, int start, int end) {
+    }
+
     /** The terms in order, repeats included. */
     public List<String> terms(String text) {
-        List<String> out = new ArrayList<>();
-        String s = Normalizer.normalize(text, Normalizer.Form.NFKC);
+        return tokens(text).stream().map(Token::term).toList();
+    }
+
+    /** {@link #terms} with their places in {@code text}. */
+    public List<Token> tokens(String s) {
+        List<Token> out = new ArrayList<>();
         int start = -1;
         for (int i = 0; i <= s.length(); ) {
             int cp = i < s.length() ? s.codePointAt(i) : -1;
@@ -44,9 +55,10 @@ public final class Analyzer {
             if (in && start < 0) {
                 start = i;
             } else if (!in && start >= 0) {
-                String t = fold(stem.apply(s.substring(start, i).toLowerCase(Locale.ROOT)));
+                String word = Normalizer.normalize(s.substring(start, i), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+                String t = fold(stem.apply(word));
                 if (!t.isEmpty()) {
-                    out.add(t.length() <= LONGEST ? t : t.substring(0, t.offsetByCodePoints(0, t.codePointCount(0, LONGEST))));
+                    out.add(new Token(t.length() <= LONGEST ? t : t.substring(0, t.offsetByCodePoints(0, t.codePointCount(0, LONGEST))), start, i));
                 }
                 start = -1;
             }
@@ -62,7 +74,7 @@ public final class Analyzer {
 
     private static String fold(String word) {
         StringBuilder b = new StringBuilder(word.length());
-        Normalizer.normalize(word, Normalizer.Form.NFKD).codePoints().filter(cp -> Character.getType(cp) != Character.NON_SPACING_MARK).forEach(cp -> {
+        Normalizer.normalize(word, Normalizer.Form.NFKD).codePoints().filter(Character::isLetterOrDigit).forEach(cp -> {
             switch (cp) {
                 case 'ß' -> b.append("ss");
                 case 'æ' -> b.append("ae");

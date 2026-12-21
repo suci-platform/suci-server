@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.search;
+
+import com.ash.suci.app.security.SubtreeScope;
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.persistence.PgChunks;
+import com.ash.suci.persistence.ReaderSql;
+import com.ash.suci.query.lexical.Bm25;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * Keyword search in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
+ * the scope is in the statement that finds them, and the weights are frozen ({@link Bm25}). What is found is only a proposal: {@link #confirm}
+ * reads the passages themselves in one statement that applies the scope and the publication rule again, and only that is shown.
+ */
+final class KeywordSearch {
+
+    /** At most this many passages are ranked. Past it the query's rarest terms choose which, and the answer says it was cut. */
+    static final int MOST = 5_000;
+    /** An as-of search asks the publication rule of every document in scope. */
+    static final int MOST_VOLUMES_AS_OF = 50_000;
+
+    /** What to search: {@code validAt} and {@code knownAt} both null for now. */
+    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt) {
+        boolean now() {
+            return validAt == null;
+        }
+    }
+
+    /** @param cut more passages matched than were ranked */
+    record Ranked(List<Bm25.Hit> hits, boolean cut) {
+    }
+
+    /** A passage the reader may see, with its Edition. */
+    record Passage(long chunkId, UUID cardId, String edition, CallNumber volume, String volumeName, int version, String title, String classification,
+            Instant committedAt, String protection, String keyId, int ordinal, String kind, String heading, String span, String sha256, String content,
+            byte[] sealed) {
+    }
+
+    private KeywordSearch() {
+    }
+
+    static Ranked rank(Connection c, Scope scope, Collection<String> terms, Bm25.Statistics stats) throws SQLException {
+        if (terms.isEmpty() || scope.nodes().allowed().isEmpty()) {
+            return new Ranked(List.of(), false);
+        }
+        List<String> query = terms.stream().distinct()
+                .sorted(Comparator.<String>comparingDouble(t -> -stats.idf().getOrDefault(t, stats.highestIdf())).thenComparing(Comparator.naturalOrder())).toList();
+        Map<Long, Bm25.Passage> found = new LinkedHashMap<>();
+        propose(c, scope, query, query, MOST + 1, found);
+        boolean cut = found.size() > MOST;
+        if (cut) {
+            found.clear();
+            for (String t : query) {                                 // the rarest first; within a term, a fixed order
+                if (found.size() < MOST) {
+                    propose(c, scope, List.of(t), query, MOST - found.size(), found);
+                }
+            }
+        }
+        return new Ranked(Bm25.rank(query, found.values(), stats, found.size()), cut);
+    }
+
+    private static void propose(Connection c, Scope scope, List<String> any, List<String> query, int most, Map<Long, Bm25.Passage> found) throws SQLException {
+        List<Object> args = new ArrayList<>();
+        String from = scope.now()
+                ? "chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now())"
+                : "library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                        + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE n.node_type = 'VOLUME'";
+        String sql = "SELECT i.chunk_id, i.lex_length, (SELECT string_agg(u.lexeme || ' ' || cardinality(u.positions), ' ') FROM unnest(i.lex) u "
+                + "WHERE u.lexeme = ANY(?)) FROM " + from + " AND i.lex @@ ?::tsquery AND " + in(scope.nodes(), args) + " AND NOT i.chunk_id = ANY(?) "
+                + "ORDER BY i.chunk_id LIMIT ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int p = 1;
+            ps.setArray(p++, c.createArrayOf("text", query.toArray()));
+            ps.setString(p++, any.stream().map(PgChunks::quoted).collect(Collectors.joining(" | ")));
+            for (Object a : args) {
+                ps.setObject(p++, a);
+            }
+            ps.setArray(p++, c.createArrayOf("bigint", found.keySet().toArray()));
+            ps.setInt(p, most);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Integer> counts = new HashMap<>();
+                    String[] f = rs.getString(3).split(" ");
+                    for (int i = 0; i < f.length; i += 2) {
+                        counts.put(f[i], Integer.parseInt(f[i + 1]));
+                    }
+                    found.put(rs.getLong(1), new Bm25.Passage(rs.getLong(1), rs.getInt(2), counts));
+                }
+            }
+        }
+    }
+
+    /** Those of {@code chunks} the reader may see, read in the statement that decides it (the leak boundary). */
+    static Map<Long, Passage> confirm(Connection c, Scope scope, List<Long> chunks) throws SQLException {
+        List<Object> args = new ArrayList<>();
+        String sql = "SELECT k.chunk_id, cc.card_id, cc.edition_dn, n.call_number, n.display_name, cc.version_num, (SELECT e.value #>> '{}' FROM extractions e "
+                + "WHERE e.card_id = cc.card_id AND e.kind = 'FRONTMATTER' AND e.label = 'title' LIMIT 1), cc.classification, cc.committed_at, cc.protection, "
+                + "cc.key_id, k.ordinal, k.kind, k.heading, k.span_ref, k.chunk_sha256, k.content, k.content_enc FROM catalog_chunks k "
+                + "JOIN catalog_cards cc ON cc.card_id = k.card_id JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE " + in(scope.nodes(), args)
+                + " AND k.chunk_id = ANY(?) AND NOT search_is_off(n.node_id) AND "
+                + (scope.now() ? ReaderSql.publishedNow("cc") : ReaderSql.published("cc", scope.validAt(), scope.knownAt()));
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int p = 1;
+            for (Object a : args) {
+                ps.setObject(p++, a);
+            }
+            ps.setArray(p, c.createArrayOf("bigint", chunks.toArray()));
+            Map<Long, Passage> out = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.put(rs.getLong(1), new Passage(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3), CallNumber.parse(rs.getString(4)),
+                            rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), rs.getTimestamp(9).toInstant(), rs.getString(10), rs.getString(11),
+                            rs.getInt(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17), rs.getBytes(18)));
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Whether the scope holds more documents than an as-of search may ask about. */
+    static boolean tooWideAsOf(Connection c, Scope scope) throws SQLException {
+        List<Object> args = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM library_nodes n WHERE n.node_type = 'VOLUME' AND "
+                + in(scope.nodes(), args) + " LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x")) {
+            for (int i = 0; i < args.size(); i++) {
+                ps.setObject(i + 1, args.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1) > MOST_VOLUMES_AS_OF;
+            }
+        }
+    }
+
+    /** The node {@code n} is under an allowed subtree and under no denied one. */
+    private static String in(SubtreeScope s, List<Object> args) {
+        String one = "n.ltree_path <@ ?::ltree";
+        s.allowed().forEach(a -> args.add(a.ltree()));
+        s.denied().forEach(d -> args.add(d.ltree()));
+        return "(" + s.allowed().stream().map(a -> one).collect(Collectors.joining(" OR ")) + ")"
+                + (s.denied().isEmpty() ? "" : " AND NOT (" + s.denied().stream().map(d -> one).collect(Collectors.joining(" OR ")) + ")");
+    }
+}

@@ -17,7 +17,13 @@ public final class PgChunks {
 
     /** One passage as stored: its text in {@code content}, or sealed under the Edition's key in {@code sealed}, never both. */
     public record Row(int ordinal, String kind, String lang, String heading, String spanRef, int words, String sha256, String chunkerVersion,
-            String content, byte[] sealed) {
+            String content, byte[] sealed, List<String> terms) {
+
+        /** A passage no word finds. */
+        public Row(int ordinal, String kind, String lang, String heading, String spanRef, int words, String sha256, String chunkerVersion, String content,
+                byte[] sealed) {
+            this(ordinal, kind, lang, heading, spanRef, words, sha256, chunkerVersion, content, sealed, List.of());
+        }
     }
 
     private PgChunks() {
@@ -42,7 +48,7 @@ public final class PgChunks {
             }
         }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, "
-                + "chunker_version, content, content_enc) SELECT card_id, card_no, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM catalog_cards WHERE card_id = ?")) {
+                + "chunker_version, content, content_enc, lex, lex_length) SELECT card_id, card_no, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::tsvector, ? FROM catalog_cards WHERE card_id = ?")) {
             int n = 0;
             for (Row r : rows) {
                 ps.setInt(1, r.ordinal());
@@ -55,7 +61,9 @@ public final class PgChunks {
                 ps.setString(8, r.chunkerVersion());
                 ps.setString(9, stored(r.content()));
                 ps.setBytes(10, r.sealed());
-                ps.setObject(11, card);
+                ps.setString(11, vector(r.terms()));
+                ps.setInt(12, r.terms().size());
+                ps.setObject(13, card);
                 ps.addBatch();
                 if (++n % 500 == 0) {
                     ps.executeBatch();
@@ -79,6 +87,23 @@ public final class PgChunks {
                 return rs.getInt(1);
             }
         }
+    }
+
+    /** The terms as a tsvector with their positions; PostgreSQL keeps at most 256 of a term's, more than ranking can tell apart. */
+    static String vector(List<String> terms) {
+        java.util.Map<String, StringBuilder> at = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < terms.size(); i++) {
+            StringBuilder b = at.computeIfAbsent(terms.get(i), t -> new StringBuilder());
+            b.append(b.isEmpty() ? "" : ",").append(Math.min(i + 1, 16_383));
+        }
+        StringBuilder out = new StringBuilder();
+        at.forEach((t, p) -> out.append(quoted(t)).append(':').append(p).append(' '));
+        return out.toString();
+    }
+
+    /** One term as tsvector and tsquery write it. */
+    public static String quoted(String term) {
+        return "'" + term.replace("\\", "\\\\").replace("'", "''") + "'";
     }
 
     /** PostgreSQL text cannot hold NUL; the span still says exactly where the passage is. */

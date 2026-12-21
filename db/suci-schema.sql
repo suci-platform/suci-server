@@ -796,6 +796,8 @@ CREATE TABLE catalog_chunks (
   chunker_version TEXT NOT NULL,
   content         TEXT,
   content_enc     BYTEA,
+  lex             TSVECTOR NOT NULL DEFAULT '',       -- its terms and the headings', made in Java (Analyzer); readable, so a shred deletes them
+  lex_length      INT NOT NULL DEFAULT 0,             -- how many terms, repeats included
   UNIQUE (card_id, ordinal),
   CONSTRAINT catalog_chunks_one_text CHECK ((content IS NULL) <> (content_enc IS NULL)));
 
@@ -848,9 +850,12 @@ CREATE TABLE chunk_index (
   volume_node_id UUID NOT NULL,
   card_no        BIGINT NOT NULL,
   lang           TEXT NOT NULL,
+  lex            TSVECTOR NOT NULL DEFAULT '',
+  lex_length     INT NOT NULL DEFAULT 0,
   window_to      TIMESTAMPTZ,                         -- the first instant at which what readers see of the document may change
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
+CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
@@ -887,8 +892,8 @@ BEGIN
   UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
   SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
    WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
-  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, window_to)
-    SELECT k.chunk_id, library, volume, k.card_no, k.lang, next FROM catalog_chunks k WHERE k.card_id = shown
+  INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
+    SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
        AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
 END $$;
 

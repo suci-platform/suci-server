@@ -263,6 +263,16 @@ public final class Chunker {
         return 0;
     }
 
+    /** The title the front matter gives, or none: it is not part of any passage, and search looks for it in the first one. */
+    public static String title(String text) {
+        for (String line : text.substring(0, bodyStart(text)).split("\n")) {
+            if (line.startsWith("title:")) {
+                return line.substring(6).strip();
+            }
+        }
+        return "";
+    }
+
     /** The language the front matter gives ({@code lang: fr-CA} is {@code fr}), or {@code und}: it is never guessed. */
     public static String language(String text) {
         for (String line : text.substring(0, bodyStart(text)).split("\n")) {

@@ -23,6 +23,8 @@ class LexicalTest {
         assertEquals(a.terms("Crédit"), a.terms("Cre\u0301dit"), "composed or not");
         assertEquals(List.of("strasse", "oeuvre", "file"), a.terms("Straße œuvre ﬁle"));
         assertEquals(List.of(), a.terms(" -- \u0301 ... "));
+        assertEquals(List.of(new Analyzer.Token("credit", 2, 8), new Analyzer.Token("x", 9, 10)), a.tokens("— Crédit x"), "where each one was");
+        assertTrue(a.terms("\ufdfa").stream().allMatch(t -> t.codePoints().allMatch(Character::isLetterOrDigit)), "one letter that unfolds into words");
         assertEquals(Analyzer.LONGEST, a.terms("x".repeat(500)).getFirst().length());
         assertEquals(List.of("a"), a.terms("\ud835\udd38"), "a letter outside the first plane");
     }
@@ -40,12 +42,12 @@ class LexicalTest {
 
     @Test
     void rarerAndMoreFrequentTermsRankHigherAndLongPassagesLower() {
-        List<Bm25.Passage> ps = List.of(new Bm25.Passage(1, List.of("the", "limit")), new Bm25.Passage(2, List.of("the", "exposure")),
-                new Bm25.Passage(3, List.of("exposure", "exposure")), new Bm25.Passage(4, List.of("other")),
-                new Bm25.Passage(5, Collections.nCopies(1, "exposure")), new Bm25.Passage(6, concat("exposure", 60)));
+        List<Bm25.Passage> ps = List.of(Bm25.Passage.of(1, List.of("the", "limit")), Bm25.Passage.of(2, List.of("the", "exposure")),
+                Bm25.Passage.of(3, List.of("exposure", "exposure")), Bm25.Passage.of(4, List.of("other")),
+                Bm25.Passage.of(5, Collections.nCopies(1, "exposure")), Bm25.Passage.of(6, concat("exposure", 60)));
         List<Long> ids = Bm25.rank(List.of("exposure", "limit", "the"), ps, STATS, 10).stream().map(Bm25.Hit::id).toList();
         assertEquals(List.of(3L, 5L, 2L, 1L, 6L), ids);
-        assertEquals(8 * 2.2 / (1 + 1.2 * (0.25 + 0.75 * 0.1)), Bm25.rank(List.of("zzz"), List.of(new Bm25.Passage(9, List.of("zzz"))), STATS, 1).getFirst().score(),
+        assertEquals(8 * 2.2 / (1 + 1.2 * (0.25 + 0.75 * 0.1)), Bm25.rank(List.of("zzz"), List.of(Bm25.Passage.of(9, List.of("zzz"))), STATS, 1).getFirst().score(),
                 1e-12, "an unknown term weighs as the rarest");
     }
 
@@ -65,7 +67,7 @@ class LexicalTest {
             for (int k = 1 + r.nextInt(8); k > 0; k--) {
                 t.add(words.get(r.nextInt(words.size())));
             }
-            ps.add(new Bm25.Passage(i, t));
+            ps.add(Bm25.Passage.of(i, t));
         }
         List<String> query = new ArrayList<>(List.of("limit", "bank", "exposure", "bank"));
         List<Bm25.Hit> all = Bm25.rank(query, ps, STATS, Integer.MAX_VALUE);

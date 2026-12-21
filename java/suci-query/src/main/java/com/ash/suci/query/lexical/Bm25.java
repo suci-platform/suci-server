@@ -3,6 +3,7 @@ package com.ash.suci.query.lexical;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,8 +50,14 @@ public final class Bm25 {
         }
     }
 
-    /** A passage that may match, with its terms in any order, repeats included. */
-    public record Passage(long id, List<String> terms) {
+    /** A passage that may match: how many terms it has, and how often it has each term asked for (others may be there too). */
+    public record Passage(long id, int length, Map<String, Integer> counts) {
+
+        public static Passage of(long id, Collection<String> terms) {
+            Map<String, Integer> counts = new HashMap<>();
+            terms.forEach(t -> counts.merge(t, 1, Integer::sum));
+            return new Passage(id, terms.size(), counts);
+        }
     }
 
     /** A passage that matches at least one term of the query. The score is for ranking only and is never shown to a reader. */
@@ -60,23 +67,22 @@ public final class Bm25 {
     private Bm25() {
     }
 
+    /** Until an installation has statistics: every term weighs the same, and a passage of 200 terms is an average one. */
+    public static Statistics uniform() {
+        return new Statistics("none", "und", 200, 1, Map.of());
+    }
+
     /** The best {@code most} matching passages, best first; equal scores in {@code id} order, so the same rows always give the same list. */
     public static List<Hit> rank(Collection<String> query, Collection<Passage> passages, Statistics stats, int most) {
         TreeSet<String> terms = new TreeSet<>(query);                 // a fixed order: adding doubles in another order may differ in the last bit
         List<Hit> hits = new ArrayList<>();
         for (Passage p : passages) {
-            Map<String, Integer> tf = new HashMap<>();
-            for (String t : p.terms()) {
-                if (terms.contains(t)) {
-                    tf.merge(t, 1, Integer::sum);
-                }
-            }
-            if (tf.isEmpty()) {
+            if (Collections.disjoint(terms, p.counts().keySet())) {
                 continue;
             }
-            double norm = K1 * (1 - B + B * p.terms().size() / stats.averageLength()), score = 0;
+            double norm = K1 * (1 - B + B * p.length() / stats.averageLength()), score = 0;
             for (String t : terms) {
-                int n = tf.getOrDefault(t, 0);
+                int n = p.counts().getOrDefault(t, 0);
                 if (n > 0) {
                     score += stats.idf().getOrDefault(t, stats.highestIdf()) * n * (K1 + 1) / (n + norm);
                 }

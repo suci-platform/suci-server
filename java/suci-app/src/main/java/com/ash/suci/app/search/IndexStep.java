@@ -14,6 +14,7 @@ import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgChunks;
 import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.persistence.SearchSwitch;
+import com.ash.suci.query.lexical.Analyzer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ public class IndexStep implements DockStep {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private final Analyzer analyzer = Analyzer.folding();
     private final EditionKeys keys;
     private final DataSource ds;
 
@@ -69,25 +71,27 @@ public class IndexStep implements DockStep {
         List<Chunk> chunks = Chunker.chunks(text.get());
         String lang = Chunker.language(text.get());
         PgEditions.Card card = ctx.card();
-        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang);
+        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang, Chunker.title(text.get()));
         Map<String, Object> detail = new TreeMap<>();
         detail.put("chunker", Chunker.VERSION);
         detail.put("chunks", chunks.size());
         detail.put("chunksSha256", Chunker.sha256(chunks));
+        detail.put("analyzer", Analyzer.VERSION);
         detail.put("lang", lang);
         detail.put("words", chunks.stream().mapToInt(Chunk::words).sum());
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
         return ctx.finish(json(detail), c -> PgChunks.write(c, card.cardId(), rows));
     }
 
-    private List<PgChunks.Row> rows(Context ctx, PgEditions.Card card, List<Chunk> chunks, String lang) {
+    private List<PgChunks.Row> rows(Context ctx, PgEditions.Card card, List<Chunk> chunks, String lang, String title) {
         EditionKey key = "NONE".equals(card.protection()) || chunks.isEmpty() ? null : key(ctx, card);
         List<PgChunks.Row> out = new ArrayList<>(chunks.size());
         for (Chunk k : chunks) {
             byte[] sealed = key == null ? null
                     : Envelope.seal(key.dataKey(), k.text().getBytes(StandardCharsets.UTF_8), aad(card.cardId(), k.ordinal(), key.keyId()));
             out.add(new PgChunks.Row(k.ordinal(), k.kind().name(), lang, k.heading(), k.spanRef(), k.words(), k.sha256(), Chunker.VERSION,
-                    key == null ? k.text() : null, sealed));
+                    key == null ? k.text() : null, sealed,
+                    analyzer.terms((k.ordinal() == 0 ? title + "\n" : "") + k.heading() + "\n" + k.text())));
         }
         return out;
     }
