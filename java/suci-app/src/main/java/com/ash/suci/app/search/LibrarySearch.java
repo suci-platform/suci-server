@@ -13,6 +13,8 @@ import com.ash.suci.core.keys.EditionKeys;
 import com.ash.suci.core.keys.Envelope;
 import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgStacks;
+import com.ash.suci.persistence.PgVectors;
+import com.ash.suci.query.Fuser;
 import com.ash.suci.query.lexical.Analyzer;
 import com.ash.suci.query.lexical.Bm25;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -43,15 +45,17 @@ import org.springframework.stereotype.Component;
 /**
  * Search in what one person or agent may read (Sprint 11), the same for the API and MCP. The answer never says what else exists: no totals and no
  * scores, and {@code truncated} says only that more of what the caller may read matched. Searching as of a time gives what the caller, with
- * today's Library Card, would have found then. The audit log has the query's SHA-256 only. Keywords only for now.
+ * today's Library Card, would have found then. The audit log has the query's SHA-256 only.
+ * Words and meaning are ranked apart and fused ({@link Fuser}); without the embedding worker, words alone answer.
  */
 @Component
 public class LibrarySearch {
 
     static final int MAX_QUERY = 1000, MAX_TERMS = 32, DEFAULT_LIMIT = 10, DEFAULT_PER_EDITION = 3, MAX_PER_EDITION = 5;
     public static final int MAX_LIMIT = 50;
+    static final String WORDS = "lexical", MEANING = "vector";
     static final int SNIPPET = 320, AT_ONCE = 4;
-    private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition");
+    private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LibrarySearch.class);
 
@@ -60,15 +64,17 @@ public class LibrarySearch {
     private final PgStacks stacks;
     private final Authority authority;
     private final EditionKeys keys;
+    private final QueryVectors vectors;
     private final DataSource ds;
     private final String nodeId;
 
-    public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, DataSource ds,
+    public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, DataSource ds,
             SuciConfig config) {
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
         this.keys = keys;
+        this.vectors = vectors;
         this.ds = ds;
         this.nodeId = config.node().id();
     }
@@ -95,6 +101,7 @@ public class LibrarySearch {
             throw bad((valid.isAfter(now) ? "validAt" : "knownAt") + " may not be later than now.");
         }
         int limit = integer(body, "limit", DEFAULT_LIMIT, MAX_LIMIT), perEdition = integer(body, "perEdition", DEFAULT_PER_EDITION, MAX_PER_EDITION);
+        Set<String> modes = modes(body);
         String underText = text(body, "under");
         CallNumber under = null;
         if (underText != null) {
@@ -109,7 +116,7 @@ public class LibrarySearch {
             throw new SuciException(ErrorCode.TOO_MANY, "You have " + AT_ONCE + " searches running already.");
         }
         try {
-            return answer(who, via, query, terms, under, asOf, valid, known, limit, perEdition);
+            return answer(who, via, query, terms, modes, under, asOf, valid, known, limit, perEdition);
         } finally {
             done(who);
         }
@@ -119,8 +126,8 @@ public class LibrarySearch {
         running.computeIfPresent(who, (k, n) -> n == 1 ? null : n - 1);
     }
 
-    private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, CallNumber under, boolean asOf, Instant validAt, Instant knownAt, int limit,
-            int perEdition) {
+    private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, Set<String> modes, CallNumber under,
+            boolean asOf, Instant validAt, Instant knownAt, int limit, int perEdition) {
         GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
         String target = "sha256:" + sha256(query);
         Map<String, Object> detail = new TreeMap<>();
@@ -136,13 +143,25 @@ public class LibrarySearch {
         Bm25.Statistics stats = Bm25.uniform();
         List<Map<String, Object>> hits = new ArrayList<>();
         boolean truncated = false;
+        String model = null;
         if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
             KeywordSearch.Scope scope = new KeywordSearch.Scope(nodes.get(), asOf ? validAt : null, asOf ? knownAt : null);
             if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, scope))) {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
-            KeywordSearch.Ranked ranked = read(c -> KeywordSearch.rank(c, scope, terms, l -> stats));
-            truncated = collect(ranked.hits(), scope, terms, limit, perEdition, hits) || ranked.cut();
+            KeywordSearch.Ranked words = modes.contains(WORDS) ? read(c -> KeywordSearch.rank(c, scope, terms, l -> stats))
+                    : new KeywordSearch.Ranked(List.of(), false);
+            List<Long> near = List.of();
+            if (modes.contains(MEANING) && vectors.on()) {
+                PgVectors.Model m = Jdbc.tx(ds, PgVectors::model);
+                Optional<String> vector = vectors.of(query, m);
+                if (vector.isPresent()) {
+                    near = read(c -> KeywordSearch.nearest(c, scope, vector.get(), m.id()));
+                    model = m.id();
+                }
+            }
+            List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(1, words.hits().stream().map(Bm25.Hit::id).toList()), new Fuser.Ranking(1, near)));
+            truncated = collect(ranked, scope, terms, limit, perEdition, hits) || words.cut();
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("hits", hits);
@@ -150,6 +169,7 @@ public class LibrarySearch {
         out.put("validAt", validAt.toString());
         out.put("knownAt", knownAt.toString());
         out.put("statsVersion", stats.version());
+        out.put("embedModel", model);                                 // null: searched by words alone
         detail.put("hits", hits.size());
         detail.put("truncated", truncated);
         write(who, reader, target, "ALLOWED", detail);
@@ -157,13 +177,14 @@ public class LibrarySearch {
     }
 
     /** Confirms the ranked passages in order until {@code limit} are shown; returns whether another one could have been. */
-    private boolean collect(List<Bm25.Hit> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
+    private boolean collect(List<Fuser.Fused> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
         Map<UUID, Integer> of = new HashMap<>();
         for (int from = 0; from < ranked.size(); from += 200) {
-            List<Long> ids = ranked.subList(from, Math.min(ranked.size(), from + 200)).stream().map(Bm25.Hit::id).toList();
+            List<Fuser.Fused> some = ranked.subList(from, Math.min(ranked.size(), from + 200));
+            List<Long> ids = some.stream().map(Fuser.Fused::id).toList();
             Map<Long, KeywordSearch.Passage> seen = read(c -> KeywordSearch.confirm(c, scope, ids));
-            for (Long id : ids) {
-                KeywordSearch.Passage k = seen.get(id);
+            for (Fuser.Fused f : some) {
+                KeywordSearch.Passage k = seen.get(f.id());
                 if (k == null || of.getOrDefault(k.cardId(), 0) >= perEdition) {
                     continue;
                 }
@@ -175,10 +196,37 @@ public class LibrarySearch {
                     return true;
                 }
                 of.merge(k.cardId(), 1, Integer::sum);
-                hits.add(view(k, text, terms.get(Analyzer.group(k.lang()))));
+                Map<String, Object> hit = view(k, text, terms.get(Analyzer.group(k.lang())));
+                hit.put("ranks", ranks(f));
+                hits.add(hit);
             }
         }
         return false;
+    }
+
+    /** The passage's place in each list it is in: among what the reader may read, so it says nothing about the rest. */
+    private static Map<String, Integer> ranks(Fuser.Fused f) {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        if (f.ranks()[0] > 0) {
+            m.put(WORDS, f.ranks()[0]);
+        }
+        if (f.ranks()[1] > 0) {
+            m.put(MEANING, f.ranks()[1]);
+        }
+        return m;
+    }
+
+    private static Set<String> modes(JsonNode body) {
+        JsonNode n = body.path("modes");
+        if (n.isMissingNode() || n.isNull()) {
+            return Set.of(WORDS, MEANING);
+        }
+        Set<String> out = new TreeSet<>();
+        n.forEach(m -> out.add(m.asText()));
+        if (!n.isArray() || out.isEmpty() || !Set.of(WORDS, MEANING).containsAll(out)) {
+            throw bad("modes is a list of " + WORDS + ", " + MEANING + " or both.");
+        }
+        return out;
     }
 
     /** The passage's text; null when it cannot be opened (shredded since it was read, or damaged): then it is no hit. */

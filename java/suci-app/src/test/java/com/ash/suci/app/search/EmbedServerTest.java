@@ -92,9 +92,10 @@ class EmbedServerTest {
             dir.add(CallNumber.parse(CREDIT), NodeType.STACK, "Credit");
             dir.add(CallNumber.parse(OPS), NodeType.WING, "Ops");
             dir.add(CallNumber.parse(OPS_STACK), NodeType.STACK, "Desk");
-            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred")) {
+            for (String v : List.of("Sealed", "Plain", "Down", "Bad", "Shred", "Meaning")) {
                 dir.add(CallNumber.parse(volume(CREDIT, v)), NodeType.VOLUME, v);
             }
+            dir.add(CallNumber.parse(volume(OPS_STACK, "Hidden")), NodeType.VOLUME, "Hidden");
             try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
                 st.execute("INSERT INTO encryption_policies (node_id, mode, set_by) SELECT node_id, 'NONE', 'setup' FROM library_nodes "
                         + "WHERE call_number IN ('" + volume(CREDIT, "Plain") + "')");     // a Volume whose Editions have no key
@@ -254,6 +255,38 @@ class EmbedServerTest {
     void sql2(String statement) throws Exception {
         try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
             st.execute(statement);
+        }
+    }
+
+    JsonNode search(String who, String query, List<String> modes) throws Exception {
+        return json.readTree(mvc.perform(post("/api/v1/search").header("Authorization", bearer(who)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("query", query, "modes", modes)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    @Test
+    void searchByMeaningStaysInTheReadersScopeAndFallsBackToWords() throws Exception {
+        String text = doc("MEANING" + RUN, "EUR 9m");
+        String hidden = publish(volume(OPS_STACK, "Hidden"), text, true).get("cardId").asText(), mine = publish(volume(CREDIT, "Meaning"), text, true).get("cardId").asText();
+        job(hidden, "DONE");
+        job(mine, "DONE");
+        // the stand-in gives a text one axis, so a query that is a passage's text is nearest to that passage
+        String query = worker.asked.stream().flatMap(r -> r.getPassagesList().stream()).map(com.ash.suci.ml.v1.Passage::getText).filter(t -> t.contains("MEANING" + RUN)).findFirst().orElseThrow();
+        JsonNode near = search("rita", query, List.of("vector"));
+        assertEquals(mine, near.get("hits").get(0).get("cardId").asText(), "hers, not the equal one she may not read: " + near);
+        assertEquals(1, near.get("hits").get(0).get("ranks").get("vector").asInt(), "nor a gap where the other would be");
+        assertFalse(near.toString().contains(hidden));
+        assertEquals("multilingual-e5-small", near.get("embedModel").asText());
+        assertEquals(hidden, search("olga", query, List.of("vector")).get("hits").get(0).get("cardId").asText());
+        assertEquals(0, search("noah", query, List.of("vector")).get("hits").size());
+        JsonNode both = search("rita", query, List.of("lexical", "vector"));
+        assertEquals(mine, both.get("hits").get(0).get("cardId").asText());
+        assertEquals("{\"lexical\":1,\"vector\":1}", both.get("hits").get(0).get("ranks").toString(), both.toString());
+        worker.down = true;
+        try {
+            JsonNode words = search("rita", "MEANING" + RUN, List.of("lexical", "vector"));
+            assertTrue(words.get("embedModel").isNull() && words.get("hits").get(0).get("cardId").asText().equals(mine), "words alone: " + words);
+        } finally {
+            worker.down = false;
         }
     }
 

@@ -36,6 +36,11 @@ public class EmbedConfiguration {
         return s.on() ? new EmbedClient(s.endpoint(), s.concurrency(), s.deadline(), s.attempts(), s.backoff()) : null;
     }
 
+    @Bean(destroyMethod = "close")
+    QueryVectors queryVectors(EmbedSettings s) {
+        return new QueryVectors(s);
+    }
+
     @Bean
     EmbedJob embedJob(EmbedSettings s, ObjectProvider<EmbedClient> client, PgEditionKeys keys, DataSource ds) {
         EmbedClient c = client.getIfAvailable();

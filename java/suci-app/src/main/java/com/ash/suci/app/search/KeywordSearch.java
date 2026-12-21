@@ -11,6 +11,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,7 +26,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Keyword search in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
+ * Search by words and by meaning in one reader's scope (Sprint 11), on any PostgreSQL. Which passages are ranked, and how, depends only on passages in the scope:
  * the scope is in the statement that finds them, and the weights are frozen ({@link Bm25}). What is found is only a proposal: {@link #confirm}
  * reads the passages themselves in one statement that applies the scope and the publication rule again, and only that is shown.
  */
@@ -120,6 +121,67 @@ final class KeywordSearch {
                     }
                     found.put(rs.getLong(1), new Bm25.Passage(rs.getLong(1), rs.getInt(2), counts));
                 }
+            }
+        }
+    }
+
+    /** In a scope of up to this many passages every distance is computed; past it the index chooses which. */
+    static final int MOST_EXACT = 200_000;
+    static final int NEAREST = 100;
+
+    /**
+     * The passages in scope whose vectors are nearest to the query's, nearest first. How they are looked for is decided by the scope's own size
+     * alone, never by what is outside it.
+     */
+    static List<Long> nearest(Connection c, Scope scope, String vector, String model) throws SQLException {
+        List<Object> args = new ArrayList<>();
+        String in = in(scope.nodes(), args);
+        String now = "FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.model_id = ? AND " + in;
+        String from = scope.now() ? now
+                : "FROM library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                        + " JOIN catalog_chunks k ON k.card_id = cc.card_id JOIN chunk_vectors i ON i.chunk_id = k.chunk_id WHERE n.node_type = 'VOLUME' AND i.model_id = ? AND " + in;
+        boolean exact = !scope.now() || count(c, "SELECT count(*) FROM (SELECT 1 " + now + " LIMIT " + (MOST_EXACT + 1) + ") x", model, args) <= MOST_EXACT;
+        String sql;
+        if (exact) {
+            // the + 0 keeps the planner off the approximate index, which could miss passages in a narrow scope
+            sql = "SELECT i.chunk_id " + from + " ORDER BY (i.embedding <#> ?::halfvec) + 0, i.chunk_id LIMIT " + NEAREST;
+        } else {
+            try (Statement st = c.createStatement()) {
+                st.execute("SET LOCAL hnsw.ef_search = 100; SET LOCAL hnsw.iterative_scan = 'relaxed_order'; SET LOCAL hnsw.max_scan_tuples = 20000");
+            }
+            sql = "SELECT chunk_id FROM (SELECT i.chunk_id, i.embedding <#> ?::halfvec AS far " + from + " ORDER BY far LIMIT " + NEAREST + ") x ORDER BY far + 0, chunk_id";
+        }
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int p = 1;
+            if (!exact) {
+                ps.setString(p++, vector);
+            }
+            ps.setString(p++, model);
+            for (Object a : args) {
+                ps.setObject(p++, a);
+            }
+            if (exact) {
+                ps.setString(p, vector);
+            }
+            List<Long> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getLong(1));
+                }
+            }
+            return out;
+        }
+    }
+
+    private static int count(Connection c, String sql, String model, List<Object> args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, model);
+            for (int i = 0; i < args.size(); i++) {
+                ps.setObject(i + 2, args.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
             }
         }
     }
