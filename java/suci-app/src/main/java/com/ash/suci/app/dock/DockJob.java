@@ -17,6 +17,8 @@ public interface DockJob {
     String LAKE_TABLES = "lake-tables";
     /** Tier 3 extraction, off unless a subtree's policy queues it (s10-llm). */
     String EXTRACT3 = "extract3";
+    /** The vectors of an Edition's passages (Sprint 11). */
+    String EMBED = "embed";
 
     /** The {@code work_queue.kind}. */
     String kind();

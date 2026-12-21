@@ -865,6 +865,10 @@ DO $$ BEGIN
   END LOOP;
 END $$;
 
+-- A passage's vector in the model readers search with (Sprint 11), copied from chunk_vectors by the refresh; both null until the embed job has run.
+ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec(384),
+  ADD CONSTRAINT chunk_index_vector_with_its_model CHECK ((model_id IS NULL) = (embedding IS NULL));
+
 -- One row for each document: the lock that makes its refreshes take turns, and when the clock next changes what readers see of it.
 CREATE TABLE chunk_index_documents (
   volume_node_id UUID PRIMARY KEY REFERENCES library_nodes(node_id),
@@ -898,6 +902,7 @@ BEGIN
   INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
     SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
        AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
+  PERFORM chunk_index_vectors(volume);
 END $$;
 
 -- Refreshes the documents the clock has changed; any number of nodes may run it at once. Returns how many it did.
@@ -943,6 +948,31 @@ CREATE TABLE embed_models (
   licence        TEXT NOT NULL,
   added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   added_by       TEXT NOT NULL);
+-- The model the owner approved for Release 1 (2026-12-21; its card and hashes are in suci-ml). The worker is asked for exactly this file.
+INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by)
+  VALUES ('multilingual-e5-small', 'ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665', 384, 'MIT', 'owner');
+
+-- The model passages are embedded and searched with: the one place that says so.
+CREATE FUNCTION embed_model_used() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT 'multilingual-e5-small'::text $$;
+
+-- Passages' vectors (Sprint 11), of every Edition whatever its state, so hiding an Edition and showing it again computes nothing. Written by
+-- the embed job, once, after publication. A vector is a summary of the text in the clear: it goes with its passage when the Edition is shredded
+-- or search is turned off. Readers' queries use the copy in chunk_index, never this table.
+CREATE TABLE chunk_vectors (
+  chunk_id   BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,
+  model_id   TEXT NOT NULL REFERENCES embed_models(model_id),
+  embedding  halfvec(384) NOT NULL,
+  PRIMARY KEY (chunk_id, model_id));
+
+-- Gives the passages of one document that readers search their vectors. Only chunk_index_refresh calls it, holding the document's lock.
+CREATE FUNCTION chunk_index_vectors(volume UUID) RETURNS VOID LANGUAGE sql SET search_path = suci AS $$
+  UPDATE chunk_index i SET model_id = v.model_id, embedding = v.embedding FROM chunk_vectors v
+   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = embed_model_used() AND i.model_id IS DISTINCT FROM v.model_id
+$$;
+-- One index for each model, because distances between two models' vectors mean nothing. Vectors have unit length, so the inner product ranks as
+-- the cosine does.
+CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 64)
+  WHERE model_id = 'multilingual-e5-small';
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never

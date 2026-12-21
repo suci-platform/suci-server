@@ -206,6 +206,22 @@ may not set one, since they decide whose answers the Dock trusts.
 | `suci.extract.tier2.backoff-millis` | `200` | First wait between tries |
 | `suci.extract.tier2.batch` | `8` | Windows in one call (1 to 64) |
 
+### Embeddings (Sprint 11)
+
+After an Edition is published, the `embed` job gets a vector for each of its passages from an ML worker running the model that `embed_models`
+names. It is off while `endpoint` is empty. Every `suci.search.embed.*` key is a launch setting: an Admin override row may not set one,
+since passages go to that worker in the clear.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `suci.search.embed.endpoint` | | `host:port` of the worker; empty: off |
+| `suci.search.embed.allow-plaintext-remote` | `false` | The connection is plaintext gRPC. The production profile refuses to start when the endpoint is not on this host unless this is `true` |
+| `suci.search.embed.concurrency` | `2` | Calls in flight to the worker from this node (1 to 64) |
+| `suci.search.embed.deadline-seconds` | `60` | Each call's deadline (1 to 600) |
+| `suci.search.embed.attempts` | `3` | Tries for a call (1 to 10) |
+| `suci.search.embed.backoff-millis` | `200` | First wait between tries |
+| `suci.search.embed.batch` | `32` | Passages in one call (1 to 256) |
+
 ## Write protection of the lake
 
 Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:

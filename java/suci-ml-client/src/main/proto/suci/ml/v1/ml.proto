@@ -50,6 +50,7 @@ message RuntimeFacts {
   string decoder_version = 7;      // version of the word splitter and span decoder
   string labels_sha256 = 8;        // SHA-256 of the labels of this request, joined by '\n' in request order
   string graph_optimization = 9;
+  string cpu_isa = 10;             // the CPU's vector instructions, sorted, joined by ','; set by Embed only, whose vectors depend on them
 }
 message EntitiesResponse {
   repeated Entity entities = 1;    // result for the single `text` form
@@ -64,9 +65,26 @@ message InfoResponse {
   string models_lock_sha256 = 3;
 }
 
-message EmbedRequest { repeated string texts = 1; string purpose = 2; }
+// What a text is embedded as. The worker adds the model's own prefix for it; the caller never does.
+enum EmbedKind { EMBED_KIND_UNSPECIFIED = 0; QUERY = 1; PASSAGE = 2; }
+// Fields 1 and 2 are the original form. Fields 3 and up were appended in Sprint 11 and nothing is ever renumbered.
+message EmbedRequest {
+  repeated string texts = 1;       // used only when `passages` is empty
+  string purpose = 2;              // "query" or "passage"; used only when `kind` is not set
+  string model_sha256 = 3;         // the model the caller pinned; the worker refuses the request (FAILED_PRECONDITION) if it differs. Empty = no pin.
+  repeated Passage passages = 4;   // at most 256 texts a request; each is run on its own, so an answer never depends on its neighbours
+  EmbedKind kind = 5;
+}
+// Unit length before each value is rounded to half precision (every value is exactly a 16-bit float).
 message Vector { repeated float values = 1; }
-message EmbedResponse { repeated Vector vectors = 1; string model = 2; int32 dimension = 3; }
+message EmbedResponse {
+  repeated Vector vectors = 1;     // one per text, in request order
+  string model = 2;
+  int32 dimension = 3;
+  RuntimeFacts runtime = 4;
+  repeated string ids = 5;         // the passages' ids, in the order of `vectors`; empty for the `texts` form
+  int32 truncated = 6;             // how many texts were longer than the model reads: their end is not in their vector
+}
 
 message RerankRequest { string question = 1; repeated string passages = 2; }
 message RerankResponse { repeated float scores = 1; string model = 2; }

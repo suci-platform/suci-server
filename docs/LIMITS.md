@@ -212,6 +212,14 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **The terms of a passage are readable in the database**, for an encrypted Edition too: they have to be searched. Shredding deletes them; WAL archives and backups keep them until their own retention ends.
 - **A document is found by its title and its Volume's name as they were when it was indexed.** Renaming or moving the Volume does not change them until it is indexed again.
 - **Headings are plain text.** An encrypted Edition's passage text is sealed under its key, but its headings are not. Shredding deletes both.
+- **Vectors are plain, like the headings.** A vector says roughly what its passage is about, and searching needs it in the clear, so `chunk_vectors` and `chunk_index` are not sealed. Shredding, or turning search off, deletes them in the same transaction; the freed space and the HNSW index keep the bytes until PostgreSQL vacuums the tables, and WAL archives and backups until they expire. The `shred-vacuum` job is not built yet.
+- **Passages go to the embedding worker in the clear**, over plain gRPC, sealed Editions' too. The production profile refuses a worker off this host unless `suci.search.embed.allow-plaintext-remote=true`.
+- **Vectors are outside the bit-identical claim.** They are the same on the same model file, ONNX Runtime and kind of CPU, which the job records with `vectorsSha256`; they are stored once and never computed again for a passage that has one.
+- **A passage longer than 512 tokens is cut** in its vector, not in the word search; the job's detail counts them (`truncated`). Dense tables and numbers reach that before the 320 words a passage may have.
+- **An Edition can stay without vectors.** The job gives up after `suci.dock.max-attempts` tries (about a minute with the default 5), and Editions published before the worker was named were never queued. They are still found by their words. Nothing queues the job again yet.
+- **Embedding shares the Dock's workers** (`suci.dock.workers`, 4): many long documents at once can delay other Editions' steps. A document that takes longer than `suci.dock.claim-seconds` is taken again, and both runs work until the later one ends; what is stored is kept.
+- **Showing an Edition again adds its vectors to the HNSW index in that transaction**, so releasing a very long document takes longer than hiding it.
+- **Speed.** One worker process embedded 8.5 passages/s of about 176 words (24 cores, load average about 6 from other work, so a floor). To be measured again on a quiet machine.
 
 ## Access Explorer (S11)
 
