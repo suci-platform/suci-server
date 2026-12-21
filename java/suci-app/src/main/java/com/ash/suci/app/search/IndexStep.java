@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.search;
+
+import com.ash.suci.app.dock.DockStep;
+import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.core.keys.EditionKey;
+import com.ash.suci.core.keys.EditionKeys;
+import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.core.keys.KeyException;
+import com.ash.suci.dock.chunk.Chunk;
+import com.ash.suci.dock.chunk.Chunker;
+import com.ash.suci.dock.extract.Tier1;
+import com.ash.suci.persistence.PgChunks;
+import com.ash.suci.persistence.PgEditions;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
+
+/**
+ * The Dock's {@code index} step (Sprint 11), after {@code route} and before {@code publish}: the Edition's text as passages ({@link Chunker})
+ * in {@code catalog_chunks}, in the transaction that records the step. The step's detail carries {@code chunksSha256}, the same on every run
+ * of the same document. The text of an Edition with a key is sealed under it, so shredding covers it.
+ */
+@Component("chunkIndexStep")
+@Order(Ordered.HIGHEST_PRECEDENCE)
+public class IndexStep implements DockStep {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final EditionKeys keys;
+
+    public IndexStep(EditionKeys keys) {
+        this.keys = keys;
+    }
+
+    @Override
+    public String name() {
+        return "index";
+    }
+
+    @Override
+    public boolean run(Context ctx) {
+        EditionService.Opened opened = ctx.open();
+        if (!Tier1.reads(opened.contentType())) {
+            return ctx.skipped("there is no text to index yet; " + (opened.contentType() == null ? "this document has no type" : opened.contentType()));
+        }
+        Optional<String> text = Tier1.text(opened.content());
+        if (text.isEmpty()) {
+            return ctx.skipped("the document is not UTF-8 text");
+        }
+        long t0 = System.nanoTime();
+        List<Chunk> chunks = Chunker.chunks(text.get());
+        String lang = Chunker.language(text.get());
+        PgEditions.Card card = ctx.card();
+        List<PgChunks.Row> rows = rows(ctx, card, chunks, lang);
+        Map<String, Object> detail = new TreeMap<>();
+        detail.put("chunker", Chunker.VERSION);
+        detail.put("chunks", chunks.size());
+        detail.put("chunksSha256", Chunker.sha256(chunks));
+        detail.put("lang", lang);
+        detail.put("words", chunks.stream().mapToInt(Chunk::words).sum());
+        detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
+        return ctx.finish(json(detail), c -> PgChunks.write(c, card.cardId(), rows));
+    }
+
+    private List<PgChunks.Row> rows(Context ctx, PgEditions.Card card, List<Chunk> chunks, String lang) {
+        EditionKey key = "NONE".equals(card.protection()) || chunks.isEmpty() ? null : key(ctx, card);
+        List<PgChunks.Row> out = new ArrayList<>(chunks.size());
+        for (Chunk k : chunks) {
+            byte[] sealed = key == null ? null
+                    : Envelope.seal(key.dataKey(), k.text().getBytes(StandardCharsets.UTF_8), aad(card.cardId(), k.ordinal(), key.keyId()));
+            out.add(new PgChunks.Row(k.ordinal(), k.kind().name(), lang, k.heading(), k.spanRef(), k.words(), k.sha256(), Chunker.VERSION,
+                    key == null ? k.text() : null, sealed));
+        }
+        return out;
+    }
+
+    private EditionKey key(Context ctx, PgEditions.Card card) {
+        try {
+            return keys.open(card.keyId());
+        } catch (KeyException e) {
+            if (keys.state(card.keyId()).map(s -> !s.equals("ACTIVE")).orElse(true)) {
+                throw ctx.permanent("The Edition was shredded, so its text is not indexed.");
+            }
+            throw e;
+        }
+    }
+
+    /** What a sealed passage is bound to: it opens only as this passage of this Edition. */
+    public static String aad(UUID card, int ordinal, String keyId) {
+        return "chunk|" + card + "|" + ordinal + "|" + keyId;
+    }
+
+    private static String json(Map<String, Object> detail) {
+        try {
+            return JSON.writeValueAsString(detail);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("the step's detail could not be written", e);
+        }
+    }
+}

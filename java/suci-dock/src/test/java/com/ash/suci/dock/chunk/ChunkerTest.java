@@ -26,6 +26,14 @@ class ChunkerTest {
     }
 
     @Test
+    void theLanguageIsTheFrontMattersOrUnknown() {
+        assertEquals("fr", Chunker.language("---\ntitle: P\nlang: \"fr-CA\"\n---\nTexte.\n"));
+        assertEquals("de", Chunker.language("---\nlanguage: DE\n---\n"));
+        assertEquals("und", Chunker.language("---\nlang: French\n---\n"));
+        assertEquals("und", Chunker.language("lang: fr\n"));
+    }
+
+    @Test
     void paragraphsArePackedToTheTarget() {
         List<Chunk> c = check((words(60) + "\n\n").repeat(7));
         assertEquals(List.of(180, 180, 60), c.stream().map(Chunk::words).toList());

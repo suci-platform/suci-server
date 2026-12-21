@@ -500,10 +500,9 @@ class HoldShelfServerTest {
         try (Connection c = DriverManager.getConnection(url, user, pw); Statement st = c.createStatement()) {
             st.execute("INSERT INTO suci.facts (card_id, tier, ordinal, kind, value, value_text, currency, span_ref, extractor) VALUES ('" + okCard
                     + "', 1, 0, 'LIMIT', 5000000, 'EUR 5,000,000', 'EUR', 'char=0,9', 'test')");
-            st.execute("INSERT INTO suci.catalog_chunks (chunk_id, card_id, ltree_path, edition_graph, heading, content) SELECT 'ch-" + okCard + "', '" + okCard
-                    + "', ltree_path, '" + okGraph + "', 'Credit Policy', 'A secret that conforms.' FROM suci.library_nodes WHERE call_number = '" + v + "'");
-            st.execute("INSERT INTO suci.chunk_vectors (chunk_id, model_id, embedding) VALUES ('ch-" + okCard + "', 'emb-test', '[0.1,0.2,0.3]')");
         }
+
+        assertTrue(Integer.parseInt(sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + okCard + "'").getFirst()) > 0, "the index step wrote its passages");
 
         for (String key : new java.util.TreeSet<>(List.of(ok.get("upload").get("keyId").asText(), bad.get("upload").get("keyId").asText()))) {
             editionKeys.destroy(key, "key-custodian", UUID.randomUUID());
@@ -514,10 +513,9 @@ class HoldShelfServerTest {
         assertEquals(List.of("CREATE_GRAPH 0", "DROP_GRAPH"), sql("SELECT kind || CASE WHEN kind = 'DROP_GRAPH' THEN '' ELSE ' ' || octet_length(body) END "
                 + "FROM suci.graph_outbox WHERE graph_iri = '" + okGraph + "' ORDER BY position"));
         assertTrue(sql("SELECT 1 FROM suci.rdf_graphs WHERE iri = '" + okGraph + "' AND dropped_at IS NULL").isEmpty(), "no live graph remains");
-        // no table holds text taken from either Edition: extractions, facts, chunks and their vectors, graph change bodies, hold reports
+        // no table holds text taken from either Edition: extractions, facts, passages, graph change bodies, hold reports
         assertEquals(List.of("0"), sql("SELECT (SELECT count(*) FROM suci.extractions WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.facts "
-                + "WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.catalog_chunks WHERE card_id IN " + cards + ") + (SELECT count(*) FROM "
-                + "suci.chunk_vectors WHERE chunk_id = 'ch-" + okCard + "') + (SELECT count(*) FROM suci.graph_outbox o JOIN suci.catalog_cards cc ON "
+                + "WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.catalog_chunks WHERE card_id IN " + cards + ") + (SELECT count(*) FROM suci.graph_outbox o JOIN suci.catalog_cards cc ON "
                 + "cc.edition_graph_uri = o.graph_iri WHERE cc.card_id IN " + cards + " AND o.kind <> 'DROP_GRAPH' AND octet_length(o.body) > 0) + "
                 + "(SELECT count(*) FROM suci.hold_shelf WHERE card_id IN " + cards + " AND report_ttl IS NOT NULL)"));
         assertTrue(sql("SELECT 1 FROM suci.extractions WHERE value::text LIKE '%secret%' UNION ALL SELECT 1 FROM suci.catalog_chunks WHERE content LIKE "

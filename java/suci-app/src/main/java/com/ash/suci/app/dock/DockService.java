@@ -53,7 +53,7 @@ public final class DockService {
     /** The saga's steps, in order, with the sprint that builds each one not built yet. */
     public static final Map<String, String> STEPS = steps();
     /** The steps this release runs after the commit, in order. */
-    static final List<String> QUEUED = List.of("resolve", "extract", "extract2", "facts", "validate", "graph", "route", "publish");
+    static final List<String> QUEUED = List.of("resolve", "extract", "extract2", "facts", "validate", "graph", "route", "index", "publish");
     /** The steps built into this class (the others are {@link DockStep}s). */
     private static final java.util.Set<String> BUILT_IN = java.util.Set.of("resolve", "extract", "extract2", "validate", "graph", "route", "publish");
     /** The built-in steps that do not need the gate. */
@@ -71,7 +71,7 @@ public final class DockService {
         m.put("validate", null);
         m.put("graph", null);
         m.put("route", null);
-        m.put("index", "S11");
+        m.put("index", null);
         m.put("publish", null);
         return java.util.Collections.unmodifiableMap(m);
     }
@@ -84,7 +84,7 @@ public final class DockService {
     };
     private volatile Gate gate;
     private volatile Tier2Step tier2;
-    private final Map<String, DockStep> steps = new java.util.concurrent.ConcurrentHashMap<>(Map.of("facts", stub("facts")));
+    private final Map<String, DockStep> steps = new java.util.concurrent.ConcurrentHashMap<>(Map.of("facts", stub("facts"), "index", stub("index")));
     private final Map<String, DockJob> jobs = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
             DockJob.LAKE_TABLES, unwanted(DockJob.LAKE_TABLES), DockJob.EXTRACT3, unwanted(DockJob.EXTRACT3)));
 

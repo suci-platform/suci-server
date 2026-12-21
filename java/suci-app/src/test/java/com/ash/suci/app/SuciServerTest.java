@@ -703,7 +703,7 @@ class SuciServerTest {
             org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, s).get("state").asText(), s);
         }
         org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, "graph").get("state").asText(), "Sprint 8 writes the Edition graph");
-        org.junit.jupiter.api.Assertions.assertEquals("PLANNED", step(a, "index").get("state").asText());
+        org.junit.jupiter.api.Assertions.assertEquals("DONE", step(a, "index").get("state").asText(), "Sprint 11 stores the passages");
         var found = step(a, "extract").get("detail").get("found");
         org.junit.jupiter.api.Assertions.assertTrue(found.get("IDENTIFIER").asInt() >= 3 && found.get("AMOUNT").asInt() >= 2, found.toString());
 
