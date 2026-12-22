@@ -55,30 +55,65 @@ final class WordsLane {
 
     /**
      * The passages of every language, ranked together: the query is read as each language would ({@code terms} by {@link Analyzer#group}), and
-     * finds the passages of that language only, by that language's statistics. The same signature as {@code KeywordSearch.rank}.
+     * finds the passages of that language only, by that language's statistics. The same signature as {@code KeywordSearch.rank}; it reads the
+     * scope's cover and decides the route itself. A search that runs several lanes decides them once ({@link #route(KeywordSearch.Scope,
+     * ScopeDocs.Cover, long, long)}) and calls {@link #rank(Connection, KeywordSearch.Scope, ScopeDocs.Cover, Map, Function, Route, int)}.
      */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats)
             throws SQLException {
         if (scope.nodes().allowed().isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
-        return rank(c, scope, terms, stats, route(c, scope, MOST_SCOPE), KeywordSearch.MOST);
+        ScopeDocs.Cover cover = cover(c, scope);
+        long passages = scope.now() && (cover == null || !cover.whole()) ? passages(c, scope, cover, MOST_SCOPE) : 0;
+        return rank(c, scope, cover, terms, stats, route(scope, cover, passages, MOST_SCOPE), KeywordSearch.MOST);
     }
 
-    /** The route a search takes: decided by the shape of the reader's rule, and else by the passages of the documents in scope, never by others. */
+    /** The scope's cover; null when it is too fine for keys, and the old join is used. */
+    static ScopeDocs.Cover cover(Connection c, KeywordSearch.Scope scope) throws SQLException {
+        try {
+            return ScopeDocs.cover(c, scope.nodes());
+        } catch (ScopeDocs.TooFine e) {
+            return null;
+        }
+    }
+
+    private static long passages(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, long most) throws SQLException {
+        return cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
+    }
+
+    /** The route a search takes, reading its cover and passages: for a single lane, a test or the bench. */
     static Route route(Connection c, KeywordSearch.Scope scope, long mostScope) throws SQLException {
+        ScopeDocs.Cover cover = cover(c, scope);
+        return route(scope, cover, scope.now() ? passages(c, scope, cover, mostScope) : 0, mostScope);
+    }
+
+    /**
+     * The route, decided by the shape of the reader's rule and else by the passages of the documents in scope (counted once a search, up to at
+     * least {@code mostScope}), never by others. Reads nothing.
+     */
+    static Route route(KeywordSearch.Scope scope, ScopeDocs.Cover cover, long passages, long mostScope) {
         if (!scope.now()) {
             return Route.SCOPE;                                       // the past has no index: it is read from the scope's documents
         }
-        if (ScopeDocs.wholeLibraries(scope.nodes())) {
+        if (cover != null ? cover.whole() : ScopeDocs.wholeLibraries(scope.nodes())) {
             return Route.STOP;
         }
-        return ScopeDocs.passages(c, scope.nodes(), mostScope) <= mostScope ? Route.SCOPE : Route.STOP;
+        return passages <= mostScope ? Route.SCOPE : Route.STOP;
     }
 
     /** {@link #rank} by a given route, ranking at most {@code most} passages a language. */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats,
             Route route, int most) throws SQLException {
+        return rank(c, scope, scope.nodes().allowed().isEmpty() ? null : cover(c, scope), terms, stats, route, most);
+    }
+
+    /**
+     * {@link #rank} by a given route over the scope's cover (null: too fine, the old join), ranking at most {@code most} passages a language.
+     * Every statement runs under the plan guard.
+     */
+    static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, Map<String, ? extends Collection<String>> terms,
+            Function<String, Bm25.Statistics> stats, Route route, int most) throws SQLException {
         List<Group> groups = new ArrayList<>();
         for (String lang : new TreeSet<>(terms.keySet())) {
             if (!lang.equals(Analyzer.OTHER) && !Analyzer.LANGUAGES.contains(lang)) {
@@ -91,22 +126,16 @@ final class WordsLane {
                 groups.add(new Group(lang, query, s));
             }
         }
-        if (groups.isEmpty() || scope.nodes().allowed().isEmpty()) {
+        if (groups.isEmpty() || scope.nodes().allowed().isEmpty() || cover != null && cover.empty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
-        try (Statement st = c.createStatement()) {
-            // the model of the plan follows the bound values: the reader's Libraries prune the partitions at planning
-            st.execute("SET LOCAL plan_cache_mode = force_custom_plan");
-            if (route == Route.STOP) {
-                st.execute("SET LOCAL max_parallel_workers_per_gather = 0");   // a branch's first rows in storage order, the same every time
-            }
-        }
-        List<UUID> libraries = scope.now() ? ScopeDocs.libraries(c, scope.nodes()) : List.of();
+        guard(c);
+        List<UUID> libraries = !scope.now() ? List.of() : cover != null ? cover.partitions() : ScopeDocs.libraries(c, scope.nodes());
         if (scope.now() && libraries.isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
         List<List<Long>> chosen = new ArrayList<>();
-        boolean cut = route == Route.SCOPE ? byScope(c, scope, groups, libraries, most, chosen) : byTerm(c, scope, groups, libraries, most, chosen);
+        boolean cut = route == Route.SCOPE ? byScope(c, scope, cover, groups, libraries, most, chosen) : byTerm(c, scope, cover, groups, libraries, most, chosen);
         List<Map<Long, Bm25.Passage>> passages = read(c, scope, groups, libraries, chosen);
         List<Bm25.Hit> all = new ArrayList<>();
         for (int g = 0; g < groups.size(); g++) {
@@ -121,6 +150,23 @@ final class WordsLane {
         }
         all.sort(Bm25.BEST_FIRST);
         return new KeywordSearch.Ranked(all, cut);
+    }
+
+    /**
+     * The plan guard of S11 search speed §7, for this transaction only: a plan chosen from table statistics is chosen partly from hidden rows, so
+     * every statement reads by key whatever the statistics say, with constants planned in (hashed {@code = ANY}), one process, the first rows
+     * of a branch in storage order. Lane B's {@code PlanGuard} is the shared form; this is the words lane's own until that lands.
+     */
+    private static void guard(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; "
+                    + "SET LOCAL enable_mergejoin = off; SET LOCAL max_parallel_workers_per_gather = 0");
+        }
+    }
+
+    /** The row is of this group's language: by the indexed {@code lang_group} in the search copy, by {@code lang} in the passages themselves. */
+    private static String lang(KeywordSearch.Scope scope, String alias, String lang) {
+        return scope.now() ? alias + ".lang_group = '" + lang + "'" : lang(alias, lang);
     }
 
     /** {@code i.lang} is of this group's language; a language without a stemmer counts as {@link Analyzer#OTHER}. */
@@ -138,22 +184,22 @@ final class WordsLane {
      * The scope route: one statement over the scope's documents. Within a language, the passages that match the rarest term come first, then
      * those of the next, each in passage number order; the first {@code most} are kept, the same passages as the whole scope would give.
      */
-    private static boolean byScope(Connection c, KeywordSearch.Scope scope, List<Group> groups, List<UUID> libraries, int most, List<List<Long>> chosen)
-            throws SQLException {
+    private static boolean byScope(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most,
+            List<List<Long>> chosen) throws SQLException {
         List<Object> args = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(ScopeDocs.with(scope.nodes(), args));
+        StringBuilder sql = new StringBuilder(cover != null ? ScopeDocs.with(cover, args) : ScopeDocs.with(scope.nodes(), args));
         StringBuilder g = new StringBuilder("CASE"), r = new StringBuilder("CASE"), match = new StringBuilder();
         List<Object> rArgs = new ArrayList<>(), matchArgs = new ArrayList<>();
         for (int k = 0; k < groups.size(); k++) {
             Group group = groups.get(k);
-            g.append(" WHEN ").append(lang("i", group.lang())).append(" THEN ").append(k);
-            r.append(" WHEN ").append(lang("i", group.lang())).append(" THEN CASE");
+            g.append(" WHEN ").append(lang(scope, "i", group.lang())).append(" THEN ").append(k);
+            r.append(" WHEN ").append(lang(scope, "i", group.lang())).append(" THEN CASE");
             for (int t = 0; t < group.query().size(); t++) {
                 r.append(" WHEN i.lex @@ ?::tsquery THEN ").append(t);
                 rArgs.add(PgChunks.quoted(group.query().get(t)));
             }
             r.append(" END");
-            match.append(k == 0 ? "" : " OR ").append("(").append(lang("i", group.lang())).append(" AND i.lex @@ ?::tsquery)");
+            match.append(k == 0 ? "" : " OR ").append("(").append(lang(scope, "i", group.lang())).append(" AND i.lex @@ ?::tsquery)");
             matchArgs.add(any(group.query()));
         }
         g.append(" END");
@@ -203,26 +249,32 @@ final class WordsLane {
      * The stop route: one statement, a branch for each language's term, each stopping at {@code most + 1} passages in scope. Then, a language
      * at a time, its terms rarest first until {@code most} passages are kept.
      */
-    private static boolean byTerm(Connection c, KeywordSearch.Scope scope, List<Group> groups, List<UUID> libraries, int most, List<List<Long>> chosen)
-            throws SQLException {
-        boolean whole = ScopeDocs.wholeLibraries(scope.nodes());
+    private static boolean byTerm(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most,
+            List<List<Long>> chosen) throws SQLException {
+        // the cover's keys on the row, hashed, no join; a Card too fine for keys tests each row's place in the tree
         List<Object> scopeArgs = new ArrayList<>();
-        String in = whole ? "" : " AND " + ScopeDocs.in(scope.nodes(), scopeArgs);
-        String from = "FROM chunk_index i" + (whole ? "" : " JOIN library_nodes n ON n.node_id = i.volume_node_id")
-                + " WHERE i.library_id = ANY (?) AND (i.window_to IS NULL OR i.window_to > now())";
+        String from;
+        if (cover != null) {
+            from = "FROM chunk_index i WHERE " + ScopeDocs.rows("i", cover, scopeArgs);
+        } else {
+            boolean whole = ScopeDocs.wholeLibraries(scope.nodes());
+            scopeArgs.add(ScopeDocs.uuids(libraries));
+            from = "FROM chunk_index i" + (whole ? "" : " JOIN library_nodes n ON n.node_id = i.volume_node_id") + " WHERE i.library_id = ANY (?::uuid[])"
+                    + (whole ? "" : " AND " + ScopeDocs.in(scope.nodes(), scopeArgs));
+        }
         StringBuilder sql = new StringBuilder("SELECT b, chunk_id FROM (");
         List<Object> args = new ArrayList<>();
-        java.sql.Array libs = c.createArrayOf("uuid", libraries.toArray());
         List<int[]> branches = new ArrayList<>();                     // group, term
         for (int k = 0; k < groups.size(); k++) {
             for (int t = 0; t < groups.get(k).query().size(); t++) {
                 int b = branches.size();
                 branches.add(new int[] {k, t});
-                sql.append(b == 0 ? "" : " UNION ALL ").append("(SELECT ").append(b).append(" AS b, i.chunk_id ").append(from).append(" AND ")
-                        .append(lang("i", groups.get(k).lang())).append(" AND i.lex @@ ?::tsquery").append(in).append(" LIMIT ").append(most + 1).append(")");
-                args.add(libs);
-                args.add(PgChunks.quoted(groups.get(k).query().get(t)));
+                // the language leads the index: a branch reads its own language's matches only
+                sql.append(b == 0 ? "" : " UNION ALL ").append("(SELECT ").append(b).append(" AS b, i.chunk_id ").append(from)
+                        .append(" AND (i.window_to IS NULL OR i.window_to > now()) AND ").append(lang(scope, "i", groups.get(k).lang()))
+                        .append(" AND i.lex @@ ?::tsquery LIMIT ").append(most + 1).append(")");
                 args.addAll(scopeArgs);
+                args.add(PgChunks.quoted(groups.get(k).query().get(t)));
             }
         }
         sql.append(") x");

@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 final class KeywordSearch {
 
     /** At most this many passages are ranked. Past it the query's rarest terms choose which, and the answer says it was cut. */
-    static final int MOST = 5_000;
+    static final int MOST = 1_000;
     /**
      * An as-of search asks the publication rule of every document in scope (S11 speed §7: 2,000 until the bench sets the largest size with p95
      * under 3 s).

@@ -35,8 +35,8 @@ class WordsLaneTest {
 
     static final List<String> WORDS = List.of("ledger", "basel", "tier", "capital", "liquidity", "hedge", "swap", "audit", "risk", "limit", "loan", "cash");
     static final String OPEN = "ou=Open,o=Bank", SHUT = "ou=Shut,o=Bank", O1 = "ou=O1," + OPEN, O2 = "ou=O2," + OPEN, O3 = "ou=O3," + OPEN, S1 = "ou=S1," + SHUT;
-    /** Passages of each big document: three of them in O1 hold "alpha" 6,600 times, more than one language may rank. */
-    static final int BIG = 2_200;
+    /** Passages of each big document: three of them in O1 hold "alpha" 1,800 times, more than one language may rank. */
+    static final int BIG = 600;
     static SearchDb db;
     /** Editions in S1 and O3; and one in another Library. */
     static final List<UUID> HIDDEN = new ArrayList<>();
@@ -176,6 +176,9 @@ class WordsLaneTest {
             }
             assertEquals(want, by(scope, terms(words), WordsLane.Route.SCOPE), at + ", scope route");
             assertEquals(want, by(scope, terms(words), WordsLane.Route.STOP), at + ", stop route");
+            for (WordsLane.Route route : WordsLane.Route.values()) {
+                assertEquals(want, in(c -> WordsLane.rank(c, scope, null, terms(words), STATS::get, route, KeywordSearch.MOST)), at + ", " + route + " by the join");
+            }
             compared++;
             found += want.hits().size();
         }
