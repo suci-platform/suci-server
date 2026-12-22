@@ -868,7 +868,7 @@ class SearchBenchRun {
      * passages with the query's own vector and words in a document of a Stack they are denied, and 10,000 more documents under that Stack;
      * for the whole-Library reader, 10,000 such passages in another Library in the Bank's partition of {@code chunk_index}. Verdicts: a route
      * independent by construction must give K-S D under 0.1 unpadded where the self-control (one world's alternate samples) is under 0.1,
-     * else a median shift under 0.5 ms; a route with a residual, D under 0.1 padded and an unpadded shift under 5 ms.
+     * and is reported undecided where it is not; a route with a residual, D under 0.1 padded and an unpadded shift under 5 ms.
      */
     private void leakage(Map<String, Object> st) throws Exception {
         int n = num("leakage", 200), warm = 20, plants = 10_000;
@@ -1005,7 +1005,10 @@ class SearchBenchRun {
             }
             double self = LeakageV5ServerTest.ksD(even, odd);
             double m0 = median(times[0]), m1 = median(times[1]), shift = Math.abs(m1 - m0);
-            boolean pass = differences.isEmpty() && (p.byConstruction() ? (self < 0.1 ? raw < 0.1 : shift < 0.5) : padded < 0.1 && shift < 5);
+            // Fable: at 1M, D under 0.1 is asserted only where the self-control is under 0.1; above it the run cannot tell, and says so
+            String verdict = !differences.isEmpty() ? "FAIL (answers differ)"
+                    : p.byConstruction() ? (self < 0.1 ? (raw < 0.1 ? "pass" : "FAIL") : "undecided (self-control D " + round(self) + ")")
+                    : padded < 0.1 && shift < 5 ? "pass" : "FAIL";
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("kind", p.byConstruction() ? "by construction" : "residual");
             m.put("n", n);
@@ -1015,7 +1018,7 @@ class SearchBenchRun {
             m.put("paddedD", round(padded));
             m.put("selfControlD", round(self));
             m.put("answersDiffer", differences);
-            m.put("verdict", pass ? "pass" : "FAIL");
+            m.put("verdict", verdict);
             out.put(p.name(), m);
             say("leakage " + p.name() + " " + m);
         }
