@@ -215,8 +215,12 @@ final class KeywordSearch {
             throw new IllegalArgumentException("a search of now reads chunk_index");
         }
         List<Object> args = new ArrayList<>();
-        String sql = "SELECT e FROM (SELECT " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
-                + " AS e FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + ScopeDocs.in(scope.nodes(), args) + ") x WHERE e IS NOT NULL ORDER BY e";
+        String edition = ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()));
+        ScopeDocs.Cover cover = pastCover(c, scope);
+        String sql = cover != null
+                ? ScopeDocs.with(cover, args) + "SELECT e FROM (SELECT " + edition + " AS e FROM docs n) x WHERE e IS NOT NULL ORDER BY e"
+                : "SELECT e FROM (SELECT " + edition + " AS e FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + ScopeDocs.in(scope.nodes(), args)
+                        + ") x WHERE e IS NOT NULL ORDER BY e";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ScopeDocs.bind(ps, 1, args);
             List<UUID> out = new ArrayList<>();
@@ -273,8 +277,11 @@ final class KeywordSearch {
     /** Whether the scope holds more documents than an as-of search may ask about. */
     static boolean tooWideAsOf(Connection c, Scope scope) throws SQLException {
         List<Object> args = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM library_nodes n WHERE n.node_type = 'VOLUME' AND "
-                + in(scope.nodes(), args) + " LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x")) {
+        ScopeDocs.Cover cover = scope.nodes().allowed().isEmpty() ? null : pastCover(c, scope);
+        String sql = cover != null ? ScopeDocs.with(cover, args) + "SELECT count(*) FROM (SELECT 1 FROM docs LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x"
+                : "SELECT count(*) FROM (SELECT 1 FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + in(scope.nodes(), args) + " LIMIT "
+                        + (MOST_VOLUMES_AS_OF + 1) + ") x";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < args.size(); i++) {
                 ps.setObject(i + 1, args.get(i));
             }
@@ -282,6 +289,20 @@ final class KeywordSearch {
                 rs.next();
                 return rs.getInt(1) > MOST_VOLUMES_AS_OF;
             }
+        }
+    }
+
+    /**
+     * The documents of an as-of scope come from its cover, as a search of now's do: a denied subtree is never opened, so mapping the scope to
+     * Editions does not take longer for what is hidden there. Under the full plan guard: these are keyed reads of the tree. Null for a Card
+     * too fine for keys (the old walk of the allowed subtrees).
+     */
+    private static ScopeDocs.Cover pastCover(Connection c, Scope scope) throws SQLException {
+        PlanGuard.apply(c);
+        try {
+            return ScopeDocs.cover(c, scope.nodes());
+        } catch (ScopeDocs.TooFine e) {
+            return null;
         }
     }
 

@@ -63,6 +63,9 @@ final class WordsLane {
         if (scope.nodes().allowed().isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
+        if (scope.now() && !scope.planned()) {                         // alone (a test, a caller without a search): planned here, guarded
+            scope = KeywordSearch.planned(c, scope, MOST_SCOPE);
+        }
         if (scope.planned()) {                                         // the search planned the scope once, for every lane
             return rank(c, scope, scope.cover(), terms, stats, route(scope, scope.cover(), scope.passages(), MOST_SCOPE), KeywordSearch.MOST);
         }
@@ -107,6 +110,9 @@ final class WordsLane {
     /** {@link #rank} by a given route, ranking at most {@code most} passages a language. */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats,
             Route route, int most) throws SQLException {
+        if (scope.now() && !scope.planned() && !scope.nodes().allowed().isEmpty()) {
+            scope = KeywordSearch.planned(c, scope, MOST_SCOPE);
+        }
         return rank(c, scope, scope.nodes().allowed().isEmpty() ? null : scope.planned() ? scope.cover() : cover(c, scope), terms, stats, route, most);
     }
 
@@ -217,12 +223,19 @@ final class WordsLane {
         for (int k = 0; k < groups.size(); k++) {
             chosen.add(new ArrayList<>());
         }
+        if (scope.now()) {
+            PlanGuard.byDocument(c);                                   // the scope's documents' rows by their key, never the GIN of the partition
+        }
         try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
             ScopeDocs.bind(ps, 1, args);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     chosen.get(rs.getInt(1)).add(rs.getLong(2));
                 }
+            }
+        } finally {
+            if (scope.now()) {
+                PlanGuard.bitmapScans(c);
             }
         }
         boolean cut = false;
@@ -270,6 +283,7 @@ final class WordsLane {
         sql.append(") x");
         List<List<Long>> byBranch = new ArrayList<>();
         branches.forEach(b -> byBranch.add(new ArrayList<>()));
+        PlanGuard.bitmapOnly(c);                                       // each branch through the GIN bitmap only (no ORDER BY: storage order)
         try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
             ScopeDocs.bind(ps, 1, args);
             try (ResultSet rs = ps.executeQuery()) {
@@ -277,6 +291,8 @@ final class WordsLane {
                     byBranch.get(rs.getInt(1)).add(rs.getLong(2));
                 }
             }
+        } finally {
+            PlanGuard.indexScans(c);
         }
         boolean cut = false;
         for (int k = 0; k < groups.size(); k++) {

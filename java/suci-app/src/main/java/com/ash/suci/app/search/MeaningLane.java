@@ -32,8 +32,11 @@ final class MeaningLane {
     static final long MOST_EXACT = 80_000;
     /** How many of the nearest by bits are ranked again by their full vector. */
     static final int RERANK = 1_000;
-    /** How far the approximate index looks ({@code hnsw.ef_search}); the bench sweeps 200, 400 and 800 against the 0.9 recall gate. */
-    static final int EF_SEARCH = 400;
+    /**
+     * How far the approximate index looks ({@code hnsw.ef_search}): 200 unfiltered, 400 filtered (rows the filter drops cost depth). The bench
+     * sweeps 200, 400 and 800 against the 0.9 recall gate (1M: whole Library 0.96 at 200).
+     */
+    static final int EF_SEARCH = 400, EF_SEARCH_UNFILTERED = 200;
     static final int NEAREST = 100;
     private static final Pattern MODEL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,99}");
 
@@ -66,7 +69,7 @@ final class MeaningLane {
     static Near search(Connection c, KeywordSearch.Scope scope, String vector, String model) throws SQLException {
         KeywordSearch.Scope s = planned(c, scope);
         Route route = route(s);
-        return new Near(nearest(c, s, vector, model, route, RERANK, EF_SEARCH), route);
+        return new Near(nearest(c, s, vector, model, route, RERANK, ef(route)), route);
     }
 
     /** The scope as planned by the search, or planned here when it was not (a caller that searches by meaning alone). */
@@ -98,7 +101,11 @@ final class MeaningLane {
     }
 
     static List<Long> nearest(Connection c, KeywordSearch.Scope scope, String vector, String model, Route route, int rerank) throws SQLException {
-        return nearest(c, scope, vector, model, route, rerank, EF_SEARCH);
+        return nearest(c, scope, vector, model, route, rerank, ef(route));
+    }
+
+    static int ef(Route route) {
+        return route == Route.UNFILTERED ? EF_SEARCH_UNFILTERED : EF_SEARCH;
     }
 
     /**

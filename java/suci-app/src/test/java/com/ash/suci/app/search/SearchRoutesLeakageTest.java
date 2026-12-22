@@ -41,17 +41,20 @@ import org.junit.jupiter.api.Test;
  * </ol>
  * Vera's scope (a Wing less a denied Stack) takes the words "scope" and meaning "exact" routes, and "stop" and "filtered" when forced; Hal reads
  * a whole Library in the Bank's partition ("stop" and "unfiltered"), so for him the Bank's duplicates are a hidden Library's too. The worlds
- * alternate in blocks (planted and taken out between blocks, then vacuumed), so each is measured several times. The control plants a leak
+ * are two databases, the second a copy of the first with the plants added, sampled interleaved (each probe in one, then the other, the
+ * order alternating), so load on the machine falls on both alike. The control plants a leak
  * (the exact scan with the denial left out) and the same probe sees it.
  */
 class SearchRoutesLeakageTest {
 
     static final String MODEL = "multilingual-e5-small";
     static final int DIM = 384, VISIBLE = 40, PER_DOC = 5, DUPLICATES = 5_000, DENIED_FEW = 10, DENIED_MANY = 10_000;
-    static final int BLOCKS = 8, PER_BLOCK = 50, WARM_UP = 10;
+    static final int SAMPLES = 400, WARM_UP = 20;
     static final double MAX_D = 0.1;
     static final String OPEN = "ou=Open,o=Bank", DEN = "ou=Den," + OPEN, PUB = "ou=Pub," + OPEN, VAULT = "ou=Vault,ou=Shut,o=Bank";
 
+    /** The two worlds: [0] as built, [1] a copy of it with the plants in. */
+    static final SearchDb[] worlds = new SearchDb[2];
     static SearchDb db;
     static String query;
     static long hiddenChunk, otherChunk;
@@ -108,14 +111,24 @@ class SearchRoutesLeakageTest {
             otherChunk = publish(c, db.node("cn=O,ou=S,ou=W," + found.get(1), NodeType.VOLUME), List.of(query)).getFirst();
             SearchDb.run(c, "VACUUM ANALYZE");
         }
+        // the second world is a copy of the first, row for row, with the plants added; each is vacuumed, so each stands as it would
+        worlds[1] = db.copy();
+        worlds[0] = db = db.reopen();
+        plant(worlds[1]);
+        try (Connection c = worlds[0].ds.getConnection()) {
+            c.setAutoCommit(true);
+            SearchDb.run(c, "VACUUM ANALYZE suci.catalog_chunks, suci.chunk_index, suci.chunk_bits, suci.library_nodes");
+        }
         HAL = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse(hal)), List.of()), null, null);
         PROBES = probes();
     }
 
     @AfterAll
     static void drop() throws SQLException {
-        if (db != null) {
-            db.close();
+        for (SearchDb w : worlds) {
+            if (w != null) {
+                w.close();
+            }
         }
     }
 
@@ -172,11 +185,11 @@ class SearchRoutesLeakageTest {
 
     // ---------------------------------------------------------------------------------------------------------------------- the worlds
 
-    /** Puts the second world's plants in, or takes them out; then vacuums, so each world is measured as it would stand. */
-    static void hidden(boolean present) throws SQLException {
-        try (Connection c = db.ds.getConnection()) {
+    /** Puts the plants into a world, then vacuums it. */
+    static void plant(SearchDb world) throws SQLException {
+        try (Connection c = world.ds.getConnection()) {
             c.setAutoCommit(true);
-            if (present) {
+            {
                 for (long chunk : new long[] {hiddenChunk, otherChunk}) {
                     duplicate(c, chunk);
                 }
@@ -191,9 +204,6 @@ class SearchRoutesLeakageTest {
                     }
                     ps.executeBatch();
                 }
-            } else {
-                SearchDb.run(c, "DELETE FROM suci.catalog_chunks WHERE ordinal >= 100000");
-                SearchDb.run(c, "DELETE FROM suci.library_nodes WHERE display_name = 'P' AND node_type = 'VOLUME'");
             }
             SearchDb.run(c, "VACUUM ANALYZE suci.catalog_chunks, suci.chunk_index, suci.chunk_bits, suci.library_nodes");
         }
@@ -230,17 +240,17 @@ class SearchRoutesLeakageTest {
     static final double MAX_SHIFT_MILLIS = 5;
 
     /**
-     * Sub-millisecond times drift between blocks (each world change vacuums, and the caches settle again): two samples of the same world, its
-     * alternate blocks, differ by D 0.14 to 0.44 from run to run, so D under 0.1 unpadded cannot be shown at this scale. A route independent by
-     * construction whose D is over 0.1 is then held to its medians: within this (a fiftieth of a step). Rev. 3's bar on D is read at 1M.
+     * At test scale (times under 2 ms, a shared machine) two samples of one world differ by K-S D 0.15 to 0.45, so D under 0.1 unpadded cannot
+     * be shown here. A route independent by construction is held to its medians instead: within this (a fiftieth of a step), the worlds
+     * sampled interleaved. D is printed with the self-control beside it; the bench asserts D under 0.1 at 1M where its self-control allows.
      */
     static final double MAX_FLOOR_SHIFT_MILLIS = 0.5;
 
-    /** K-S D of one world's even blocks against its odd ones: what the drift between blocks alone gives. */
+    /** The self-control: K-S D of one world's even samples against its odd ones. */
     static double noise(double[] t) {
         List<Double> a = new ArrayList<>(), b = new ArrayList<>();
         for (int i = 0; i < t.length; i++) {
-            (i / PER_BLOCK % 2 == 0 ? a : b).add(t[i]);
+            (i % 2 == 0 ? a : b).add(t[i]);
         }
         return LeakageV5ServerTest.ksD(a.stream().mapToDouble(x -> x).toArray(), b.stream().mapToDouble(x -> x).toArray());
     }
@@ -276,7 +286,11 @@ class SearchRoutesLeakageTest {
     }
 
     static List<Long> run(Lane lane) throws SQLException {
-        try (Connection c = db.ds.getConnection()) {
+        return run(0, lane);
+    }
+
+    static List<Long> run(int world, Lane lane) throws SQLException {
+        try (Connection c = worlds[world].ds.getConnection()) {
             c.setAutoCommit(false);
             SearchDb.run(c, "SET LOCAL search_path = suci, public");
             List<Long> got = lane.run(c);
@@ -297,27 +311,29 @@ class SearchRoutesLeakageTest {
     static final class Seen {
         List<Long> first;
         final List<String> differences = new ArrayList<>();
-        final double[][] times = new double[2][BLOCKS * PER_BLOCK];
+        final double[][] times = new double[2][SAMPLES];
     }
 
+    /**
+     * The two worlds sampled interleaved: each probe runs in one world then at once in the other, the first world alternating, so whatever
+     * else loads the machine falls on both alike.
+     */
     static Map<String, Seen> measure() throws Exception {
         Map<String, Seen> seen = new LinkedHashMap<>();
-        hidden(false);
         for (Probe p : PROBES) {
             seen.put(p.name(), new Seen());
-            seen.get(p.name()).first = run(p.lane());
+            seen.get(p.name()).first = run(0, p.lane());
         }
-        for (int block = 0; block < BLOCKS * 2; block++) {
-            int world = block % 2;
-            hidden(world == 1);
-            for (int i = -WARM_UP; i < PER_BLOCK; i++) {
-                for (Probe p : PROBES) {
+        for (int i = -WARM_UP; i < SAMPLES; i++) {
+            for (Probe p : PROBES) {
+                for (int k = 0; k < 2; k++) {
+                    int world = (Math.floorMod(i, 2) + k) % 2;
                     long t0 = System.nanoTime();
-                    List<Long> got = run(p.lane());
+                    List<Long> got = run(world, p.lane());
                     long t = System.nanoTime() - t0;
                     Seen s = seen.get(p.name());
                     if (i >= 0) {
-                        s.times[world][block / 2 * PER_BLOCK + i] = t;
+                        s.times[world][i] = t;
                         if (!got.equals(s.first) && s.differences.size() < 3) {
                             s.differences.add("world " + world + ": " + got.subList(0, Math.min(5, got.size())) + " against " + s.first.subList(0, Math.min(5, s.first.size())));
                         }
@@ -325,13 +341,12 @@ class SearchRoutesLeakageTest {
                 }
             }
         }
-        hidden(false);
         return seen;
     }
 
     @Test
     void hiddenPlantsChangeNeitherTheAnswerNorTheTimeOfAnyRoute() throws Exception {
-        try (Connection c = db.ds.getConnection()) {
+        try (Connection c = worlds[1].ds.getConnection()) {
             c.setAutoCommit(false);
             assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, VERA, MeaningLane.MOST_EXACT));
             assertEquals(MeaningLane.Route.UNFILTERED, MeaningLane.route(c, HAL, MeaningLane.MOST_EXACT));
@@ -354,19 +369,14 @@ class SearchRoutesLeakageTest {
                     Arrays.stream(s.times[1]).map(SearchRoutesLeakageTest::steps).toArray());
             double same = noise(s.times[0]);
             double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3;
-            String summary = "K-S " + p.name() + (p.byConstruction() ? " (by construction)" : " (residual)") + ": n = " + BLOCKS * PER_BLOCK
+            String summary = "K-S " + p.name() + (p.byConstruction() ? " (by construction)" : " (residual)") + ": n = " + SAMPLES
                     + " a world, unpadded D = " + Math.round(raw * 1000) / 1000.0 + ", padded D = " + Math.round(d * 1000) / 1000.0 + ", medians "
-                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms); first world's alternate blocks D = " + Math.round(same * 1000) / 1000.0;
+                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
             System.out.println(summary);
             if (!p.byConstruction() && shift >= MAX_SHIFT_MILLIS) {
                 System.out.println("  the unpadded shift is past the " + MAX_SHIFT_MILLIS + " ms gate here; the gate is read at 1M (bench), with the largest plants");
             }
-            boolean underFloor = shift < MAX_FLOOR_SHIFT_MILLIS;
-            if (p.byConstruction() && raw >= MAX_D && underFloor) {
-                System.out.println("  over " + MAX_D + " unpadded (the same world's blocks: " + Math.round(same * 1000) / 1000.0 + "), medians within "
-                        + MAX_FLOOR_SHIFT_MILLIS + " ms");
-            }
-            if (p.byConstruction() ? raw >= MAX_D && !underFloor : d >= MAX_D) {
+            if (p.byConstruction() ? shift >= MAX_FLOOR_SHIFT_MILLIS : d >= MAX_D) {
                 findings.add(summary);
             }
         }
@@ -379,15 +389,16 @@ class SearchRoutesLeakageTest {
      */
     @Test
     void everyRouteReadsByIndexUnderTheGuard() throws Exception {
-        hidden(true);
-        try (Connection raw = db.ds.getConnection()) {
+        try (Connection raw = worlds[1].ds.getConnection()) {
             raw.setAutoCommit(false);
             List<String> plans = new ArrayList<>();
             Connection c = Explained.wrap(raw, plans);
             SearchDb.run(raw, "LOAD 'auto_explain'");
             SearchDb.run(raw, "SET auto_explain.log_min_duration = 0; SET auto_explain.log_level = notice; SET client_min_messages = notice");
             List<String> findings = new ArrayList<>();
-            for (Probe p : PROBES) {
+            List<Probe> all = new ArrayList<>(PROBES);
+            all.addAll(pastProbes());
+            for (Probe p : all) {
                 plans.clear();
                 SearchDb.run(raw, "SET LOCAL search_path = suci, public");
                 p.lane().run(c);
@@ -402,9 +413,20 @@ class SearchRoutesLeakageTest {
             SearchDb.run(raw, "SET auto_explain.log_min_duration = -1");
             raw.commit();
             assertEquals(List.of(), findings);
-        } finally {
-            hidden(false);
         }
+    }
+
+    /** As of now: the Editions mapped once, as a search maps them, then each lane by its as-of route. */
+    static List<Probe> pastProbes() {
+        java.time.Instant at = java.time.Instant.now();
+        KeywordSearch.Scope asked = new KeywordSearch.Scope(VERA.nodes(), at, at);
+        return List.of(new Probe("words as of", false, c -> {
+            KeywordSearch.Scope s = asked.withEditions(KeywordSearch.editions(c, asked));
+            return words(c, s, null);
+        }), new Probe("meaning as of", false, c -> {
+            KeywordSearch.Scope s = asked.withEditions(KeywordSearch.editions(c, asked));
+            return MeaningLane.search(c, s, query, MODEL).ids();
+        }));
     }
 
     /** The control: the exact scan with the denial left out is seen by the same probe, in its answer. */
@@ -413,16 +435,11 @@ class SearchRoutesLeakageTest {
         long t0 = System.nanoTime();
         Pad.to(t0);
         assertTrue(System.nanoTime() - t0 >= Pad.STEP_MILLIS * 1_000_000L, "a padded lane takes a whole step at least");
-        hidden(true);
-        try {
-            List<Long> leaked = run(c -> MeaningLane.nearest(c, BANK, query, MODEL, MeaningLane.Route.EXACT, MeaningLane.RERANK));
-            List<Long> kept = run(c -> MeaningLane.search(c, VERA, query, MODEL).ids());
-            assertNotEquals(kept, leaked, "the planted leak changes the answer");
-            assertTrue(leaked.contains(hiddenChunk), "the planted leak shows a hidden passage: " + leaked);
-            assertFalse(kept.contains(hiddenChunk) || kept.contains(otherChunk), kept.toString());
-        } finally {
-            hidden(false);
-        }
+        List<Long> leaked = run(1, c -> MeaningLane.nearest(c, BANK, query, MODEL, MeaningLane.Route.EXACT, MeaningLane.RERANK));
+        List<Long> kept = run(1, c -> MeaningLane.search(c, VERA, query, MODEL).ids());
+        assertNotEquals(kept, leaked, "the planted leak changes the answer");
+        assertTrue(leaked.contains(hiddenChunk), "the planted leak shows a hidden passage: " + leaked);
+        assertFalse(kept.contains(hiddenChunk) || kept.contains(otherChunk), kept.toString());
     }
 
     /** A connection whose statements hand the notices they got (auto_explain's plans) to a list as they close. */

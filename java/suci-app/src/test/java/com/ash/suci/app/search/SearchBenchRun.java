@@ -170,6 +170,9 @@ class SearchBenchRun {
                 if (!a.containsKey("profile") || a.containsKey("measure")) {    // --profile N --measure 1: the split, then the sweep, on one load
                     measure(st);
                 }
+                if (a.containsKey("leakage")) {
+                    leakage(st);
+                }
                 lastMinutes = minutes() - t0;
                 st.put("stageMinutes", Math.round(lastMinutes * 10) / 10.0);
                 st.put("freeGbAfter", Guard.freeBytes(scratch) >> 30);
@@ -848,6 +851,284 @@ class SearchBenchRun {
         });
     }
 
+    // ---------------------------------------------------------------------------------------------------------------------------- leakage
+
+    /** One probe of the 1M leakage run: a route as a search runs it, for one reader, in one world. */
+    @FunctionalInterface
+    interface Probed {
+        List<Long> run(Connection c) throws Exception;
+    }
+
+    record LeakProbe(String name, boolean byConstruction, Probed probe) {
+    }
+
+    /**
+     * Leakage v5 at 1M (S11 search speed rev. 3 §7, step 3): the database is copied (row for row), the largest plants go into the copy, and
+     * every route is timed in both worlds interleaved, {@code --leakage N} a world. Plants: for the DENY-heavy and agent readers, 10,000
+     * passages with the query's own vector and words in a document of a Stack they are denied, and 10,000 more documents under that Stack;
+     * for the whole-Library reader, 10,000 such passages in another Library in the Bank's partition of {@code chunk_index}. Verdicts: a route
+     * independent by construction must give K-S D under 0.1 unpadded where the self-control (one world's alternate samples) is under 0.1,
+     * else a median shift under 0.5 ms; a route with a residual, D under 0.1 padded and an unpadded shift under 5 ms.
+     */
+    private void leakage(Map<String, Object> st) throws Exception {
+        int n = num("leakage", 200), warm = 20, plants = 10_000;
+        String user = opt("db-user", "postgres"), pw = opt("db-password", "t"), admin = opt("db-url", "jdbc:postgresql://localhost:15499/postgres");
+        String twin = dbName + "_planted";
+        say("leakage: copying the database");
+        long t0 = System.nanoTime();
+        ds.close();
+        try (Connection c = DriverManager.getConnection(admin, user, pw); Statement s = c.createStatement()) {
+            s.execute("DROP DATABASE IF EXISTS " + twin + " WITH (FORCE)");
+            s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + dbName + "' AND pid <> pg_backend_pid()");
+            s.execute("CREATE DATABASE " + twin + " TEMPLATE " + dbName + " STRATEGY FILE_COPY");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        st.put("leakage", out);
+        out.put("copyMs", (System.nanoTime() - t0) / 1_000_000);
+        ds = Database.open(new SuciConfig.Database(url, user, pw, 40), "bench");
+        HikariDataSource planted = Database.open(new SuciConfig.Database(admin.replaceFirst("/[^/?]*(\\?|$)", "/" + twin + "$1"), user, pw, 40), "bench-planted");
+        try {
+            // the agent's and the DENY-heavy reader's plants share a Stack both are denied, inside one of the agent's Wings, so neither sees
+            // the other's; the whole-Library reader is measured first, against a hidden Library only, since it sees all of the Bank
+            SplittableRandom r = new SplittableRandom(29);
+            Query deny = query("deny-heavy", r), whole = query("whole", r), agent;
+            do {
+                agent = query("agent", r);
+            } while (agent.nodes().denied().stream().noneMatch(deny.nodes().denied()::contains));
+            Query agentQ = agent;
+            CallNumber shared = agent.nodes().denied().stream().filter(deny.nodes().denied()::contains).findFirst().orElseThrow();
+            out.put("plantStack", shared.toString());
+            long base = 1_000_000_000_000L;
+            t0 = System.nanoTime();
+            plant(planted, c -> plantLibrary(c, whole, plants, base + 2L * plants, 300_000));
+            out.put("plantLibraryMs", (System.nanoTime() - t0) / 1_000_000);
+            runProbes(out, probes(List.of(whole)), ds, planted, n, warm);
+            t0 = System.nanoTime();
+            plant(planted, c -> {
+                plantDenied(c, deny, shared, plants, base, 100_000, true);
+                plantDenied(c, agentQ, shared, plants, base + plants, 200_000, false);
+            });
+            out.put("plantDeniedMs", (System.nanoTime() - t0) / 1_000_000);
+            runProbes(out, probes(List.of(deny, agentQ)), ds, planted, n, warm);
+        } finally {
+            planted.close();
+            try (Connection c = DriverManager.getConnection(admin, user, pw); Statement s = c.createStatement()) {
+                s.execute("DROP DATABASE IF EXISTS " + twin + " WITH (FORCE)");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    interface Planting {
+        void run(Connection c) throws Exception;
+    }
+
+    /** Plants into the second world, then analyzes both alike. */
+    private void plant(HikariDataSource planted, Planting planting) throws Exception {
+        say("leakage: planting");
+        try (Connection c = planted.getConnection()) {
+            c.setAutoCommit(true);
+            try (Statement s = c.createStatement()) {
+                s.execute("SET search_path = suci, public");
+            }
+            planting.run(c);
+        }
+        for (HikariDataSource world : List.of(ds, planted)) {
+            try (Connection c = world.getConnection(); Statement s = c.createStatement()) {
+                c.setAutoCommit(true);
+                s.execute("SET search_path = suci, public");
+                s.execute("ANALYZE");
+            }
+        }
+    }
+
+    private List<LeakProbe> probes(List<Query> readers) {
+        List<LeakProbe> probes = new ArrayList<>();
+        for (Query q : readers) {
+            String cls = q.cls();
+            KeywordSearch.Scope asked = new KeywordSearch.Scope(q.nodes(), null, null);
+            Map<String, Set<String>> terms = terms(q.text());
+            Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
+            if (!cls.equals("whole")) {
+                probes.add(new LeakProbe(cls + " cover", true, c -> {
+                    KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                    List<Long> keys = new ArrayList<>(List.of(p.passages(), (long) p.cover().keys()));
+                    return keys;
+                }));
+            }
+            probes.add(new LeakProbe(cls + " words", cls.equals("agent"), c -> {
+                KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                return WordsLane.rank(c, p, terms, stats::get).hits().stream().map(Bm25.Hit::id).toList();
+            }));
+            probes.add(new LeakProbe(cls + " meaning", cls.equals("agent"), c -> MeaningLane.search(c, asked, q.vector(), model.id()).ids()));
+            if (cls.equals("agent")) {
+                probes.add(new LeakProbe("agent words stop, forced", false, c -> {
+                    KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                    return WordsLane.rank(c, p, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST).hits().stream().map(Bm25.Hit::id).toList();
+                }));
+            }
+        }
+        return probes;
+    }
+
+    /** Each probe in both worlds, interleaved (one world then the other, the first alternating), and its verdict. */
+    private void runProbes(Map<String, Object> out, List<LeakProbe> probes, HikariDataSource ds, HikariDataSource planted, int n, int warm) {
+        List<HikariDataSource> worlds = List.of(ds, planted);
+        for (LeakProbe p : probes) {
+            say("leakage: " + p.name());
+            double[][] times = new double[2][n];
+            List<Long> first = timed(ds, p.probe(), new double[1]);
+            List<String> differences = new ArrayList<>();
+            for (int i = -warm; i < n; i++) {
+                for (int k = 0; k < 2; k++) {
+                    int w = (Math.floorMod(i, 2) + k) % 2;
+                    double[] ms = new double[1];
+                    List<Long> got = timed(worlds.get(w), p.probe(), ms);
+                    if (i >= 0) {
+                        times[w][i] = ms[0];
+                        if (!got.equals(first) && differences.size() < 3) {
+                            differences.add("world " + w + ": " + got.subList(0, Math.min(5, got.size())));
+                        }
+                    }
+                }
+            }
+            double raw = LeakageV5ServerTest.ksD(times[0], times[1]);
+            double padded = LeakageV5ServerTest.ksD(Arrays.stream(times[0]).map(t -> Math.floor(t / Pad.STEP_MILLIS) + 1).toArray(),
+                    Arrays.stream(times[1]).map(t -> Math.floor(t / Pad.STEP_MILLIS) + 1).toArray());
+            double[] even = new double[(n + 1) / 2], odd = new double[n / 2];
+            for (int i = 0; i < n; i++) {
+                if (i % 2 == 0) {
+                    even[i / 2] = times[0][i];
+                } else {
+                    odd[i / 2] = times[0][i];
+                }
+            }
+            double self = LeakageV5ServerTest.ksD(even, odd);
+            double m0 = median(times[0]), m1 = median(times[1]), shift = Math.abs(m1 - m0);
+            boolean pass = differences.isEmpty() && (p.byConstruction() ? (self < 0.1 ? raw < 0.1 : shift < 0.5) : padded < 0.1 && shift < 5);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", p.byConstruction() ? "by construction" : "residual");
+            m.put("n", n);
+            m.put("medianMs", List.of(round(m0), round(m1)));
+            m.put("shiftMs", round(shift));
+            m.put("unpaddedD", round(raw));
+            m.put("paddedD", round(padded));
+            m.put("selfControlD", round(self));
+            m.put("answersDiffer", differences);
+            m.put("verdict", pass ? "pass" : "FAIL");
+            out.put(p.name(), m);
+            say("leakage " + p.name() + " " + m);
+        }
+    }
+
+    private static double median(double[] t) {
+        double[] s = t.clone();
+        Arrays.sort(s);
+        return s[s.length / 2];
+    }
+
+    /** A probe in its own transaction, as a lane runs (10 s a statement), timed unpadded. */
+    private static List<Long> timed(HikariDataSource world, Probed probe, double[] ms) {
+        return Jdbc.tx(world, c -> {
+            try (Statement st = c.createStatement()) {
+                st.execute("SET LOCAL statement_timeout = '10s'");
+            }
+            long t = System.nanoTime();
+            try {
+                List<Long> got = probe.run(c);
+                ms[0] = (System.nanoTime() - t) / 1e6;
+                return got;
+            } catch (java.sql.SQLException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    /** A Stack the reader is denied gets a document's worth of the query's own passages, and (once) 10,000 more documents. */
+    private void plantDenied(Connection c, Query q, CallNumber stack, int n, long base, int ordinal, boolean documents) throws Exception {
+        UUID doc = UUID.fromString(SearchDb.one(c, "SELECT node_id::text FROM library_nodes WHERE ltree_path <@ '" + stack.ltree()
+                + "'::ltree AND node_type = 'VOLUME' AND EXISTS (SELECT 1 FROM chunk_index i WHERE i.volume_node_id = library_nodes.node_id) LIMIT 1"));
+        plantPassages(c, q, n, base, ordinal, library, doc, SearchDb.one(c, "SELECT min(chunk_id)::text FROM chunk_index WHERE volume_node_id = '" + doc + "'"));
+        SearchDb.run(c, "UPDATE chunk_index_documents SET passages = passages + " + n + " WHERE volume_node_id = '" + doc + "'");
+        if (!documents) {
+            return;
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) VALUES (?, ?::ltree, ?, 'VOLUME', 'P')")) {
+            for (int d = 0; d < 10_000; d++) {
+                CallNumber cn = CallNumber.parse("cn=P" + d + "," + stack);
+                ps.setString(1, cn.toString());
+                ps.setString(2, cn.ltree());
+                ps.setArray(3, c.createArrayOf("text", cn.typesRootFirst().toArray()));
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** Another Library whose id falls in the Bank's partition of {@code chunk_index}, with the query's own passages in one document. */
+    private void plantLibrary(Connection c, Query q, int n, long base, int ordinal) throws Exception {
+        int part = -1;
+        for (int i = 0; i < 16 && part < 0; i++) {
+            if ("t".equals(SearchDb.one(c, "SELECT satisfies_hash_partition('suci.chunk_index'::regclass, 16, " + i + ", '" + library + "'::uuid)"))) {
+                part = i;
+            }
+        }
+        SplittableRandom r = new SplittableRandom(31);
+        UUID id;
+        do {
+            id = new UUID(r.nextLong(), r.nextLong());
+        } while (!"t".equals(SearchDb.one(c, "SELECT satisfies_hash_partition('suci.chunk_index'::regclass, 16, " + part + ", '" + id + "'::uuid)")));
+        UUID doc = null;
+        String[] names = {"o=Hid", "ou=W,o=Hid", "ou=S,ou=W,o=Hid", "cn=V,ou=S,ou=W,o=Hid"};
+        String[] types = {"LIBRARY", "WING", "STACK", "VOLUME"};
+        for (int i = 0; i < names.length; i++) {
+            CallNumber cn = CallNumber.parse(names[i]);
+            UUID node = i == 0 ? id : UUID.randomUUID();
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO library_nodes (node_id, call_number, ltree_path, rdn_types, node_type, display_name) VALUES (?, ?, ?::ltree, ?, ?, 'H')")) {
+                ps.setObject(1, node);
+                ps.setString(2, cn.toString());
+                ps.setString(3, cn.ltree());
+                ps.setArray(4, c.createArrayOf("text", cn.typesRootFirst().toArray()));
+                ps.setString(5, types[i]);
+                ps.executeUpdate();
+            }
+            doc = node;
+        }
+        plantPassages(c, q, n, base, ordinal, id, doc, SearchDb.one(c, "SELECT min(chunk_id)::text FROM chunk_index"));
+    }
+
+    /** {@code n} passages copied from {@code template}, each with the query's vector and its words (a third each in English, French, German). */
+    private void plantPassages(Connection c, Query q, int n, long base, int ordinal, UUID libraryId, UUID doc, String template) throws Exception {
+        Map<String, Set<String>> terms = terms(q.text());
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_chunks (chunk_id, card_id, card_no, ordinal, kind, lang, heading, span_ref, words, "
+                + "chunk_sha256, chunker_version, content, content_enc, lex, lex_length) SELECT ? + g, card_id, card_no, ? + g, kind, (ARRAY['en','fr','de'])[1 + g % 3], "
+                + "heading, span_ref, words, chunk_sha256, chunker_version, content, content_enc, (ARRAY[array_to_tsvector(?::text[]), array_to_tsvector(?::text[]), "
+                + "array_to_tsvector(?::text[])])[1 + g % 3], lex_length FROM catalog_chunks, generate_series(1, ?) g WHERE chunk_id = ?")) {
+            ps.setLong(1, base);
+            ps.setInt(2, ordinal);
+            for (int l = 0; l < 3; l++) {
+                ps.setArray(3 + l, c.createArrayOf("text", terms.get(LANGS[l]).toArray()));
+            }
+            ps.setInt(6, n);
+            ps.setLong(7, Long.parseLong(template));
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to, "
+                + "model_id, embedding) SELECT k.chunk_id, ?, ?, k.card_no, k.lang, k.lex, k.lex_length, NULL, '" + MODEL + "', ?::halfvec FROM catalog_chunks k "
+                + "WHERE k.chunk_id BETWEEN ? AND ?")) {
+            ps.setObject(1, libraryId);
+            ps.setObject(2, doc);
+            ps.setString(3, q.vector());
+            ps.setLong(4, base + 1);
+            ps.setLong(5, base + n);
+            ps.executeUpdate();
+        }
+        SearchDb.run(c, "INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits) SELECT volume_node_id, chunk_id, model_id, "
+                + "binary_quantize(embedding)::bit(384) FROM chunk_index WHERE chunk_id BETWEEN " + (base + 1) + " AND " + (base + n));
+    }
+
     // ---------------------------------------------------------------------------------------------------------------------------- measure
 
     private volatile boolean profiling;
@@ -934,6 +1215,23 @@ class SearchBenchRun {
     /** The as-of classes, by documents in scope: 1, 6 and 25 Stacks of 80 documents (the cap is 2,000); the 10% class is refused. */
     static final List<String> AS_OF_CLASSES = List.of("asof-80-docs", "asof-480-docs", "asof-2000-docs", "10%");
 
+    /** {@code --classes a,b}: the now classes measured (default all); {@code --asof-classes a,b} or {@code none}: the as-of ones. */
+    private List<String> classes() {
+        return pick("classes", CLASSES);
+    }
+
+    private List<String> asOfClasses() {
+        return pick("asof-classes", AS_OF_CLASSES);
+    }
+
+    private List<String> pick(String option, List<String> all) {
+        String v = opt(option, "");
+        if (v.isEmpty()) {
+            return all;
+        }
+        return v.equals("none") ? List.of() : all.stream().filter(List.of(v.split(","))::contains).toList();
+    }
+
     private void measure(Map<String, Object> st) throws Exception {
         int n = num("queries", 400), nPast = num("asof-queries", 60), nRecall = num("recall-queries", 50), nSweep = num("sweep-queries", 40);
         int[] clientCounts = Arrays.stream(opt("clients", "8,24").split(",")).mapToInt(Integer::parseInt).toArray();
@@ -943,7 +1241,7 @@ class SearchBenchRun {
             vectors = new QueryVectors(new EmbedSettings(endpoint, 4, java.time.Duration.ofSeconds(30), 1, java.time.Duration.ofMillis(200), 8));
         }
         Map<String, Object> routes = new LinkedHashMap<>();
-        for (String cls : CLASSES) {
+        for (String cls : classes()) {
             Query q = query(cls, r);
             KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), null, null);
             routes.put(cls, Jdbc.tx(ds, c -> {
@@ -983,12 +1281,12 @@ class SearchBenchRun {
             ExecutorService pool = Executors.newFixedThreadPool(clients);
             say("warm-up, " + clients + " clients");
             run(pool, r, "whole", "fused", false, 4 * clients, false);
-            for (String cls : CLASSES) {
+            for (String cls : classes()) {
                 run(pool, r, cls, "fused", false, 2 * clients, false);
             }
             Map<String, Object> now = new LinkedHashMap<>();
             byClients.put(clients + " clients", now);
-            for (String cls : CLASSES) {
+            for (String cls : classes()) {
                 for (String mode : MODES) {
                     say("now " + cls + " " + mode + ", " + clients + " clients, at " + Math.round(minutes()) + " min");
                     ((Map<String, Object>) now.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, false, n, false));
@@ -1000,7 +1298,7 @@ class SearchBenchRun {
             }
             if (clients == clientCounts[0]) {
                 Map<String, Object> past = new LinkedHashMap<>();
-                for (String cls : AS_OF_CLASSES) {
+                for (String cls : asOfClasses()) {
                     for (String mode : MODES) {
                         say("as-of " + cls + " " + mode + " at " + Math.round(minutes()) + " min");
                         ((Map<String, Object>) past.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, true, nPast, false));
@@ -1026,7 +1324,7 @@ class SearchBenchRun {
         }
         say("recall");
         Map<String, Object> recall = new LinkedHashMap<>();
-        for (String cls : CLASSES) {
+        for (String cls : classes()) {
             // the exact route at re-rank 400 and 1,000; the index routes at ef_search 200, 400 and 800 (gate: recall@10 at least 0.9)
             int[] efs = {200, 400, 800};
             double[] sum = new double[efs.length];
@@ -1120,7 +1418,7 @@ class SearchBenchRun {
      */
     private Map<String, Object> sweep(ExecutorService pool, SplittableRandom r, int n) throws Exception {
         Map<String, Object> out = new LinkedHashMap<>();
-        for (String cls : CLASSES) {
+        for (String cls : classes()) {
             Query probe = query(cls, r);
             long inScope = Jdbc.tx(ds, c -> ScopeDocs.passages(c, probe.nodes(), 100_000_000));
             Map<String, Object> m = new LinkedHashMap<>();

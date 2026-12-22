@@ -20,12 +20,50 @@ final class PlanGuard {
     }
 
     /** For a search as of a time: custom plans and one process only. Its reads are by the Editions mapped from the scope, keyed. */
-    static final String PAST = "SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL max_parallel_workers_per_gather = 0";
+    static final String PAST = "SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_seqscan = on; SET LOCAL enable_hashjoin = on; "
+            + "SET LOCAL enable_mergejoin = on; SET LOCAL max_parallel_workers_per_gather = 0";
 
     /** Applies the guard to the connection's current transaction. */
     static void apply(Connection c) throws SQLException {
         try (Statement st = c.createStatement()) {
             st.execute(SETTINGS);
+        }
+    }
+
+    /**
+     * For the next statement only, then {@link #indexScans}: the words "stop" branches. With sequential scans off and a {@code LIMIT}, the
+     * planner walked a whole partition's primary key, filtering by {@code lex @@}, hidden rows included (1.8 s p95 DENY-heavy at 1M); with
+     * index scans off too, only the bitmap of {@code GIN (lang_group, lex)} is left.
+     */
+    static void bitmapOnly(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET LOCAL enable_indexscan = off; SET LOCAL enable_indexonlyscan = off");
+        }
+    }
+
+    /**
+     * For the next statement only, then {@link #bitmapScans}: the words "scope" route. Its documents are known, and their rows are read by
+     * document; with bitmap scans on, statistics that count hidden rows could choose the partition's GIN instead, reading every match in it,
+     * hidden ones included (seen at test scale: the plan changed between two worlds differing only in hidden rows). A GIN index has no plain
+     * index scan, so without bitmap scans only the document key is left.
+     */
+    static void byDocument(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET LOCAL enable_bitmapscan = off");
+        }
+    }
+
+    /** Bitmap scans again, after {@link #byDocument}. */
+    static void bitmapScans(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET LOCAL enable_bitmapscan = on");
+        }
+    }
+
+    /** Index scans again, after {@link #bitmapOnly}. */
+    static void indexScans(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET LOCAL enable_indexscan = on; SET LOCAL enable_indexonlyscan = on");
         }
     }
 

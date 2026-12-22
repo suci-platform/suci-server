@@ -26,23 +26,73 @@ final class SearchDb implements AutoCloseable {
     private final String admin = System.getenv("SUCI_TEST_DB_URL");
     private final String user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres");
     private final String password = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
-    private final String name = "suci_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    private final String name;
     final HikariDataSource ds;
     final PgDirectory directory;
 
     private SearchDb() throws SQLException {
+        this(null);
+    }
+
+    /** A new database: empty with the schema, or a copy of {@code template} (no one may be connected to it meanwhile). */
+    private SearchDb(SearchDb template) throws SQLException {
+        name = "suci_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (Connection c = DriverManager.getConnection(admin, user, password); Statement st = c.createStatement()) {
-            st.execute("CREATE DATABASE " + name);
+            if (template == null) {
+                st.execute("CREATE DATABASE " + name);
+            } else {
+                template.ds.close();                                   // its connections go; a copy needs the template alone
+                for (int attempt = 0;; attempt++) {
+                    st.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + template.name + "' AND pid <> pg_backend_pid()");
+                    try {
+                        st.execute("CREATE DATABASE " + name + " TEMPLATE " + template.name);
+                        break;
+                    } catch (SQLException e) {
+                        if (attempt == 20) {
+                            throw e;
+                        }
+                        try {
+                            Thread.sleep(200);
+                        } catch (InterruptedException i) {
+                            Thread.currentThread().interrupt();
+                            throw e;
+                        }
+                    }
+                }
+            }
         }
         String url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
-        try (Connection c = DriverManager.getConnection(url, user, password)) {
-            SchemaFile.build(c);
+        if (template == null) {
+            try (Connection c = DriverManager.getConnection(url, user, password)) {
+                SchemaFile.build(c);
+            }
         }
         ds = Database.open(new SuciConfig.Database(url, user, password, 4), "test");
         directory = new PgDirectory(ds);
-        try (Connection c = ds.getConnection()) {
-            run(c, "INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL')");
+        if (template == null) {
+            try (Connection c = ds.getConnection()) {
+                run(c, "INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL')");
+            }
         }
+    }
+
+    /**
+     * A copy of this database, the same row for row (ids, passage numbers and physical order too), so two worlds can differ in what is planted
+     * alone. This database's pool is closed for the copy: use {@link #reopen()} for it afterwards.
+     */
+    SearchDb copy() throws SQLException {
+        return new SearchDb(this);
+    }
+
+    /** This database again, after {@link #copy()} closed its pool. */
+    SearchDb reopen() throws SQLException {
+        return new SearchDb(name, admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1"));
+    }
+
+    private SearchDb(String existing, String url) {
+        this.name = existing;
+        ds = Database.open(new SuciConfig.Database(url, user, password, 4), "test");
+        directory = new PgDirectory(ds);
     }
 
     static SearchDb create() throws SQLException {
