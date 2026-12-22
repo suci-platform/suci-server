@@ -14,6 +14,10 @@
 #       class) --embed-endpoint host:port (a running worker: the query embedding apart and a fused end-to-end row; without it, not measured).
 #       --profile N: the time split (cover and count, lanes, padding, confirm) and auto_explain plans of N single searches a class; add
 #       --measure 1 to run the sweep after it on the same load. Per class the routes block gives the cover's keys and its time.
+#       R2 routes: the index routes (words stop, unfiltered HNSW) only for a reader of every Library whole; every carved class takes words
+#       scope and meaning exact, and one over 2,000,000 passages is refused and reported "refused" (routes, cells, recall, sweep).
+#       --leakage N: leakage v5 on a copy of the database with the largest plants, the carved routes timed in both worlds interleaved,
+#       N a world; the gate is the same non-empty answers and a median shift under max(0.5 ms, 2%).
 #
 # The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
 # MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.

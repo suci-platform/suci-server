@@ -120,7 +120,7 @@ class WordsLaneTest {
         return new SubtreeScope(allowed.stream().map(CallNumber::parse).toList(), denied.stream().map(CallNumber::parse).toList());
     }
 
-    static final List<SubtreeScope> SCOPES = List.of(scope(List.of("o=Bank"), List.of()), scope(List.of(OPEN), List.of()), scope(List.of(OPEN), List.of(O3)),
+    static final List<SubtreeScope> SCOPES = List.of(scope(List.of("o=Bank", "o=Other"), List.of()), scope(List.of("o=Bank"), List.of()), scope(List.of(OPEN), List.of()), scope(List.of(OPEN), List.of(O3)),
             scope(List.of(O2), List.of()), scope(List.of(O2, S1), List.of()), scope(List.of("o=Bank", "o=Other"), List.of(SHUT)), scope(List.of(O1), List.of()));
 
     /** The query as every language reads it: these words are their own terms in each. */
@@ -155,6 +155,19 @@ class WordsLaneTest {
         return in(c -> WordsLane.rank(c, scope, terms, STATS::get, route, KeywordSearch.MOST));
     }
 
+    /** Every Library whole, nothing denied: the only scope that may take the stop route. */
+    static final SubtreeScope EVERYTHING = scope(List.of("o=Bank", "o=Other"), List.of());
+
+    /** The routes a scope may take: the scope route always; the stop route only when nothing in the index is hidden from the reader. */
+    static List<WordsLane.Route> routes(KeywordSearch.Scope scope) throws SQLException {
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(false);
+            WordsLane.Route route = WordsLane.route(c, scope);
+            c.rollback();
+            return route == WordsLane.Route.STOP ? List.of(WordsLane.Route.values()) : List.of(WordsLane.Route.SCOPE);
+        }
+    }
+
     @Test
     void bothRoutesGiveTheReferenceAnswerWhenItIsNotCut() throws SQLException {
         Random r = new Random(7);
@@ -174,10 +187,10 @@ class WordsLaneTest {
             if (want.cut()) {
                 continue;
             }
-            assertEquals(want, by(scope, terms(words), WordsLane.Route.SCOPE), at + ", scope route");
-            assertEquals(want, by(scope, terms(words), WordsLane.Route.STOP), at + ", stop route");
-            for (WordsLane.Route route : WordsLane.Route.values()) {
-                assertEquals(want, in(c -> WordsLane.rank(c, scope, null, terms(words), STATS::get, route, KeywordSearch.MOST)), at + ", " + route + " by the join");
+            for (WordsLane.Route route : routes(scope)) {
+                assertEquals(want, by(scope, terms(words), route), at + ", " + route + " route");
+                assertEquals(want, in(c -> WordsLane.rank(c, WordsLane.planned(c, scope), null, terms(words), STATS::get, route, KeywordSearch.MOST)),
+                        at + ", " + route + " by the join");
             }
             compared++;
             found += want.hits().size();
@@ -189,15 +202,15 @@ class WordsLaneTest {
     void aCutAnswerKeepsTheRarestTermsFirst() throws SQLException {
         KeywordSearch.Scope scope = new KeywordSearch.Scope(scope(List.of(OPEN), List.of(O3)), null, null);
         Map<String, Set<String>> terms = terms(List.of("alpha", "beta", "gamma"));
-        KeywordSearch.Ranked want = reference(scope, terms), byScope = by(scope, terms, WordsLane.Route.SCOPE), byTerm = by(scope, terms, WordsLane.Route.STOP);
+        KeywordSearch.Ranked want = reference(scope, terms), byScope = by(scope, terms, WordsLane.Route.SCOPE);
         assertTrue(want.cut());
         assertEquals(want, byScope, "the scope route keeps the same passages: the lowest numbers within a term");
+        KeywordSearch.Ranked byTerm = by(new KeywordSearch.Scope(EVERYTHING, null, null), terms, WordsLane.Route.STOP);
         assertTrue(byTerm.cut());
         assertEquals(KeywordSearch.MOST, byTerm.hits().size());
         try (Connection c = db.ds.getConnection()) {
             Set<Long> kept = new HashSet<>(byTerm.hits().stream().map(Bm25.Hit::id).toList());
-            String visible = "SELECT i.chunk_id FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE n.ltree_path <@ '"
-                    + CallNumber.parse(O1).ltree() + "' AND i.lang = 'en' AND i.lex @@ ";
+            String visible = "SELECT i.chunk_id FROM chunk_index i WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.lang = 'en' AND i.lex @@ ";
             List<Long> gamma = SearchDb.longs(c, visible + "'gamma'"), beta = SearchDb.longs(c, visible + "'beta'");
             assertTrue(kept.containsAll(gamma) && kept.containsAll(beta), "every passage of the rarer terms is kept");
             assertTrue(gamma.size() + beta.size() < KeywordSearch.MOST);
@@ -210,7 +223,7 @@ class WordsLaneTest {
         for (SubtreeScope nodes : SCOPES) {
             KeywordSearch.Scope scope = new KeywordSearch.Scope(nodes, now, now);
             try (Connection c = db.ds.getConnection()) {
-                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, scope, 0));
+                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, scope));
             }
             for (List<String> words : List.of(List.of("ledger", "gamma"), List.of("alpha", "beta", "gamma"), List.of("cash"))) {
                 assertEquals(reference(scope, terms(words)), in(c -> WordsLane.rank(c, scope, terms(words), STATS::get)), words + " as of now in " + nodes);
@@ -219,15 +232,22 @@ class WordsLaneTest {
     }
 
     @Test
-    void theRouteIsChosenFromTheRulesShapeAndTheScopesOwnDocuments() throws SQLException {
+    void onlyAReaderOfEveryLibraryWholeReachesTheIndexRoute() throws SQLException {
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
-            assertEquals(WordsLane.Route.STOP, WordsLane.route(c, new KeywordSearch.Scope(scope(List.of("o=Bank"), List.of()), null, null), Long.MAX_VALUE - 1),
-                    "whole Libraries with nothing denied: the Library is the only filter");
-            assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, new KeywordSearch.Scope(scope(List.of(O2), List.of()), null, null), WordsLane.MOST_SCOPE));
-            assertEquals(WordsLane.Route.STOP, WordsLane.route(c, new KeywordSearch.Scope(scope(List.of(OPEN), List.of(O3)), null, null), 3 * BIG));
-            assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, new KeywordSearch.Scope(scope(List.of(OPEN), List.of(O3)), null, null), 4 * BIG),
-                    "the denied Stack's twin does not count");
+            assertEquals(WordsLane.Route.STOP, WordsLane.route(c, new KeywordSearch.Scope(EVERYTHING, null, null)),
+                    "every Library whole, nothing denied: nothing in the index is hidden");
+            for (SubtreeScope carved : List.of(scope(List.of("o=Bank"), List.of()), scope(List.of(O2), List.of()), scope(List.of(OPEN), List.of(O3)),
+                    scope(List.of("o=Bank", "o=Other"), List.of(SHUT)))) {
+                KeywordSearch.Scope s = new KeywordSearch.Scope(carved, null, null);
+                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, s), "a carved scope reads its own documents: " + carved);
+                try {
+                    WordsLane.rank(c, s, terms(List.of("alpha")), STATS::get, WordsLane.Route.STOP, KeywordSearch.MOST);
+                    throw new AssertionError("the stop route is refused to " + carved);
+                } catch (IllegalArgumentException e) {
+                    assertEquals("the stop route reads an index holding rows hidden from this reader", e.getMessage());
+                }
+            }
             c.rollback();
         }
     }
@@ -248,7 +268,7 @@ class WordsLaneTest {
         List<KeywordSearch.Ranked> before = new ArrayList<>();
         for (KeywordSearch.Scope s : scopes) {
             for (List<String> q : queries) {
-                for (WordsLane.Route route : WordsLane.Route.values()) {
+                for (WordsLane.Route route : routes(s)) {
                     before.add(by(s, terms(q), route));
                 }
             }
@@ -261,7 +281,7 @@ class WordsLaneTest {
             List<KeywordSearch.Ranked> after = new ArrayList<>();
             for (KeywordSearch.Scope s : scopes) {
                 for (List<String> q : queries) {
-                    for (WordsLane.Route route : WordsLane.Route.values()) {
+                    for (WordsLane.Route route : routes(s)) {
                         after.add(WordsLane.rank(c, s, terms(q), STATS::get, route, KeywordSearch.MOST));
                     }
                 }

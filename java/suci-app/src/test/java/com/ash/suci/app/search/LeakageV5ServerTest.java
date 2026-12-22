@@ -647,7 +647,7 @@ class LeakageV5ServerTest {
             }
             c.commit();
             for (int round = 0; round < 2; round++) {
-                assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope, MeaningLane.MOST_EXACT));
+                assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope));
                 c.commit();
                 for (MeaningLane.Route route : ROUTES) {
                     List<Long> got = MeaningLane.nearest(c, scope, near, MODEL, route, MeaningLane.RERANK);
@@ -670,8 +670,8 @@ class LeakageV5ServerTest {
         }
     }
 
-    /** The routes a scope with a Wing takes: exact over bits (hers is small), and the filtered index (forced). */
-    static final List<MeaningLane.Route> ROUTES = List.of(MeaningLane.Route.EXACT, MeaningLane.Route.FILTERED);
+    /** The route a scope with a Wing takes: exact over bits, the only one a carved scope reaches (the filtered index is gone). */
+    static final List<MeaningLane.Route> ROUTES = List.of(MeaningLane.Route.EXACT);
 
     /** Copies of one hidden passage, each with the query's own vector, straight into the index and its bits: the hard case for a filtered scan. */
     long plantNearDuplicates(Connection c, long chunk, String vector, int n) throws Exception {

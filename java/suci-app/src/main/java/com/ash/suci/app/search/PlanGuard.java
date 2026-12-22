@@ -13,15 +13,21 @@ import java.sql.Statement;
  */
 final class PlanGuard {
 
+    /**
+     * With {@code enable_material} off too (R2): the inner side of a join is then read again for each outer row, so the planner probes it by
+     * the outer row's key (a document, a passage) rather than scanning it once by the Library. The primary key of {@code chunk_index} is
+     * {@code (chunk_id, library_id)}, so a scan "by the Library" walks the whole partition's key, hidden rows included (seen at test scale:
+     * a whole-Library reader's lanes took 0.18 ms longer with hidden rows in its partition).
+     */
     static final String SETTINGS = "SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; "
-            + "SET LOCAL enable_mergejoin = off; SET LOCAL max_parallel_workers_per_gather = 0";
+            + "SET LOCAL enable_mergejoin = off; SET LOCAL enable_material = off; SET LOCAL max_parallel_workers_per_gather = 0";
 
     private PlanGuard() {
     }
 
     /** For a search as of a time: custom plans and one process only. Its reads are by the Editions mapped from the scope, keyed. */
     static final String PAST = "SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_seqscan = on; SET LOCAL enable_hashjoin = on; "
-            + "SET LOCAL enable_mergejoin = on; SET LOCAL max_parallel_workers_per_gather = 0";
+            + "SET LOCAL enable_mergejoin = on; SET LOCAL enable_material = on; SET LOCAL max_parallel_workers_per_gather = 0";
 
     /** Applies the guard to the connection's current transaction. */
     static void apply(Connection c) throws SQLException {

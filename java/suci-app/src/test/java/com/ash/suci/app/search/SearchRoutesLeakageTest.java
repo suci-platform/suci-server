@@ -27,23 +27,22 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Leakage v5 by route (S11 search speed §7): two worlds identical in the reader's scope, differing only in hidden plants, must give the same
- * passages in the same order on every route of words and meaning, and K-S must not tell their times apart (D under 0.1, n = 400 a world).
- * Rev. 3: the routes that read nothing hidden by construction (the cover, words "scope", meaning "exact") are held to it unpadded (see
- * {@link #MAX_FLOOR_SHIFT_MILLIS} for the noise floor); the routes with a known residual (words "stop", meaning "unfiltered" and "filtered")
- * padded to the step ({@link Pad}) as a search pads them, with the unpadded shift of the median reported. Every probe runs under
- * {@link PlanGuard}, and a further test reads each statement's plan. The plants, all in the second world at once:
+ * Leakage v5 by route (S11 search speed, R2 routes): two worlds identical in the reader's scope, differing only in hidden plants, must give the
+ * same, non-empty passages in the same order on every route a carved reader can reach (the cover, words "scope", meaning "exact"), and the
+ * medians of their times must not move by more than {@link #MAX_SHIFT_MILLIS} or {@link #MAX_SHIFT_SHARE} of the median, whichever is more
+ * (K-S D and its self-control printed beside). The index routes (words "stop", meaning "unfiltered") run only for a reader of every Library
+ * whole, for whom nothing is hidden, and a test proves a carved reader never reaches them. Every probe runs under {@link PlanGuard}, and a
+ * further test reads each statement's plan. The plants, all in the second world at once:
  * <ol>
  * <li>hidden exact duplicates of the query's vector in a Stack outside the reader's scope;</li>
  * <li>10,000 hidden passages repeating the query's word (those duplicates and the next plant's), so the GIN bitmap grows;</li>
  * <li>hidden documents under a subtree the reader is denied, 10 against 10,000;</li>
  * <li>a further Library in the reader's hash partition of {@code chunk_index}, with as many duplicates.</li>
  * </ol>
- * Vera's scope (a Wing less a denied Stack) takes the words "scope" and meaning "exact" routes, and "stop" and "filtered" when forced; Hal reads
- * a whole Library in the Bank's partition ("stop" and "unfiltered"), so for him the Bank's duplicates are a hidden Library's too. The worlds
- * are two databases, the second a copy of the first with the plants added, sampled interleaved (each probe in one, then the other, the
- * order alternating), so load on the machine falls on both alike. The control plants a leak
- * (the exact scan with the denial left out) and the same probe sees it.
+ * Vera's scope is a Wing less a denied Stack; Hal reads a whole Library in the Bank's partition but not the others, so for him the Bank's
+ * duplicates are a hidden Library's. The worlds are two databases, the second a copy of the first with the plants added, sampled interleaved
+ * (each probe in one, then the other, the order alternating), so load on the machine falls on both alike. The control plants a leak (the exact
+ * scan with the denial left out) and the same probe sees it.
  */
 class SearchRoutesLeakageTest {
 
@@ -60,9 +59,9 @@ class SearchRoutesLeakageTest {
     static long hiddenChunk, otherChunk;
     /** Vera reads Open but its Den; Hal reads the whole of another Library in the Bank's partition (set when it is made). */
     static final KeywordSearch.Scope VERA = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse(OPEN)), List.of(CallNumber.parse(DEN))), null, null);
-    static String hal;
+    static String hal, other;
     static final KeywordSearch.Scope BANK = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse("o=Bank")), List.of()), null, null);
-    static KeywordSearch.Scope HAL;
+    static KeywordSearch.Scope HAL, EVERYTHING;
 
     @BeforeAll
     static void build() throws Exception {
@@ -101,6 +100,7 @@ class SearchRoutesLeakageTest {
                 }
             }
             hal = found.get(0);
+            other = found.get(1);
             for (int d = 0; d < VISIBLE / 4; d++) {
                 List<String> vs = new ArrayList<>();
                 for (int p = 0; p < PER_DOC; p++) {
@@ -120,6 +120,15 @@ class SearchRoutesLeakageTest {
             SearchDb.run(c, "VACUUM ANALYZE suci.catalog_chunks, suci.chunk_index, suci.chunk_bits, suci.library_nodes");
         }
         HAL = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse(hal)), List.of()), null, null);
+        try (Connection c = worlds[0].ds.getConnection()) {                // every Library there is (the search for the partition made many)
+            List<CallNumber> all = new ArrayList<>();
+            try (var rs = c.createStatement().executeQuery("SELECT call_number FROM suci.library_nodes WHERE node_type = 'LIBRARY'")) {
+                while (rs.next()) {
+                    all.add(CallNumber.parse(rs.getString(1)));
+                }
+            }
+            EVERYTHING = new KeywordSearch.Scope(new SubtreeScope(all, List.of()), null, null);
+        }
         PROBES = probes();
     }
 
@@ -229,22 +238,16 @@ class SearchRoutesLeakageTest {
         List<Long> run(Connection c) throws SQLException;
     }
 
-    /**
-     * A route as a reader's lane runs it: its own transaction, under the plan guard. {@code byConstruction}: the route reads nothing hidden
-     * (§7), so its time must not tell the worlds apart even unpadded; the others have a known residual, and are held to the padded D and to
-     * its unpadded median shift reported (the gate of {@link #MAX_SHIFT_MILLIS} is read at 1M by the bench).
-     */
-    record Probe(String name, boolean byConstruction, Lane lane) {
+    /** A route as a reader's lane runs it: its own transaction, under the plan guard. */
+    record Probe(String name, Lane lane) {
     }
 
-    static final double MAX_SHIFT_MILLIS = 5;
-
     /**
-     * At test scale (times under 2 ms, a shared machine) two samples of one world differ by K-S D 0.15 to 0.45, so D under 0.1 unpadded cannot
-     * be shown here. A route independent by construction is held to its medians instead: within this (a fiftieth of a step), the worlds
-     * sampled interleaved. D is printed with the self-control beside it; the bench asserts D under 0.1 at 1M where its self-control allows.
+     * The gate on the medians' shift between the worlds: under this, or under {@link #MAX_SHIFT_SHARE} of the median when that is more. At test
+     * scale (times of a millisecond or two, a shared machine) two samples of one world differ by K-S D 0.15 to 0.45, so D is printed with the
+     * self-control beside it rather than held to 0.1; the bench reads D at 1M where its self-control allows.
      */
-    static final double MAX_FLOOR_SHIFT_MILLIS = 0.5;
+    static final double MAX_SHIFT_MILLIS = 0.5, MAX_SHIFT_SHARE = 0.02;
 
     /** The self-control: K-S D of one world's even samples against its odd ones. */
     static double noise(double[] t) {
@@ -265,17 +268,17 @@ class SearchRoutesLeakageTest {
 
     static List<Probe> PROBES;
 
+    /** Every route a carved reader can reach: Vera's (a denial) and Hal's (a whole Library, not every one). */
     static List<Probe> probes() {
-        return List.of(new Probe("cover", true, SearchRoutesLeakageTest::cover), new Probe("words scope", true, c -> words(c, VERA, null)),
-                new Probe("words stop", false, c -> words(c, HAL, null)), new Probe("words stop, forced", false, c -> words(c, VERA, WordsLane.Route.STOP)),
-                new Probe("meaning exact", true, c -> MeaningLane.search(c, VERA, query, MODEL).ids()),
-                new Probe("meaning unfiltered", false, c -> MeaningLane.search(c, HAL, query, MODEL).ids()),
-                new Probe("meaning filtered", false, c -> MeaningLane.nearest(c, VERA, query, MODEL, MeaningLane.Route.FILTERED, MeaningLane.RERANK)));
+        return List.of(new Probe("cover", SearchRoutesLeakageTest::cover), new Probe("words scope, denied", c -> words(c, VERA, null)),
+                new Probe("words scope, one Library", c -> words(c, HAL, null)),
+                new Probe("meaning exact, denied", c -> MeaningLane.search(c, VERA, query, MODEL).ids()),
+                new Probe("meaning exact, one Library", c -> MeaningLane.search(c, HAL, query, MODEL).ids()));
     }
 
     /** The cover alone (plant 3 is against it): its keys, and the passages it counts, as the answer. */
     static List<Long> cover(Connection c) throws SQLException {
-        KeywordSearch.Scope s = KeywordSearch.planned(c, VERA, MeaningLane.MOST_EXACT);
+        KeywordSearch.Scope s = KeywordSearch.planned(c, VERA, LibrarySearch.MOST_COUNTED);
         List<Long> out = new ArrayList<>();
         out.add(s.passages());
         for (List<UUID> keys : List.of(s.cover().libraries(), s.cover().wings(), s.cover().shelves(), s.cover().docs(), s.cover().volumes())) {
@@ -344,17 +347,49 @@ class SearchRoutesLeakageTest {
         return seen;
     }
 
+    /**
+     * A carved reader never reaches an index route: neither by planning (a denial, one Library of several, a Stack, every Library less a
+     * denial) nor when one is asked for; only a reader of every Library whole does.
+     */
+    @Test
+    void aCarvedReaderNeverReachesAnIndexRoute() throws Exception {
+        List<KeywordSearch.Scope> carved = List.of(VERA, HAL, BANK,
+                new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse(PUB)), List.of()), null, null),
+                new KeywordSearch.Scope(new SubtreeScope(EVERYTHING.nodes().allowed(), List.of(CallNumber.parse(DEN))), null, null));
+        for (SearchDb world : worlds) {
+            try (Connection c = world.ds.getConnection()) {
+                c.setAutoCommit(false);
+                SearchDb.run(c, "SET LOCAL search_path = suci, public");
+                for (KeywordSearch.Scope scope : carved) {
+                    KeywordSearch.Scope s = KeywordSearch.planned(c, scope, LibrarySearch.MOST_COUNTED);
+                    assertTrue(s.carved(), scope.nodes() + " is carved");
+                    assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(s), scope.nodes().toString());
+                    assertEquals(WordsLane.Route.SCOPE, WordsLane.route(s), scope.nodes().toString());
+                    try {
+                        MeaningLane.nearest(c, s, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
+                        throw new AssertionError("the meaning index is refused to " + scope.nodes());
+                    } catch (IllegalArgumentException e) {
+                        assertTrue(e.getMessage().contains("does not fit this scope"), e.getMessage());
+                    }
+                    try {
+                        WordsLane.rank(c, s, TERMS, l -> Bm25.uniform(), WordsLane.Route.STOP, KeywordSearch.MOST);
+                        throw new AssertionError("the words index is refused to " + scope.nodes());
+                    } catch (IllegalArgumentException e) {
+                        assertTrue(e.getMessage().contains("hidden from this reader"), e.getMessage());
+                    }
+                }
+                KeywordSearch.Scope all = KeywordSearch.planned(c, EVERYTHING, LibrarySearch.MOST_COUNTED);
+                assertFalse(all.carved());
+                assertEquals(MeaningLane.Route.UNFILTERED, MeaningLane.route(all));
+                assertEquals(WordsLane.Route.STOP, WordsLane.route(all));
+                assertFalse(MeaningLane.nearest(c, all, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK).isEmpty());
+                c.rollback();
+            }
+        }
+    }
+
     @Test
     void hiddenPlantsChangeNeitherTheAnswerNorTheTimeOfAnyRoute() throws Exception {
-        try (Connection c = worlds[1].ds.getConnection()) {
-            c.setAutoCommit(false);
-            assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, VERA, MeaningLane.MOST_EXACT));
-            assertEquals(MeaningLane.Route.UNFILTERED, MeaningLane.route(c, HAL, MeaningLane.MOST_EXACT));
-            assertEquals(MeaningLane.Route.FILTERED, MeaningLane.route(c, VERA, VISIBLE * PER_DOC - 1), "past the bound, a scope takes the index");
-            assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, VERA, WordsLane.MOST_SCOPE));
-            assertEquals(WordsLane.Route.STOP, WordsLane.route(c, HAL, WordsLane.MOST_SCOPE));
-            c.rollback();
-        }
         Map<String, Seen> seen = measure();
         List<String> findings = new ArrayList<>();
         for (Probe p : PROBES) {
@@ -369,14 +404,12 @@ class SearchRoutesLeakageTest {
                     Arrays.stream(s.times[1]).map(SearchRoutesLeakageTest::steps).toArray());
             double same = noise(s.times[0]);
             double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3;
-            String summary = "K-S " + p.name() + (p.byConstruction() ? " (by construction)" : " (residual)") + ": n = " + SAMPLES
+            double gate = Math.max(MAX_SHIFT_MILLIS, MAX_SHIFT_SHARE * median(s.times[0]) / 1e3);
+            String summary = "K-S " + p.name() + ": n = " + SAMPLES
                     + " a world, unpadded D = " + Math.round(raw * 1000) / 1000.0 + ", padded D = " + Math.round(d * 1000) / 1000.0 + ", medians "
-                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
+                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms, gate " + Math.round(gate * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
             System.out.println(summary);
-            if (!p.byConstruction() && shift >= MAX_SHIFT_MILLIS) {
-                System.out.println("  the unpadded shift is past the " + MAX_SHIFT_MILLIS + " ms gate here; the gate is read at 1M (bench), with the largest plants");
-            }
-            if (p.byConstruction() ? shift >= MAX_FLOOR_SHIFT_MILLIS : d >= MAX_D) {
+            if (shift >= gate) {
                 findings.add(summary);
             }
         }
@@ -420,10 +453,10 @@ class SearchRoutesLeakageTest {
     static List<Probe> pastProbes() {
         java.time.Instant at = java.time.Instant.now();
         KeywordSearch.Scope asked = new KeywordSearch.Scope(VERA.nodes(), at, at);
-        return List.of(new Probe("words as of", false, c -> {
+        return List.of(new Probe("words as of", c -> {
             KeywordSearch.Scope s = asked.withEditions(KeywordSearch.editions(c, asked));
             return words(c, s, null);
-        }), new Probe("meaning as of", false, c -> {
+        }), new Probe("meaning as of", c -> {
             KeywordSearch.Scope s = asked.withEditions(KeywordSearch.editions(c, asked));
             return MeaningLane.search(c, s, query, MODEL).ids();
         }));

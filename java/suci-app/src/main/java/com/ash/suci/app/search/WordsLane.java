@@ -24,22 +24,19 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Search by words (S11 search speed §5): the GIN index and the frozen statistics, in one statement for all languages, by one of two routes
- * chosen from the scope's own documents.
+ * Search by words (S11 search speed, R2 routes): the GIN index and the frozen statistics, in one statement for all languages, by one of two
+ * routes taken from the scope as the search planned it.
  * <ul>
- * <li><b>scope</b>: a scope of up to {@link #MOST_SCOPE} passages, and every search as of a time. Its documents are resolved once and the
- * passages read from them; past {@link KeywordSearch#MOST} matches the rarest terms choose, and within a term the lowest passage numbers. Its
- * cost, its answer and its timing depend on passages in scope only.</li>
- * <li><b>stop</b>: larger scopes. One branch per term, each stopping at {@code MOST + 1} passages in scope; Java takes the terms rarest first.
- * A term with at most {@code MOST} passages in scope gives all of them, so an answer that is not cut is the scope route's. In a cut answer,
- * a common term's passages are the first in storage order: hidden rows are skipped by the filter and never displace a visible one.</li>
+ * <li><b>scope</b>: every carved scope, whatever its size, and every search as of a time. The cover's documents are read by key and their
+ * passages by document; past {@link KeywordSearch#MOST} matches the rarest terms choose, and within a term the lowest passage numbers. Its cost,
+ * its answer and its timing depend on passages in scope only; its time grows with the scope (LIMITS).</li>
+ * <li><b>stop</b>: only when nothing in the index is hidden from the reader ({@link KeywordSearch.Scope#everything}). One branch per term
+ * through the GIN bitmap, each stopping at {@code MOST + 1} passages; Java takes the terms rarest first. In a cut answer, a common term's
+ * passages are the first in storage order.</li>
  * </ul>
  * What is found is a proposal only: {@link KeywordSearch#confirm} decides what is shown.
  */
 final class WordsLane {
-
-    /** A scope of up to this many passages is searched from its documents (the bench sets it). */
-    static final long MOST_SCOPE = 50_000;
 
     enum Route {
         SCOPE, STOP
@@ -54,66 +51,49 @@ final class WordsLane {
 
     /**
      * The passages of every language, ranked together: the query is read as each language would ({@code terms} by {@link Analyzer#group}), and
-     * finds the passages of that language only, by that language's statistics. The same signature as {@code KeywordSearch.rank}; it reads the
-     * scope's cover and decides the route itself. A search that runs several lanes decides them once ({@link #route(KeywordSearch.Scope,
-     * ScopeDocs.Cover, long, long)}) and calls {@link #rank(Connection, KeywordSearch.Scope, ScopeDocs.Cover, Map, Function, Route, int)}.
+     * finds the passages of that language only, by that language's statistics. The scope is planned here if the search has not.
      */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats)
             throws SQLException {
         if (scope.nodes().allowed().isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
-        if (scope.now() && !scope.planned()) {                         // alone (a test, a caller without a search): planned here, guarded
-            scope = KeywordSearch.planned(c, scope, MOST_SCOPE);
-        }
-        if (scope.planned()) {                                         // the search planned the scope once, for every lane
-            return rank(c, scope, scope.cover(), terms, stats, route(scope, scope.cover(), scope.passages(), MOST_SCOPE), KeywordSearch.MOST);
-        }
-        ScopeDocs.Cover cover = cover(c, scope);
-        long passages = scope.now() && (cover == null || !cover.whole()) ? passages(c, scope, cover, MOST_SCOPE) : 0;
-        return rank(c, scope, cover, terms, stats, route(scope, cover, passages, MOST_SCOPE), KeywordSearch.MOST);
+        KeywordSearch.Scope s = planned(c, scope);
+        return rank(c, s, s.now() ? s.cover() : null, terms, stats, route(s), KeywordSearch.MOST);
     }
 
-    /** The scope's cover; null when it is too fine for keys, and the old join is used. */
-    static ScopeDocs.Cover cover(Connection c, KeywordSearch.Scope scope) throws SQLException {
-        try {
-            return ScopeDocs.cover(c, scope.nodes());
-        } catch (ScopeDocs.TooFine e) {
-            return null;
-        }
+    /** The scope as planned by the search, or planned here (a test, a caller without a search). As of a time there is nothing to plan. */
+    static KeywordSearch.Scope planned(Connection c, KeywordSearch.Scope scope) throws SQLException {
+        return !scope.now() || scope.planned() ? scope : KeywordSearch.planned(c, scope, LibrarySearch.MOST_CARVED);
     }
 
-    private static long passages(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, long most) throws SQLException {
-        return cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
+    /** The route the scope takes, planning it first if the search has not. */
+    static Route route(Connection c, KeywordSearch.Scope scope) throws SQLException {
+        return route(planned(c, scope));
     }
 
-    /** The route a search takes, reading its cover and passages: for a single lane, a test or the bench. */
-    static Route route(Connection c, KeywordSearch.Scope scope, long mostScope) throws SQLException {
-        ScopeDocs.Cover cover = cover(c, scope);
-        return route(scope, cover, scope.now() ? passages(c, scope, cover, mostScope) : 0, mostScope);
-    }
-
-    /**
-     * The route, decided by the shape of the reader's rule and else by the passages of the documents in scope (counted once a search, up to at
-     * least {@code mostScope}), never by others. Reads nothing.
-     */
-    static Route route(KeywordSearch.Scope scope, ScopeDocs.Cover cover, long passages, long mostScope) {
+    /** The route for a planned scope: the index only when nothing in it is hidden from the reader. Reads nothing. */
+    static Route route(KeywordSearch.Scope scope) {
         if (!scope.now()) {
             return Route.SCOPE;                                       // the past has no index: it is read from the scope's documents
         }
-        if (cover != null ? cover.whole() : ScopeDocs.wholeLibraries(scope.nodes())) {
-            return Route.STOP;
+        if (!scope.planned()) {
+            throw new IllegalArgumentException("the scope is not planned");
         }
-        return passages <= mostScope ? Route.SCOPE : Route.STOP;
+        return scope.everything() ? Route.STOP : Route.SCOPE;
     }
 
-    /** {@link #rank} by a given route, ranking at most {@code most} passages a language. */
+    /**
+     * {@link #rank} by a given route, ranking at most {@code most} passages a language. The stop route is refused for a carved scope: its index
+     * holds rows hidden from the reader.
+     */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats,
             Route route, int most) throws SQLException {
-        if (scope.now() && !scope.planned() && !scope.nodes().allowed().isEmpty()) {
-            scope = KeywordSearch.planned(c, scope, MOST_SCOPE);
+        if (scope.nodes().allowed().isEmpty()) {
+            return new KeywordSearch.Ranked(List.of(), false);
         }
-        return rank(c, scope, scope.nodes().allowed().isEmpty() ? null : scope.planned() ? scope.cover() : cover(c, scope), terms, stats, route, most);
+        KeywordSearch.Scope s = planned(c, scope);
+        return rank(c, s, s.now() ? s.cover() : null, terms, stats, route, most);
     }
 
     /**
@@ -136,6 +116,9 @@ final class WordsLane {
         }
         if (groups.isEmpty() || scope.nodes().allowed().isEmpty() || cover != null && cover.empty()) {
             return new KeywordSearch.Ranked(List.of(), false);
+        }
+        if (route == Route.STOP && !(scope.now() && scope.planned() && scope.everything())) {
+            throw new IllegalArgumentException("the stop route reads an index holding rows hidden from this reader");
         }
         PlanGuard.apply(c, scope.now());
         List<UUID> libraries = !scope.now() ? List.of() : cover != null ? cover.partitions() : ScopeDocs.libraries(c, scope.nodes());
@@ -183,7 +166,8 @@ final class WordsLane {
     private static boolean byScope(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most,
             List<List<Long>> chosen) throws SQLException {
         List<Object> args = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(cover != null ? ScopeDocs.with(cover, args) : ScopeDocs.with(scope.nodes(), args));
+        // now, the cover's documents by key; as of a time (no cover) or for a Card too fine for keys, the allowed subtrees walked
+        StringBuilder sql = new StringBuilder(cover != null && scope.now() ? ScopeDocs.withKeyed(cover, args) : ScopeDocs.with(scope.nodes(), args));
         StringBuilder g = new StringBuilder("CASE"), r = new StringBuilder("CASE"), match = new StringBuilder();
         List<Object> rArgs = new ArrayList<>(), matchArgs = new ArrayList<>();
         for (int k = 0; k < groups.size(); k++) {
@@ -201,8 +185,17 @@ final class WordsLane {
         g.append(" END");
         r.append(" END");
         // as of a time, the Editions the search mapped once for all its lanes (S11 speed §7), when it did
+        List<String> partitions = scope.now() ? ScopeDocs.partitions(c, libraries) : List.of();
+        if (scope.now() && partitions.isEmpty()) {
+            return false;
+        }
         String from = scope.now()
-                ? "FROM docs JOIN chunk_index i ON i.volume_node_id = docs.node_id WHERE i.library_id = ANY (?) AND (i.window_to IS NULL OR i.window_to > now())"
+                // each document's rows by the document's key in the partitions named, the document outer (the fence, OFFSET 0): no condition
+                // on the Library is left, so nothing can read a partition by it, which walks its primary key (chunk_id, library_id), hidden
+                // rows included, and the plan cannot turn on statistics that count them
+                ? "FROM docs CROSS JOIN LATERAL (SELECT * FROM (" + partitions.stream().map(p -> "SELECT i.chunk_id, i.lang_group, i.lex FROM " + p
+                        + " i WHERE i.volume_node_id = docs.node_id AND (i.window_to IS NULL OR i.window_to > now())").collect(java.util.stream.Collectors.joining(" UNION ALL "))
+                        + ") u OFFSET 0) i WHERE TRUE"
                 : scope.editions() != null ? "FROM catalog_chunks i WHERE i.card_id = ANY (?)"
                 : "FROM docs JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("docs.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
                         + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE TRUE";
@@ -214,9 +207,7 @@ final class WordsLane {
         }
         sql.append(") x ORDER BY g, r, chunk_id");
         args.addAll(rArgs);
-        if (scope.now()) {
-            args.add(c.createArrayOf("uuid", libraries.toArray()));
-        } else if (scope.editions() != null) {
+        if (scope.editions() != null && !scope.now()) {
             args.add(c.createArrayOf("uuid", scope.editions().toArray()));
         }
         args.addAll(matchArgs);

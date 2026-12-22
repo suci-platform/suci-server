@@ -306,6 +306,38 @@ final class ScopeDocs {
         }
     }
 
+    /** The partition of {@code chunk_index} each Library's rows are in: fixed by the Library's id, so read once a Library. */
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, String> PARTITIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The partitions of {@code chunk_index} that hold these Libraries' rows, each once, as qualified names. A route that reads a scope's
+     * documents names them, so that no condition on the Library is left for the planner to read the partition by (its primary key is
+     * {@code (chunk_id, library_id)}: a scan by the Library walks all of it, hidden rows included).
+     */
+    static List<String> partitions(Connection c, List<UUID> libraries) throws SQLException {
+        Set<String> out = new LinkedHashSet<>();
+        for (UUID library : libraries) {
+            String p = PARTITIONS.get(library);
+            if (p == null) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT format('%I.%I', n.nspname, k.relname) FROM pg_inherits h JOIN pg_class k ON k.oid = h.inhrelid "
+                        + "JOIN pg_namespace n ON n.oid = k.relnamespace CROSS JOIN LATERAL regexp_match(pg_get_expr(k.relpartbound, k.oid), "
+                        + "'modulus (\\d+), remainder (\\d+)', 'i') b WHERE h.inhparent = 'chunk_index'::regclass "
+                        + "AND satisfies_hash_partition('chunk_index'::regclass, b[1]::int, b[2]::int, ?::uuid)")) {
+                    ps.setObject(1, library);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            throw new IllegalStateException("no partition of chunk_index holds Library " + library);
+                        }
+                        p = rs.getString(1);
+                    }
+                }
+                PARTITIONS.put(library, p);
+            }
+            out.add(p);
+        }
+        return List.copyOf(out);
+    }
+
     static String uuids(List<UUID> ids) {
         return ids.stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}"));
     }
@@ -326,6 +358,29 @@ final class ScopeDocs {
         }
         return "WITH docs AS MATERIALIZED (" + (parts.isEmpty() ? "SELECT NULL::uuid AS node_id WHERE FALSE" : "SELECT DISTINCT node_id FROM ("
                 + String.join(" UNION ALL ", parts) + ") d(node_id)") + ") ";
+    }
+
+    /**
+     * {@code WITH docs AS MATERIALIZED (...)} for a search of now, with a trailing space: the cover's documents that have passages, read key by
+     * key from {@code chunk_index_documents} (an index probe each), so nothing outside the scope is read and nothing of the tree is walked.
+     */
+    static String withKeyed(Cover cover, List<Object> args) {
+        List<String> parts = new ArrayList<>();
+        docs(parts, args, "library_id", cover.whole() ? cover.partitions() : cover.libraries());
+        if (!cover.whole()) {
+            docs(parts, args, "wing_node_id", cover.wings());
+            docs(parts, args, "shelf_node_id", cover.shelves());
+            docs(parts, args, "volume_node_id", cover.docs());
+        }
+        return "WITH docs AS MATERIALIZED (" + (parts.isEmpty() ? "SELECT NULL::uuid AS node_id WHERE FALSE" : String.join(" UNION ALL ", parts)) + ") ";
+    }
+
+    private static void docs(List<String> parts, List<Object> args, String column, List<UUID> ids) {
+        if (!ids.isEmpty()) {
+            parts.add("SELECT d.volume_node_id AS node_id FROM unnest(?::uuid[]) k(id) CROSS JOIN LATERAL (SELECT d.volume_node_id FROM chunk_index_documents d WHERE d."
+                    + column + " = k.id AND d.passages > 0) d");
+            args.add(uuids(ids));
+        }
     }
 
     /**

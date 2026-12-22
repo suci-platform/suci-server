@@ -366,11 +366,13 @@ class EmbedServerTest {
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
             c.setAutoCommit(false);
             c.createStatement().execute("SET search_path = suci, public");
-            assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope, MeaningLane.MOST_EXACT), "a small scope is searched exactly, over bits");
-            List<Long> exact = MeaningLane.nearest(c, scope, asked, "multilingual-e5-small"),
-                    index = MeaningLane.nearest(c, scope, asked, "multilingual-e5-small", MeaningLane.Route.FILTERED, MeaningLane.RERANK);
-            assertEquals(exact.getFirst(), index.getFirst(), "the index's route finds the nearest one too, in the same scope");
-            assertTrue(exact.containsAll(index), exact + " " + index);
+            assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(c, scope), "a carved scope is searched exactly, over bits");
+            try {
+                MeaningLane.nearest(c, scope, asked, "multilingual-e5-small", MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
+                throw new AssertionError("the index route is refused to a carved scope");
+            } catch (IllegalArgumentException e) {
+                assertTrue(e.getMessage().contains("does not fit this scope"), e.getMessage());
+            }
         }
         worker.down = true;
         try {

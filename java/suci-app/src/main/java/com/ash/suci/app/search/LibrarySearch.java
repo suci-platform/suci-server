@@ -63,8 +63,15 @@ public class LibrarySearch {
     /** In the order their lists are fused. */
     static final List<String> MODES = List.of(WORDS, MEANING, CONCEPTS);
     static final int SNIPPET = 320, AT_ONCE = 4, PAGE = 200;
-    /** A scope's passages are counted up to the largest route bound any lane has. */
-    static final long MOST_COUNTED = Math.max(MeaningLane.MOST_EXACT, WordsLane.MOST_SCOPE);
+    /**
+     * A carved scope (anything short of every Library whole) is searched by the routes that read only what is in it, whose time grows with it:
+     * up to {@link #SMALL_CARVED} passages a lane has the usual budget, above it {@link #LARGE_LANE_BUDGET_MILLIS}, and above
+     * {@link #MOST_CARVED} the search is refused (S11 search speed, R2 routes; LIMITS).
+     */
+    static final long SMALL_CARVED = 80_000, MOST_CARVED = 2_000_000;
+    static final int LARGE_LANE_BUDGET_MILLIS = 3_000;
+    /** A scope's passages are counted up to the refusal bound. */
+    static final long MOST_COUNTED = MOST_CARVED;
     private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LibrarySearch.class);
@@ -183,18 +190,22 @@ public class LibrarySearch {
             // takes its route from that, so no lane counts the scope again
             KeywordSearch.Scope scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked)))
                     : read(c -> KeywordSearch.planned(c, asked, MOST_COUNTED));
+            if (tooWide(scope)) {
+                throw bad("This search covers more than " + String.format(java.util.Locale.ROOT, "%,d", MOST_CARVED) + " passages you may read: narrow it with under.");
+            }
+            int budget = budget(scope, laneBudget);
             // the lanes run side by side, each on its own connection: the query's embedding first, as it takes longest to start
             boolean byMeaning = modes.contains(MEANING) && vectors.on();
-            Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, lane -> {
+            Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, budget, lane -> {
                 PgVectors.Model m = Jdbc.tx(ds, PgVectors::model);
                 Optional<String> vector = vectors.of(query, m);
                 return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id())), m.id());
             }) : null;
-            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) ? lane(WORDS, asOf, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
+            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
                     : null;
             Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             AtomicBoolean conceptsCut = new AtomicBoolean();
-            Lane<List<Long>> about = named.isEmpty() ? null : lane(CONCEPTS, asOf, lane -> {
+            Lane<List<Long>> about = named.isEmpty() ? null : lane(CONCEPTS, asOf, budget, lane -> {
                 // the graph is asked first, and waited for only as long as a reader should wait
                 FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, validAt, knownAt, conceptWait));
                 Thread.ofVirtual().name("suci-search-graph").start(graph);
@@ -240,6 +251,16 @@ public class LibrarySearch {
         detail.put("truncated", truncated);
         write(who, reader, target, "ALLOWED", detail);
         return out;
+    }
+
+    /** A carved search of now over {@link #MOST_CARVED} passages: refused. */
+    static boolean tooWide(KeywordSearch.Scope scope) {
+        return scope.now() && scope.planned() && scope.carved() && scope.passages() > MOST_CARVED;
+    }
+
+    /** A lane's budget: the usual one, or {@link #LARGE_LANE_BUDGET_MILLIS} for a carved scope over {@link #SMALL_CARVED} passages. */
+    static int budget(KeywordSearch.Scope scope, int usual) {
+        return scope.now() && scope.planned() && scope.carved() && scope.passages() > SMALL_CARVED ? Math.max(usual, LARGE_LANE_BUDGET_MILLIS) : usual;
     }
 
     /** The first page confirmed: enough for the limit when most proposals are shown (S11 speed §7); then pages of {@link #PAGE}. */
@@ -366,19 +387,21 @@ public class LibrarySearch {
     }
 
     /**
-     * One lane of a search, on its own virtual thread and connection. In a search of now its statements have {@link #laneBudget} from the first
+     * One lane of a search, on its own virtual thread and connection. In a search of now its statements have its budget ({@link #budget}) from the first
      * one (the query's embedding and the graph wait apart); one still running then is cut off by the database, and the lane left out.
      */
     final class Lane<T> {
         final String name;
         final boolean budgeted;
+        final int budget;
         /** When the lane's first statement started ({@code nanoTime}); 0 before. */
         final AtomicLong from = new AtomicLong();
         final FutureTask<T> task;
 
-        Lane(String name, boolean budgeted, LaneWork<T> work) {
+        Lane(String name, boolean budgeted, int budget, LaneWork<T> work) {
             this.name = name;
             this.budgeted = budgeted;
+            this.budget = budget;
             this.task = new FutureTask<>(() -> work.run(this));
         }
 
@@ -390,7 +413,7 @@ public class LibrarySearch {
                     if (!budgeted) {
                         return task.get();
                     }
-                    long left = started == 0 ? TimeUnit.MILLISECONDS.toNanos(5) : started + TimeUnit.MILLISECONDS.toNanos(laneBudget + Pad.STEP_MILLIS) - System.nanoTime();
+                    long left = started == 0 ? TimeUnit.MILLISECONDS.toNanos(5) : started + TimeUnit.MILLISECONDS.toNanos(budget + Pad.STEP_MILLIS) - System.nanoTime();
                     if (started != 0 && left <= 0 && !task.isDone()) {
                         task.cancel(false);                           // its statement is cut off by its own timeout; nothing waits for it
                         late.add(name);
@@ -419,7 +442,7 @@ public class LibrarySearch {
             long[] t0 = new long[1];
             R out = Jdbc.tx(ds, c -> {
                 try (Statement st = c.createStatement()) {
-                    st.execute("SET LOCAL statement_timeout = '" + (budgeted ? laneBudget + "ms" : "10s") + "'");
+                    st.execute("SET LOCAL statement_timeout = '" + (budgeted ? budget + "ms" : "10s") + "'");
                 }
                 t0[0] = System.nanoTime();
                 from.compareAndSet(0, t0[0]);
@@ -430,8 +453,8 @@ public class LibrarySearch {
         }
     }
 
-    private <T> Lane<T> lane(String name, boolean asOf, LaneWork<T> work) {
-        Lane<T> lane = new Lane<>(name, !asOf, work);
+    private <T> Lane<T> lane(String name, boolean asOf, int budget, LaneWork<T> work) {
+        Lane<T> lane = new Lane<>(name, !asOf, budget, work);
         Thread.ofVirtual().name("suci-search-" + name).start(lane.task);
         return lane;
     }

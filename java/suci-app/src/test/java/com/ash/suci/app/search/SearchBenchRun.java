@@ -171,6 +171,8 @@ class SearchBenchRun {
                     measure(st);
                 }
                 if (a.containsKey("leakage")) {
+                    Files.createDirectories(out.getParent());
+                    JSON.writeValue(out.toFile(), res);                // what was measured is kept if the leakage run fails
                     leakage(st);
                 }
                 lastMinutes = minutes() - t0;
@@ -745,6 +747,10 @@ class SearchBenchRun {
         KeywordSearch.Scope scope = past ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked)))
                 : read(c -> KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED));
         double planMs = (System.nanoTime() - plan0) / 1e6;
+        if (LibrarySearch.tooWide(scope)) {                         // as LibrarySearch: a carved scope over 2,000,000 passages is refused
+            return new Outcome((System.nanoTime() - t0) / 1e6, -1, -1, -1, null, null, 0, 0, 0, 0, false, true, null);
+        }
+        int laneBudget = LibrarySearch.budget(scope, BUDGET_MS);
         java.util.concurrent.FutureTask<Lane<List<Long>>> meaning = null;
         double[] embedMs = {-1};
         long lanes0 = System.nanoTime();
@@ -765,15 +771,14 @@ class SearchBenchRun {
         java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
         if (!mode.equals("meaning")) {
             words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
-                WordsLane.Route route = scope.planned() ? WordsLane.route(scope, scope.cover(), scope.passages(), WordsLane.MOST_SCOPE)
-                        : WordsLane.route(c, scope, WordsLane.MOST_SCOPE);
+                WordsLane.Route route = WordsLane.route(scope);
                 return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
             }));
             Thread.ofVirtual().start(words);
         }
         Lane<KeywordSearch.Ranked> w = words == null ? null : words.get();
         Lane<List<Long>> m = meaning == null ? null : meaning.get();
-        int late = (w != null && w.ms() > BUDGET_MS ? 1 : 0) + (m != null && m.ms() > BUDGET_MS ? 1 : 0);
+        int late = (w != null && w.ms() > laneBudget ? 1 : 0) + (m != null && m.ms() > laneBudget ? 1 : 0);
         List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, w == null ? List.of() : w.value().hits().stream().map(Bm25.Hit::id).toList()),
                 new Fuser.Ranking(2, m == null ? List.of() : m.value()), new Fuser.Ranking(1, List.of())));
         long[] dec = new long[2];
@@ -859,39 +864,45 @@ class SearchBenchRun {
         List<Long> run(Connection c) throws Exception;
     }
 
-    record LeakProbe(String name, boolean byConstruction, Probed probe) {
+    record LeakProbe(String name, Probed probe) {
     }
 
     /**
-     * Leakage v5 at 1M (S11 search speed rev. 3 §7, step 3): the database is copied (row for row), the largest plants go into the copy, and
-     * every route is timed in both worlds interleaved, {@code --leakage N} a world. Plants: for the DENY-heavy and agent readers, 10,000
-     * passages with the query's own vector and words in a document of a Stack they are denied, and 10,000 more documents under that Stack;
-     * for the whole-Library reader, 10,000 such passages in another Library in the Bank's partition of {@code chunk_index}. Verdicts: a route
-     * independent by construction must give K-S D under 0.1 unpadded where the self-control (one world's alternate samples) is under 0.1,
-     * and is reported undecided where it is not; a route with a residual, D under 0.1 padded and an unpadded shift under 5 ms.
+     * Leakage v5 at 1M (S11 search speed, R2 routes): the database is copied (row for row), the largest plants go into the copy, and every
+     * route a carved reader can reach (the cover, words "scope", meaning "exact") is timed in both worlds interleaved, {@code --leakage N} a
+     * world. Plants: for the DENY-heavy and agent readers, 10,000 passages with the query's own vector and words in a document of a Stack they
+     * are denied, and 10,000 more documents under that Stack; for a reader of a tenth of the Bank, 10,000 such passages in another Library in
+     * the Bank's partition of {@code chunk_index}. The gate: the same, non-empty answers, and a median shift under max(0.5 ms, 2% of the
+     * median); K-S D and its self-control (one world's alternate samples) are reported beside. The whole-Bank reader is not timed: the hidden
+     * Library makes it carved in the second world, so its routes change, which is the stated R2 limit (it reveals that another Library
+     * exists); its routes in each world are reported.
      */
     private void leakage(Map<String, Object> st) throws Exception {
         int n = num("leakage", 200), warm = 20, plants = 10_000;
         String user = opt("db-user", "postgres"), pw = opt("db-password", "t"), admin = opt("db-url", "jdbc:postgresql://localhost:15499/postgres");
-        String twin = dbName + "_planted";
+        // both worlds are copies made alike (FILE_COPY), the plants then put in one: the original, longer in the cache and written otherwise, ran
+        // 3% slower than a fresh copy at 1M with nothing hidden in between, which a 2% gate cannot tell from a leak
+        String twin = dbName + "_planted", control = dbName + "_control";
         say("leakage: copying the database");
         long t0 = System.nanoTime();
         ds.close();
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement s = c.createStatement()) {
-            s.execute("DROP DATABASE IF EXISTS " + twin + " WITH (FORCE)");
-            s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + dbName + "' AND pid <> pg_backend_pid()");
-            s.execute("CREATE DATABASE " + twin + " TEMPLATE " + dbName + " STRATEGY FILE_COPY");
+            for (String copy : List.of(twin, control)) {
+                s.execute("DROP DATABASE IF EXISTS " + copy + " WITH (FORCE)");
+                s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + dbName + "' AND pid <> pg_backend_pid()");
+                s.execute("CREATE DATABASE " + copy + " TEMPLATE " + dbName + " STRATEGY FILE_COPY");
+            }
         }
         Map<String, Object> out = new LinkedHashMap<>();
         st.put("leakage", out);
         out.put("copyMs", (System.nanoTime() - t0) / 1_000_000);
-        ds = Database.open(new SuciConfig.Database(url, user, pw, 40), "bench");
+        ds = Database.open(new SuciConfig.Database(admin.replaceFirst("/[^/?]*(\\?|$)", "/" + control + "$1"), user, pw, 40), "bench-control");
         HikariDataSource planted = Database.open(new SuciConfig.Database(admin.replaceFirst("/[^/?]*(\\?|$)", "/" + twin + "$1"), user, pw, 40), "bench-planted");
         try {
             // the agent's and the DENY-heavy reader's plants share a Stack both are denied, inside one of the agent's Wings, so neither sees
             // the other's; the whole-Library reader is measured first, against a hidden Library only, since it sees all of the Bank
             SplittableRandom r = new SplittableRandom(29);
-            Query deny = query("deny-heavy", r), whole = query("whole", r), agent;
+            Query deny = query("deny-heavy", r), whole = query("whole", r), tenth = query("10%", r), agent;
             do {
                 agent = query("agent", r);
             } while (agent.nodes().denied().stream().noneMatch(deny.nodes().denied()::contains));
@@ -900,9 +911,15 @@ class SearchBenchRun {
             out.put("plantStack", shared.toString());
             long base = 1_000_000_000_000L;
             t0 = System.nanoTime();
-            plant(planted, c -> plantLibrary(c, whole, plants, base + 2L * plants, 300_000));
+            plant(planted, c -> plantLibrary(c, tenth, plants, base + 2L * plants, 300_000));
             out.put("plantLibraryMs", (System.nanoTime() - t0) / 1_000_000);
-            runProbes(out, probes(List.of(whole)), ds, planted, n, warm);
+            Map<String, Object> wholeRoutes = new LinkedHashMap<>();
+            for (int w = 0; w < 2; w++) {
+                KeywordSearch.Scope p = Jdbc.tx(w == 0 ? ds : planted, c -> KeywordSearch.planned(c, new KeywordSearch.Scope(whole.nodes(), null, null), LibrarySearch.MOST_COUNTED));
+                wholeRoutes.put("world " + w, WordsLane.route(p).name().toLowerCase() + " and " + MeaningLane.route(p).label);
+            }
+            out.put("wholeBankReaderRoutes (stated: another Library is revealed)", wholeRoutes);
+            runProbes(out, probes(List.of(tenth)), ds, planted, n, warm);
             t0 = System.nanoTime();
             plant(planted, c -> {
                 plantDenied(c, deny, shared, plants, base, 100_000, true);
@@ -912,9 +929,12 @@ class SearchBenchRun {
             runProbes(out, probes(List.of(deny, agentQ)), ds, planted, n, warm);
         } finally {
             planted.close();
+            ds.close();
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement s = c.createStatement()) {
                 s.execute("DROP DATABASE IF EXISTS " + twin + " WITH (FORCE)");
+                s.execute("DROP DATABASE IF EXISTS " + control + " WITH (FORCE)");
             }
+            ds = Database.open(new SuciConfig.Database(url, user, pw, 40), "bench");
         }
     }
 
@@ -949,24 +969,24 @@ class SearchBenchRun {
             KeywordSearch.Scope asked = new KeywordSearch.Scope(q.nodes(), null, null);
             Map<String, Set<String>> terms = terms(q.text());
             Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
-            if (!cls.equals("whole")) {
-                probes.add(new LeakProbe(cls + " cover", true, c -> {
-                    KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
-                    List<Long> keys = new ArrayList<>(List.of(p.passages(), (long) p.cover().keys()));
-                    return keys;
-                }));
-            }
-            probes.add(new LeakProbe(cls + " words", cls.equals("agent"), c -> {
+            probes.add(new LeakProbe(cls + " cover", c -> {
                 KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                return new ArrayList<>(List.of(p.passages(), (long) p.cover().keys()));
+            }));
+            probes.add(new LeakProbe(cls + " words scope", c -> {
+                KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                if (WordsLane.route(p) != WordsLane.Route.SCOPE) {
+                    throw new IllegalStateException(cls + " reached the index route");
+                }
                 return WordsLane.rank(c, p, terms, stats::get).hits().stream().map(Bm25.Hit::id).toList();
             }));
-            probes.add(new LeakProbe(cls + " meaning", cls.equals("agent"), c -> MeaningLane.search(c, asked, q.vector(), model.id()).ids()));
-            if (cls.equals("agent")) {
-                probes.add(new LeakProbe("agent words stop, forced", false, c -> {
-                    KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
-                    return WordsLane.rank(c, p, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST).hits().stream().map(Bm25.Hit::id).toList();
-                }));
-            }
+            probes.add(new LeakProbe(cls + " meaning exact", c -> {
+                KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                if (MeaningLane.route(p) != MeaningLane.Route.EXACT) {
+                    throw new IllegalStateException(cls + " reached the index route");
+                }
+                return MeaningLane.search(c, p, q.vector(), model.id()).ids();
+            }));
         }
         return probes;
     }
@@ -979,11 +999,25 @@ class SearchBenchRun {
             double[][] times = new double[2][n];
             List<Long> first = timed(ds, p.probe(), new double[1]);
             List<String> differences = new ArrayList<>();
+            int[] overTime = new int[2];
+            sampling:
             for (int i = -warm; i < n; i++) {
                 for (int k = 0; k < 2; k++) {
                     int w = (Math.floorMod(i, 2) + k) % 2;
                     double[] ms = new double[1];
-                    List<Long> got = timed(worlds.get(w), p.probe(), ms);
+                    List<Long> got;
+                    try {
+                        got = timed(worlds.get(w), p.probe(), ms);
+                    } catch (RuntimeException e) {                  // past the 10 s timeout: counted, and after three the probe stops
+                        say("leakage " + p.name() + ": world " + w + " failed: " + e);
+                        if (overTime[w] == 0) {
+                            explain(worlds.get(w), p.probe());
+                        }
+                        if (++overTime[w] >= 3) {
+                            break sampling;
+                        }
+                        continue;
+                    }
                     if (i >= 0) {
                         times[w][i] = ms[0];
                         if (!got.equals(first) && differences.size() < 3) {
@@ -1004,16 +1038,27 @@ class SearchBenchRun {
                 }
             }
             double self = LeakageV5ServerTest.ksD(even, odd);
-            double m0 = median(times[0]), m1 = median(times[1]), shift = Math.abs(m1 - m0);
-            // Fable: at 1M, D under 0.1 is asserted only where the self-control is under 0.1; above it the run cannot tell, and says so
-            String verdict = !differences.isEmpty() ? "FAIL (answers differ)"
-                    : p.byConstruction() ? (self < 0.1 ? (raw < 0.1 ? "pass" : "FAIL") : "undecided (self-control D " + round(self) + ")")
-                    : padded < 0.1 && shift < 5 ? "pass" : "FAIL";
+            double m0 = median(times[0]), m1 = median(times[1]), shift = Math.abs(m1 - m0), gate = Math.max(0.5, 0.02 * m0);
+            // the shift paired: each sample's two worlds ran back to back, the first world alternating; the median difference with the
+            // first world first and with it second, averaged, so the order effect (which the self-control shows) cancels, and half their gap
+            // is that effect
+            double[] firstFirst = new double[(n + 1) / 2], secondFirst = new double[n / 2];
+            for (int i = 0; i < n; i++) {
+                (i % 2 == 0 ? firstFirst : secondFirst)[i / 2] = times[1][i] - times[0][i];
+            }
+            double paired = (median(firstFirst) + median(secondFirst)) / 2, order = (median(firstFirst) - median(secondFirst)) / 2;
+            // Fable (R2): the same, non-empty answers, and the medians within max(0.5 ms, 2%); D and the self-control are reported
+            String verdict = overTime[0] + overTime[1] > 0 ? "FAIL (over the timeout: " + overTime[0] + " in the first world, " + overTime[1] + " in the second)"
+                    : !differences.isEmpty() ? "FAIL (answers differ)" : first.isEmpty() ? "FAIL (empty answer)"
+                    : shift < gate ? "pass" : Math.abs(paired) < gate ? "pass paired (median shift " + round(shift) + " ms, paired " + round(paired) + " ms, gate "
+                    + round(gate) + " ms)" : "FAIL (shift " + round(shift) + " ms, paired " + round(paired) + " ms, gate " + round(gate) + " ms)";
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("kind", p.byConstruction() ? "by construction" : "residual");
+            m.put("gateMs", round(gate));
             m.put("n", n);
             m.put("medianMs", List.of(round(m0), round(m1)));
             m.put("shiftMs", round(shift));
+            m.put("pairedShiftMs", round(paired));
+            m.put("orderEffectMs", round(order));
             m.put("unpaddedD", round(raw));
             m.put("paddedD", round(padded));
             m.put("selfControlD", round(self));
@@ -1021,6 +1066,30 @@ class SearchBenchRun {
             m.put("verdict", verdict);
             out.put(p.name(), m);
             say("leakage " + p.name() + " " + m);
+        }
+    }
+
+    /** Runs a probe once more with a minute's timeout, its statements' plans (with times) sent back by auto_explain and printed. */
+    private void explain(HikariDataSource world, Probed probe) {
+        try (Connection raw = world.getConnection()) {
+            raw.setAutoCommit(false);
+            List<String> plans = new ArrayList<>();
+            Connection c = SearchRoutesLeakageTest.Explained.wrap(raw, plans);
+            try (Statement st = raw.createStatement()) {
+                st.execute("SET LOCAL statement_timeout = '60s'; LOAD 'auto_explain'; SET LOCAL auto_explain.log_min_duration = 0; "
+                        + "SET LOCAL auto_explain.log_analyze = on; SET LOCAL auto_explain.log_buffers = on; SET LOCAL auto_explain.log_level = notice; "
+                        + "SET LOCAL client_min_messages = notice");
+            }
+            long t = System.nanoTime();
+            try {
+                probe.run(c);
+            } catch (Exception e) {
+                say("explain: " + e);
+            }
+            say("explain: " + (System.nanoTime() - t) / 1_000_000 + " ms\n" + String.join("\n----\n", plans));
+            raw.rollback();
+        } catch (Exception e) {
+            say("explain failed: " + e);
         }
     }
 
@@ -1192,6 +1261,10 @@ class SearchBenchRun {
                             say("profile search failed: " + e);
                             continue;
                         }
+                        if (o.refused()) {
+                            say("profile " + cls + ": refused (over the cap)");
+                            break;
+                        }
                         Map<String, Double> split = new LinkedHashMap<>(lastSplit);
                         split.put("totalMs", o.ms());
                         splits.add(split);
@@ -1250,8 +1323,15 @@ class SearchBenchRun {
             routes.put(cls, Jdbc.tx(ds, c -> {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("inScopePassages", ScopeDocs.passages(c, q.nodes(), 100_000_000));
-                m.put("wordsRoute", WordsLane.route(c, scope, WordsLane.MOST_SCOPE).name().toLowerCase());
-                m.put("meaningRoute", MeaningLane.route(c, scope, MeaningLane.MOST_EXACT).label);
+                KeywordSearch.Scope p = KeywordSearch.planned(c, scope, LibrarySearch.MOST_COUNTED);
+                if (LibrarySearch.tooWide(p)) {
+                    m.put("wordsRoute", "refused");
+                    m.put("meaningRoute", "refused");
+                } else {
+                    m.put("wordsRoute", WordsLane.route(p).name().toLowerCase());
+                    m.put("meaningRoute", MeaningLane.route(p).label);
+                    m.put("laneBudgetMs", LibrarySearch.budget(p, BUDGET_MS));
+                }
                 try {
                     m.put("coverKeys", ScopeDocs.cover(c, q.nodes()).keys());
                 } catch (ScopeDocs.TooFine e) {
@@ -1335,6 +1415,10 @@ class SearchBenchRun {
             for (int i = 0; i < nRecall; i++) {
                 Query q = query(cls, r);
                 KeywordSearch.Scope scope = read(c -> KeywordSearch.planned(c, new KeywordSearch.Scope(q.nodes(), null, null), LibrarySearch.MOST_COUNTED));
+                if (LibrarySearch.tooWide(scope)) {
+                    routeLabel = "refused";
+                    break;
+                }
                 MeaningLane.Route route = MeaningLane.route(scope);
                 routeLabel = route.label;
                 Set<Long> top = new HashSet<>(exact(q));
@@ -1350,6 +1434,10 @@ class SearchBenchRun {
             }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("route", routeLabel);
+            if ("refused".equals(routeLabel)) {
+                recall.put(cls, m);
+                continue;
+            }
             if ("exact".equals(routeLabel)) {
                 m.put("rerank400", Math.round(sum[0] / nRecall * 1000) / 1000.0);
                 m.put("rerank" + MeaningLane.RERANK, Math.round(sum[1] / nRecall * 1000) / 1000.0);
@@ -1401,6 +1489,13 @@ class SearchBenchRun {
         if (refused > 0) {
             m.put("refusedOverTheCap", refused);
         }
+        if (refused == os.size()) {                                 // the whole class is over a cap: refused, not timed
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("refused", refused);
+            out.put("why", past ? "as of a time, more than " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents"
+                    : "a carved scope of more than " + LibrarySearch.MOST_CARVED + " passages");
+            return out;
+        }
         m.put("meanHits", round(os.stream().mapToInt(Outcome::hits).average().orElse(0)));
         List<Double> dec = ok.stream().filter(o -> o.sealedHits() > 0).map(Outcome::decryptMs).toList();
         if (!dec.isEmpty()) {
@@ -1416,23 +1511,23 @@ class SearchBenchRun {
     }
 
     /**
-     * Each route forced in each class, its lane alone (unpadded), to find where it crosses 200 ms: words "scope" up to 1M passages in scope and
-     * "stop"; meaning "exact" up to 3M and "filtered". The thresholds (WordsLane.MOST_SCOPE, MeaningLane.MOST_EXACT) are set from it.
+     * Each route a class can reach, its lane alone (unpadded) and forced: words "scope" and meaning "exact" for a carved class (their time
+     * against its passages is the stated R2 limit, about 1 s per 700,000), words "stop" and meaning "unfiltered" for a reader of everything.
+     * A class over the cap is reported refused.
      */
     private Map<String, Object> sweep(ExecutorService pool, SplittableRandom r, int n) throws Exception {
         Map<String, Object> out = new LinkedHashMap<>();
         for (String cls : classes()) {
             Query probe = query(cls, r);
-            long inScope = Jdbc.tx(ds, c -> ScopeDocs.passages(c, probe.nodes(), 100_000_000));
+            KeywordSearch.Scope planned = read(c -> KeywordSearch.planned(c, new KeywordSearch.Scope(probe.nodes(), null, null), LibrarySearch.MOST_COUNTED));
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("inScopePassages", inScope);
-            List<String> forced = new ArrayList<>(List.of("words stop", "meaning filtered"));
-            if (inScope <= 1_000_000) {
-                forced.add("words scope");
+            m.put("inScopePassages", planned.everything() ? "every Library" : planned.passages());
+            if (LibrarySearch.tooWide(planned)) {
+                m.put("refused", "a carved scope of more than " + LibrarySearch.MOST_CARVED + " passages");
+                out.put(cls, m);
+                continue;
             }
-            if (inScope <= 3_000_000) {
-                forced.add("meaning exact");
-            }
+            List<String> forced = planned.everything() ? List.of("words stop", "meaning unfiltered") : List.of("words scope", "meaning exact");
             for (String route : forced) {
                 say("sweep " + cls + " " + route);
                 List<Future<Double>> fs = new ArrayList<>();
@@ -1447,7 +1542,7 @@ class SearchBenchRun {
                             case "words stop" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST);
                             case "words scope" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.SCOPE, KeywordSearch.MOST);
                             case "meaning exact" -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.EXACT, MeaningLane.RERANK);
-                            default -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.FILTERED, MeaningLane.RERANK);
+                            default -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
                         });
                         return (System.nanoTime() - t) / 1e6;
                     }));

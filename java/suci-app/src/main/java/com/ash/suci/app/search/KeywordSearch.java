@@ -47,13 +47,22 @@ final class KeywordSearch {
      * What to search: {@code validAt} and {@code knownAt} both null for now. {@code editions}, as of a time only: the Editions the reader would
      * have seen of the scope's documents ({@link #editions}), mapped once a search and shared by its lanes; null until mapped.
      */
-    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions, ScopeDocs.Cover cover, long passages) {
+    /**
+     * @param everything planned: the reader reads every Library of the installation whole, nothing denied, so nothing in the shared indexes is
+     *     hidden from them; only then may a lane use an index route (S11 search speed, R2 routes). Its passages are then not counted (0).
+     */
+    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions, ScopeDocs.Cover cover, long passages, boolean everything) {
         Scope(SubtreeScope nodes, Instant validAt, Instant knownAt) {
-            this(nodes, validAt, knownAt, null, null, -1);
+            this(nodes, validAt, knownAt, null, null, -1, false);
         }
 
         Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions) {
-            this(nodes, validAt, knownAt, editions, null, -1);
+            this(nodes, validAt, knownAt, editions, null, -1, false);
+        }
+
+        /** A scope carved from the installation: anything short of {@link #everything}. Planned scopes only. */
+        boolean carved() {
+            return !everything;
         }
 
         boolean now() {
@@ -61,7 +70,7 @@ final class KeywordSearch {
         }
 
         Scope withEditions(List<UUID> mapped) {
-            return new Scope(nodes, validAt, knownAt, List.copyOf(mapped), cover, passages);
+            return new Scope(nodes, validAt, knownAt, List.copyOf(mapped), cover, passages, everything);
         }
 
         /** Whether the search has planned the scope ({@link KeywordSearch#planned}): its cover, if it has one, and its passages are known. */
@@ -77,7 +86,7 @@ final class KeywordSearch {
      */
     static Scope planned(Connection c, Scope scope, long most) throws SQLException {
         if (scope.nodes().allowed().isEmpty()) {
-            return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), null, 0);
+            return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), null, 0, false);
         }
         PlanGuard.apply(c);
         ScopeDocs.Cover cover;
@@ -86,8 +95,23 @@ final class KeywordSearch {
         } catch (ScopeDocs.TooFine e) {
             cover = null;
         }
-        long passages = cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
-        return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), cover, passages);
+        boolean everything = cover != null && cover.whole() && everyLibrary(c, cover.partitions());
+        long passages = everything ? 0 : cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
+        return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), cover, passages, everything);
+    }
+
+    /**
+     * Whether these are all the Libraries there are. Reads the Libraries only (their own index): a reader missing one learns no more than that
+     * another Library exists, from getting the safe routes (LIMITS).
+     */
+    static boolean everyLibrary(Connection c, List<UUID> libraries) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT NOT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_type = 'LIBRARY' AND n.node_id <> ALL (?::uuid[]))")) {
+            ps.setString(1, ScopeDocs.uuids(libraries));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
     }
 
     /** @param cut more passages matched than were ranked */

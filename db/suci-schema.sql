@@ -52,6 +52,8 @@ CREATE INDEX library_nodes_path_gist ON library_nodes USING GIST (ltree_path);
 -- index, lossy on lquery, would also visit the pages of a denied sibling's subtree, so the cover's time would follow what is hidden there.
 CREATE INDEX library_nodes_parent ON library_nodes ((subpath(ltree_path, 0, nlevel(ltree_path) - 1))) WHERE nlevel(ltree_path) > 1;
 -- The same for the nodes that hold others only: a subtree taken whole is walked for its shelves without reading its documents.
+-- The Libraries alone: whether a reader's Libraries are all of them (only then may a search use the shared indexes, S11 search speed).
+CREATE INDEX library_nodes_libraries ON library_nodes (node_id) WHERE node_type = 'LIBRARY';
 CREATE INDEX library_nodes_parent_shelf ON library_nodes ((subpath(ltree_path, 0, nlevel(ltree_path) - 1)))
   WHERE nlevel(ltree_path) > 1 AND node_type <> 'VOLUME';
 
