@@ -308,57 +308,48 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 
 ## Search at scale (S11)
 - **What it is.** `suci-eval/bin/bench.sh --search` runs `SearchBenchRun` (suci-app test sources, beside the package-private search code; the S10 `Guard` and `Stats` are reused). Every timed search runs the real `LexStats.of`, `KeywordSearch.rank` (GIN on `lex`, frozen BM25), `KeywordSearch.nearest`, `Fuser.fuse` and `KeywordSearch.confirm` over JDBC, then opens sealed passages and cuts the snippet, as `LibrarySearch` does. Left out of the timed path: the Card lookup (`forReader`; the scopes are given as `SubtreeScope`s), the concept lane (no Tier 1 terms in the corpus), the audit line, and the query embedding (no worker was used, below).
-- **Machine (2026-12-21, 21:48–22:37 UTC).** 24 cores, 61 GB RAM (about 50 GB available at the start), other projects' containers running. A dedicated container of `suci-platform/postgres:17` (pgvector 1.0.0, pg_textsearch 1.6.1 loaded but not used by this code) with `shared_buffers` 12 GB, `maintenance_work_mem` 14 GB for the builds, data on the local NVMe. Client: one JVM, 8 client threads, Hikari pool of 40.
+- **Machine.** 24 cores, 61 GB RAM, other projects' containers running; a dedicated container of `suci-platform/postgres:17` (pgvector 1.0.0), data on the local NVMe. Client: one JVM, 8 client threads. First bench 2026-12-21 (`shared_buffers` 12 GB, `maintenance_work_mem` 14 GB). R2 bench 2026-12-22, 05:31–06:55 UTC (`shared_buffers` 12 GB, `maintenance_work_mem` 8 GB). **The R2 run shared the machine:** at its end the load average was 16, from other jobs' builds (four JVMs at 230–330% CPU). The load during the run was not recorded. Its 10M times are therefore an upper bound.
 - **Corpus.** 100,000 Editions of 80,000 documents (20,000 superseded) in 100 Wings × 10 Stacks, written by SQL as the S10 bench does (not through the publish API), published by `edition_events` so the real trigger and `reader_edition` decide what is current. Passages by COPY (text format) into `catalog_chunks`, `chunk_index` (current Editions only) and `chunk_vectors`: 80–160 seeded Zipfian pseudo-words of EN, FR or DE shape per passage, analysed by the real `Analyzer` (so `lex` holds real stems), 2,000 topic clusters correlated with Wing (70% of a passage's cluster is its Edition's, 20% another of its Wing's). Frozen statistics `bench-1` were built from the 1M passages and put in use. One Edition in ten has sealed passages (AES-GCM, `Envelope`).
 - **Vectors are synthetic.** The worker embeds about 8.5 passages/s, so none were embedded: each passage has a unit vector near its cluster's random centroid (noise, and one in five mixed 0.3 with another cluster), stored as `halfvec(384)`; queries are a centroid of a cluster in the reader's scope plus noise. **The query embedding time is not in these figures** (add one worker call per search).
-- **Sizes reached: 1M and 10M passages** (in `catalog_chunks`; `chunk_index` holds the current 80%). 3M was skipped to leave time for 10M. At 10M: database 65.7 GB (`catalog_chunks` 26.7 GB with 12.4 GB of passage text, `chunk_index` heap 8.3 GB, GIN 1.4 GB, HNSW 7.7 GB, `chunk_vectors` 9.2 GB). Load 711 s (14k passages/s with 14 writers), GIN build 397 s (one process), HNSW build 607 s, VACUUM ANALYZE 281 s. At 1M: 6.8 GB, HNSW 42 s, GIN 25 s. Free disk went from 408 GB to 330 GB at 10M; 426 GB after cleanup.
+- **Size: 10M passages** (in `catalog_chunks`; `chunk_index` holds the current 80%, 8M rows). R2 run: database 67.4 GB (`catalog_chunks` 26.7 GB with 12.4 GB of passage text, `chunk_index` heap 8.0 GB, GIN 1.5 GB, HNSW 7.7 GB, `chunk_vectors` 9.2 GB, `chunk_bits` 1.6 GB). Load 1,227 s (8,152 passages/s), GIN 456 s, HNSW 2,328 s, VACUUM ANALYZE 172 s; whole stage 81 minutes.
 - **Method.** Per scope class and mode, 120 searches by 8 clients after a warm-up; a cell whose first 40 had a median over 1 s stopped at 40 (n below). Words: `modes` lexical; meaning: vector; fused: both. "Over the timeout": a statement passed the 10 s `statement_timeout` the reader path sets, which the reader gets as an error. "cut": more than 5,000 matches, so the rarest terms chose the passages.
 
-**10M passages, "now" (p50 / p95 / p99)**
+**10M passages, R2 routes (2026-12-22): "now", p50 / p95 / p99**
 
-| Scope (in-scope passages) | Vector route taken | Words | Meaning | All fused |
-|---|---|---|---|---|
-| 0.1%: one Stack (8,000) | exact | 354 ms / 808 ms / 958 ms | **40 ms / 171 ms / 183 ms** | 350 ms / 752 ms / 1.1 s |
-| 10%: ten Wings (800,000) | filtered HNSW | 601 ms / 1.9 s / 3.3 s (46 of 120 cut) | 432 ms / 1.4 s / 2.4 s | 1.1 s / 2.3 s / 5.8 s (n=40) |
-| 90%: Library less ten Wings (7.2M) | filtered HNSW | 2.3 s / 4.0 s / 5.8 s (n=40, all cut) | 253 ms / 353 ms / 416 ms | 2.6 s / 3.6 s / 6.2 s (n=40) |
-| Whole Library (8M) | filtered HNSW (the filter keeps every row) | 1.0 s / 1.5 s / 2.7 s (n=40, all cut) | 185 ms / 258 ms / 281 ms | 1.3 s / 1.7 s / 2.1 s (n=40) |
-| DENY-heavy: Library less 150 Stacks (6.8M) | filtered HNSW | 39 of 40 over the timeout | 222 ms / 332 ms / 352 ms | 40 of 40 over the timeout |
-| Agent: five Wings less five Stacks (360,000) | filtered HNSW | 435 ms / 1.6 s / 2.3 s (1 over the timeout) | 243 ms / 507 ms / 763 ms | 700 ms / 2.3 s / 3.9 s |
+| Scope (passages in scope) | Routes, lane budget | Words lane | Meaning lane | Fused (search) | Late lanes (fused) |
+|---|---|---|---|---|---|
+| 0.1%: one Stack (8,000) | scope, exact; 0.5 s | 2.2 s / 2.8 s / 3.1 s | 704 ms / 985 ms / 1.4 s | 2.3 s / 2.9 s / 3.3 s (n=40) | 31 of 40 |
+| 10%: ten Wings (800,000) | words skipped, exact; 3 s | skipped (120 of 120) | 440 / 559 / 594 ms | 483 / 608 / 634 ms | 0 |
+| 90%: Library less ten Wings (7.2M) | refused | | | refused (120 of 120) | |
+| Every Library (8M) | stop, unfiltered; 0.5 s | 253 / 333 / 388 ms | 114 / 267 / 327 ms | 293 / 375 / 422 ms | 1 of 120 |
+| DENY-heavy: Library less 150 Stacks (6.8M) | refused | | | refused (120 of 120) | |
+| Agent: five Wings less five Stacks (360,000) | scope, exact; 3 s | 7.8 s / 9.9 s / 9.9 s | 522 ms / 1.4 s / 1.4 s | 7.9 s / 10.0 s / 10.0 s (n=10) | 10 of 10 |
 
-**10M, as of a past instant** (always exact SQL over `reader_edition`; n=16). 0.1%: words 699 / 770 ms, meaning 369 / 514 ms, fused 844 / 946 ms (p50 / p95). 10%: words 8 of 16 over the timeout (the rest p50 25 s), meaning 16 of 16 over it, fused 13 of 16 over it. Agent: words 12.2 / 25.2 s, meaning 2.2 / 2.5 s, fused 12.7 / 19.8 s. 90%, whole and DENY-heavy: refused, as designed (over 50,000 documents in scope).
+Lane columns are the lane's own statements in fused searches. Alone, by mode:
+- 0.1%: words p95 8.9 s (97 of 119 late), meaning p95 1.2 s.
+- 10%: meaning p95 6.3 s (n=40).
+- Every Library: words p95 317 ms, meaning p95 285 ms.
+- Agent: words p50 8.8 s (n=12, all late; 28 of 40 over the 10 s timeout), meaning p95 2.4 s.
 
-**1M passages, "now"** (p50 / p95; routes: exact for 0.1%, 10% and agent, filtered HNSW for the rest). 0.1%: words 15 / 52 ms, meaning 46 / 64 ms, fused 60 / 125 ms. 10%: 121 / 288 ms, 214 ms / 1.0 s, 332 ms / 1.5 s. 90%: 335 ms / 1.3 s, 264 / 347 ms, 785 ms / 1.8 s. Whole: 244 / 715 ms, 175 / 223 ms, 609 ms / 1.1 s. DENY-heavy: 3.9 / 13.2 s (n=40), 905 ms / 1.4 s, 5.5 / 15.3 s (n=40). Agent: 129 / 330 ms, 706 / 943 ms, 1.1 / 1.4 s. As of: 0.1% words 83 / 117 ms; 10% words 5.8 / 7.5 s; agent words 2.8 / 3.3 s.
+The words-skipped class answers by meaning only, with `wordsSkipped` in the answer. The refused classes get the one-sentence `under` error.
+- **Cover and count, p95:** one Stack 12 ms, agent 8 ms, 10% 99 ms, 90% 213 ms, DENY-heavy 374 ms (616 keys). The count runs to 2,000,001.
+- **As of a past instant** (n=16): 80 documents, fused p95 1.1 s. 480 documents, fused p95 3.8 s (words: 8 of 16 over the timeout). 2,000 documents: meaning and fused all over the 10 s timeout, words p95 9.4 s. 10% (8,000 documents) is refused.
+- **Recall@10 against exact search in scope** (8 queries a class): exact route 1.00 with re-rank 1,000 (0.925 to 1.0 with 400). Unfiltered HNSW for the reader of every Library: 0.475, 0.712 and 0.825 at `ef_search` 200, 400 and 800, under the 0.9 gate at every depth tried. At 1M it was 0.915 at 200.
+- **Leakage gate at 10M: not run.** Two copies of the 67 GB database take about 40 minutes before any probe, which does not fit the 45 minutes allowed. DENY-heavy is refused at 10M, so its probes would have to be redefined. The gate stands at 1M (below).
+- **Which R2 statements hold at 10M (on this shared machine).**
+  - **Hold:**
+    - Carved scopes over 2,000,000 passages are refused (90% and DENY-heavy).
+    - Over 400,000 passages the answer is by meaning only (10%: 120 of 120). Its fused p95 is 608 ms, within the 3 s budget.
+    - Re-ranked exact search keeps recall@10 at 1.0.
+  - **Do not hold:**
+    - **200 ms p95 for a carved reader up to about 30,000 passages:** one Stack (8,000) is 2.9 s fused p95.
+    - **200 ms p95 for the reader of every Library:** 375 ms fused p95.
+    - **"Words about 6 ms and meaning about 1 ms per 1,000 passages":** agent words took about 24 ms per 1,000 (8.8 s at 360,000). Meaning p50 is about 1.3 ms per 1,000, but p95 reaches 6.3 s at 800,000.
+    - **Recall of unfiltered HNSW at 10M:** 0.48 at `ef_search` 200.
+  - **Cause, not established.** The per-passage costs at 10M are 4 to 100 times the 1M ones, far beyond the size alone (8,000 passages of one Stack read in 2.2 s). That points to contention from the other jobs, or to cache misses on a database larger than the RAM. Repeating the run on a quiet machine with the plans recorded (`--profile`) is the next step.
 
-| | 0.1% | 10% | 90% | Whole | DENY-heavy | Agent |
-|---|---|---|---|---|---|---|
-| Recall@10 of the route taken against exact search in scope, 10M (8 queries each) | 1.00 (exact) | 0.86 | 0.54 | 0.74 | 0.56 | 0.79 |
-| The same at 1M (20 queries each) | 1.00 | 1.00 (exact) | 0.79 | 0.84 | 0.62 | 1.00 (exact) |
-
-- **Decrypting snippets.** For searches with sealed hits, opening them (AES-GCM, up to ten passages) took p50 0.09 ms, p95 0.21 ms, p99 0.69 ms at 10M (n=364). The data key's unwrap (`EditionKeys.open`) is not included.
-- **The R2 gate (search p95 under 200 ms at 10M for "now") is not met.** Only "meaning" in a 0.1% scope (exact route, 171 ms) is under it. Words and fused miss it in every class, by 4× to 20×, and DENY-heavy words do not finish in 10 s.
-- **Fable's conditions, both met.** (1) The whole-Library reader misses 200 ms p95 (meaning 258 ms, words 1.5 s, fused 1.7 s), so **the "unfiltered HNSW" route is needed**; today the whole Library goes through the filtered route with a filter that keeps every row, plus the 200,001-row count that chooses it. (2) **The GIN keyword path misses 200 ms p95** everywhere at 10M, so **the pg_textsearch proposal lane is needed.** The GIN proposal costs with the size of the whole Library, not of the scope: in a one-Stack scope of 8,000 passages words take p95 808 ms at 10M against 52 ms at 1M, because `lex @@` finds every match in the Library before the scope removes them (the timing residual already in "Search passages").
-- **Filtered HNSW recall falls with many denied subtrees and with size** (0.54–0.86 at 10M against 0.62–0.84 at 1M), with `ef_search 100`, `relaxed_order` and `max_scan_tuples 20000` as the code sets them. DENY-heavy scopes are the slowest for words (150 `NOT ltree <@` terms on every candidate row).
-- **As-of search is far outside 200 ms at 10M** beyond a few thousand documents; the 50,000-document cap stops the widest, but a 10% scope (8,000 documents) already passes the 10 s timeout.
-- **S11 speed (to be measured).** After the S11 speed phase 1 (`WordsLane`, `MeaningLane`, lanes side by side, padded lanes, the smaller confirm page, as-of mapped once and capped at 2,000 documents), the expected p95 at 10M, 8 clients, without the query embedding, is 60–120 ms fused for one Stack, 80–170 ms for the whole Library, and 120–320 ms in the agent, 10%, 90% and DENY-heavy classes (S11 search speed §10). The re-benchmark (`bench.sh --search`, 8 and 24 clients, route sweeps, recall at re-rank 400 and 1,000, as-of at 80, 480 and 2,000 documents) has not been run yet; the figures above are from before it. A short 1M sanity run of the new driver (8 clients, 60 searches a cell, with exact up to 1M passages then) gave fused p95: one Stack 62 ms, whole Library 312 ms (meaning 35 ms unfiltered, words 289 ms on "stop"), 10% 341 ms, agent 475 ms, 90% 2.0 s, and DENY-heavy over the 10 s timeout (words "stop" and the exact scan with 150 denials); as of 80, 480 and 2,000 documents fused p95 115, 252 and 928 ms. Those are a check that the driver runs, not the gate's figures.
-- **S11 speed 2 (1M sanity, 8 clients, 100 searches a cell, padding included, query embedding excluded; not the gate's figures).** Fused p95: one Stack 49 ms, 10% 176 ms, whole Library 127 ms, 90% 276 ms, agent 494 ms, DENY-heavy 1.5 s (96 of 100 searches had a late lane).
-- **S11 speed 2, fix round (1M, 8 clients, 100 searches a cell).**
-  - **Fused p95:** 90% 217 ms, agent 460 ms, DENY-heavy 1.3 s (91 searches of 100 had a late lane).
-    - Words: 90% 244 ms, agent 437 ms, DENY-heavy 1.4 s.
-    - Meaning: 42, 62 and 101 ms.
-  - **Words "stop" through the GIN bitmap alone** is no faster in DENY-heavy scopes: every match in the Library is read from the heap and filtered.
-  - **As of 2,000 documents,** with the documents mapped through the cover: fused p95 712 ms (2.5 s before).
-  - **Recall@10:**
-
-    | Scope | Route | Result |
-    |---|---|---|
-    | 90% | filtered | 0.925 / 0.975 / 0.975 at `ef_search` 200 / 400 / 800 |
-    | DENY-heavy | filtered | 0.98 / 0.985 / 0.985 at `ef_search` 200 / 400 / 800 |
-    | Agent | exact | 0.985 |
-  - Meaning p95 is 44 to 152 ms in every class: 90% 49 ms and DENY-heavy 111 ms, against 2.5 s before the cover.
-  - The cover and the passage count take 3 to 22 ms p95. The DENY-heavy cover has 652 keys.
-  - What misses is words on the "stop" route in thin or deny-heavy scopes: DENY-heavy words p95 1.8 s with 40 late lanes; agent 463 ms; 90% 344 ms. In the profile, each stop branch was planned as a walk of the Library's primary key filtered by `lex @@`, not through `GIN (lang_group, lex)`.
-  - As of 80, 480 and 2,000 documents, fused p95 was 138, 447 ms and 2.5 s.
-- **R2 search routes and stated limits (Fable's decision after the 1M leakage run; 10M to be measured).**
+**Before: the first S11 bench at 10M** (2026-12-21, before the R2 routes, the filtered HNSW route in use; fused p50 / p95). 0.1%: 350 / 752 ms. 10%: 1.1 / 2.3 s. 90%: 2.6 / 3.6 s. Whole Library: 1.3 / 1.7 s. DENY-heavy: 40 of 40 over the timeout. Agent: 700 ms / 2.3 s. Meaning lane p95 171 to 507 ms. Recall@10 of filtered HNSW 0.54 to 0.86.
+- **R2 search routes and stated limits (Fable's decision after the 1M leakage run; 10M above).**
   - **Routes.** The index routes (words "stop", unfiltered HNSW) run only when nothing in the index is hidden from the reader: every Library of the installation, whole, nothing denied. Every other scope is carved and takes only words "scope" and meaning "exact", which read the scope's own documents by key. The filtered HNSW route is gone.
   - **A reader missing one Library of several gets the carved routes.** Which routes ran shows in a search's time, so such a reader can tell that another Library exists, and nothing more: not its name, size or contents.
   - **Stated limits (Fable's ruling after the 1M figures below).** A reader with carve-outs gets 200 ms p95 up to about 30,000 passages in scope; beyond that, words take about 6 ms and meaning about 1 ms per 1,000 passages; over 400,000 the answer is by meaning only; over 2M it is refused.
@@ -392,4 +383,4 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
     - An earlier run in which world 0 was the original database (longer in the cache) showed it 3% slower than the copy on the same probe. That is why both worlds are now copies.
     - The bench reports both the median shift and the paired shift. The paired shift takes each sample's two worlds back to back, and averages the first-world-first and first-world-second halves so the order effect cancels.
   - **The reader of the whole Bank, with a hidden Library planted:** "stop and unfiltered" in the world without it, and "scope and exact" in the world with it. This is the stated limit above, measured.
-- **Not done here.** The real-API Editions; the 3M stage; the query embedding time; the K-S timing test with planted hidden near-duplicates; binary COPY (text COPY was used); the Card lookup, concept lane and audit line in the timed path. The bench database, container and its data were removed at the end.
+- **Not done here.** The real-API Editions; the 3M stage; the query embedding time; the leakage gate at 10M; a 10M run on a quiet machine; binary COPY (text COPY was used); the Card lookup, concept lane and audit line in the timed path. The bench database, container and its data were removed at the end.

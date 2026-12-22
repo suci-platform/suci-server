@@ -3,6 +3,13 @@
 
 ## Sprint 11
 
+- **10M re-benchmark with the R2 routes (`bench.sh --search`, 2026-12-22).** Figures and verdicts are in LIMITS, "Search at scale (S11)", which keeps the first bench as "before".
+  - **What holds:** the refusals over 2M passages (90%, DENY-heavy) and meaning-only over 400,000 (10%: fused p95 608 ms).
+  - **What does not hold:**
+    - 200 ms p95 for one Stack (2.9 s) and for the reader of every Library (375 ms).
+    - The per-passage word cost (agent words 8.8 s p50).
+    - Unfiltered HNSW recall@10 (0.48 at `ef_search` 200).
+  - The run shared the machine with other jobs' builds, so the cause is not established. The leakage gate was not run at 10M.
 - **R2 search limits (Fable's rulings on the 1M figures).**
   - A carved scope over 400,000 passages is answered by meaning only. The words lane is skipped by the scope's own passage count, never by the clock, and the answer says so in `wordsSkipped` (one sentence).
   - A carved scope over 20,000 passages (was 80,000) gets the 3 s lane budget. The 2,000,000-passage refusal stays.
