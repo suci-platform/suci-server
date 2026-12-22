@@ -27,8 +27,12 @@ import java.util.regex.Pattern;
  */
 final class MeaningLane {
 
-    /** A scope of up to this many passages is searched exactly over bits; past it the index chooses. The bench sets it (S11 speed §9). */
-    static final long MOST_EXACT = 1_000_000;
+    /**
+     * A scope of up to this many passages is searched exactly over bits; past it the index chooses. The design's first figure was about 1M; the
+     * 1M sanity bench's route sweep (8 clients) put the exact route at p95 123 ms for 80,000 passages and 1.0 s for 720,000, so it is 150,000
+     * until the 10M re-benchmark sets it (S11 speed §9).
+     */
+    static final long MOST_EXACT = 150_000;
     /** How many of the nearest by bits are ranked again by their full vector. */
     static final int RERANK = 1_000;
     static final int NEAREST = 100;
@@ -104,7 +108,7 @@ final class MeaningLane {
                         + " AND (i.window_to IS NULL OR i.window_to > now()) ORDER BY (i.embedding <#> ?::halfvec) + 0, i.chunk_id LIMIT " + NEAREST;
             }
             case UNFILTERED -> {
-                index(c, 100);
+                index(c, 200);
                 args.add(vector);
                 args.add(libraries(c, scope));
                 yield "SELECT chunk_id FROM (SELECT i.chunk_id, i.embedding <#> ?::halfvec AS far FROM chunk_index i WHERE i.library_id = ANY (?) AND i.model_id = "

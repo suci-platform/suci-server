@@ -423,7 +423,7 @@ class SearchBenchRun {
                     c.setAutoCommit(true);
                     CopyManager cm = c.unwrap(PGConnection.class).getCopyAPI();
                     MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                    StringBuilder chunks = new StringBuilder(), index = new StringBuilder(), vectors = new StringBuilder(), vec = new StringBuilder();
+                    StringBuilder chunks = new StringBuilder(), index = new StringBuilder(), vectors = new StringBuilder(), vec = new StringBuilder(), bits = new StringBuilder();
                     int rows = 0;
                     for (int card; (card = next.getAndIncrement()) < EDITIONS;) {
                         boolean now = card >= EDITIONS - VOLUMES;              // cards 0..19,999 are superseded
@@ -467,13 +467,16 @@ class SearchBenchRun {
                                 index.append(id).append('\t').append(library).append('\t').append(volumeNode[card % VOLUMES]).append('\t').append(cardNo[card])
                                         .append('\t').append(LANGS[l]).append('\t').append(lex).append('\t').append(terms.size()).append("\t\\N\t").append(MODEL)
                                         .append('\t').append(vec).append('\n');
+                                bits.append(volumeNode[card % VOLUMES]).append('\t').append(id).append('\t').append(MODEL).append('\t');
+                                bits(vec, bits);
+                                bits.append('\n');
                             }
                             if (++rows % 2_000 == 0) {
-                                flush(cm, chunks, index, vectors);
+                                flush(cm, chunks, index, vectors, bits);
                             }
                         }
                     }
-                    flush(cm, chunks, index, vectors);
+                    flush(cm, chunks, index, vectors, bits);
                 }
                 return null;
             }));
@@ -490,7 +493,27 @@ class SearchBenchRun {
         }
     }
 
-    private static void flush(CopyManager cm, StringBuilder chunks, StringBuilder index, StringBuilder vectors) throws Exception {
+    /** binary_quantize of the vector as written: 1 for a component above zero. */
+    static void bits(CharSequence vector, StringBuilder out) {
+        int start = 1;
+        for (int i = 1; i < vector.length(); i++) {
+            char ch = vector.charAt(i);
+            if (ch == ',' || ch == ']') {
+                boolean zero = true;
+                for (int k = start; k < i; k++) {
+                    char d = vector.charAt(k);
+                    if (d >= '1' && d <= '9') {
+                        zero = false;
+                        break;
+                    }
+                }
+                out.append(vector.charAt(start) != '-' && !zero ? '1' : '0');
+                start = i + 1;
+            }
+        }
+    }
+
+    private static void flush(CopyManager cm, StringBuilder chunks, StringBuilder index, StringBuilder vectors, StringBuilder bits) throws Exception {
         if (chunks.isEmpty()) {
             return;
         }
@@ -501,6 +524,10 @@ class SearchBenchRun {
                     new StringReader(index.toString()));
         }
         cm.copyIn("COPY chunk_vectors (chunk_id, model_id, embedding) FROM STDIN", new StringReader(vectors.toString()));
+        if (!bits.isEmpty()) {
+            cm.copyIn("COPY chunk_bits (volume_node_id, chunk_id, model_id, bits) FROM STDIN", new StringReader(bits.toString()));
+        }
+        bits.setLength(0);
         chunks.setLength(0);
         index.setLength(0);
         vectors.setLength(0);
@@ -567,12 +594,9 @@ class SearchBenchRun {
                     {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex)"},
                     {"hnswMs", "CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128) "
                             + "WHERE model_id = 'multilingual-e5-small'"},
-                    // as chunk_index_refresh keeps them: each document's passage count (the routes' input) and the passages' bits
+                    // as chunk_index_refresh keeps it: each document's passage count (the routes' input); the bits are copied with the passages
                     {"passagesPerDocumentMs", "UPDATE chunk_index_documents d SET passages = x.n FROM (SELECT volume_node_id, count(*)::int AS n FROM chunk_index "
                             + "GROUP BY volume_node_id) x WHERE d.volume_node_id = x.volume_node_id AND d.passages IS DISTINCT FROM x.n"},
-                    {"chunkBitsMs", "INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits) SELECT i.volume_node_id, i.chunk_id, i.model_id, "
-                            + "binary_quantize(i.embedding)::bit(384) FROM chunk_index i WHERE i.model_id IS NOT NULL "
-                            + "AND NOT EXISTS (SELECT 1 FROM chunk_bits b WHERE b.volume_node_id = i.volume_node_id AND b.chunk_id = i.chunk_id)"},
                     {"vacuumAnalyzeMs", "VACUUM (ANALYZE) chunk_index, chunk_bits, chunk_index_documents, catalog_chunks, chunk_vectors, catalog_cards, library_nodes"}};
             for (String[] d : ddl) {
                 say(d[0]);
