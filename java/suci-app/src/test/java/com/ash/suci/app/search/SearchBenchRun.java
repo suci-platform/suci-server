@@ -164,7 +164,11 @@ class SearchBenchRun {
                 load(have / EDITIONS, target / EDITIONS, st, have == 0);
                 have = target;
                 index(st);
-                measure(st);
+                if (a.containsKey("profile")) {
+                    profile(st);
+                } else {
+                    measure(st);
+                }
                 lastMinutes = minutes() - t0;
                 st.put("stageMinutes", Math.round(lastMinutes * 10) / 10.0);
                 st.put("freeGbAfter", Guard.freeBytes(scratch) >> 30);
@@ -718,7 +722,10 @@ class SearchBenchRun {
     static final int BUDGET_MS = 500;
 
     /** A lane's answer, its route and how long its statements took (unpadded). */
-    record Lane<T>(T value, String route, double ms) {
+    record Lane<T>(T value, String route, double ms, double padMs) {
+        Lane(T value, String route, double ms) {
+            this(value, route, ms, 0);
+        }
     }
 
     private Outcome search(Query q, String mode, boolean past, boolean embed) throws Exception {
@@ -732,6 +739,7 @@ class SearchBenchRun {
         KeywordSearch.Scope scope = past ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : asked;
         java.util.concurrent.FutureTask<Lane<List<Long>>> meaning = null;
         double[] embedMs = {-1};
+        long lanes0 = System.nanoTime();
         if (!mode.equals("words")) {
             meaning = new java.util.concurrent.FutureTask<>(() -> {
                 if (embed) {                                       // the real worker's time; the corpus's own vector is searched with
@@ -760,7 +768,19 @@ class SearchBenchRun {
         List<Fuser.Fused> ranked = Fuser.fuse(List.of(new Fuser.Ranking(2, w == null ? List.of() : w.value().hits().stream().map(Bm25.Hit::id).toList()),
                 new Fuser.Ranking(2, m == null ? List.of() : m.value()), new Fuser.Ranking(1, List.of())));
         long[] dec = new long[2];
+        long confirm0 = System.nanoTime();
         int hits = collect(ranked, scope, terms, dec);
+        if (profiling) {                                            // sequential searches only: the last one's split
+            Map<String, Double> split = new LinkedHashMap<>();
+            split.put("beforeLanesMs", (lanes0 - t0) / 1e6);
+            split.put("lanesWallMs", (confirm0 - lanes0) / 1e6);
+            split.put("wordsLaneMs", w == null ? -1 : w.ms());
+            split.put("wordsPadMs", w == null ? -1 : w.padMs());
+            split.put("meaningLaneMs", m == null ? -1 : m.ms());
+            split.put("meaningPadMs", m == null ? -1 : m.padMs());
+            split.put("confirmMs", (System.nanoTime() - confirm0) / 1e6);
+            lastSplit = split;
+        }
         return new Outcome((System.nanoTime() - t0) / 1e6, w == null ? -1 : w.ms(), m == null ? -1 : m.ms(), embedMs[0], w == null ? null : w.route(),
                 m == null ? null : m.route(), late, dec[0] / 1e6, (int) dec[1], hits, w != null && w.value().cut(), false, null);
     }
@@ -770,14 +790,15 @@ class SearchBenchRun {
         long[] t0 = new long[1];
         Lane<T> out = Jdbc.tx(ds, c -> {
             try (Statement st = c.createStatement()) {
-                st.execute("SET LOCAL statement_timeout = '10s'");
+                st.execute("SET LOCAL statement_timeout = '" + (profiling ? "60s" : "10s") + "'");   // a profile waits for the slowest plan
             }
             t0[0] = System.nanoTime();
             return work.run(c);
         });
         double ms = (System.nanoTime() - t0[0]) / 1e6;
+        long p = System.nanoTime();
         Pad.to(t0[0]);
-        return new Lane<>(out.value(), out.route(), ms);
+        return new Lane<>(out.value(), out.route(), ms, (System.nanoTime() - p) / 1e6);
     }
 
     /** LibrarySearch.collect: confirms a first page, then pages of 200, until 10 are shown, three at most from one Edition; opens sealed passages. */
@@ -821,6 +842,87 @@ class SearchBenchRun {
     }
 
     // ---------------------------------------------------------------------------------------------------------------------------- measure
+
+    private volatile boolean profiling;
+    private volatile Map<String, Double> lastSplit;
+
+    /**
+     * S11 speed step 0: the time split of single searches (no other load) in the wide classes, and, with auto_explain on for the database, the
+     * plan and duration of every statement each sends (in the server's log, after a marker statement naming the search). Two passes: durations
+     * only (auto_explain without ANALYZE, so the split is not slowed), then ANALYZE and BUFFERS for the plans. {@code --profile N} searches a
+     * class and mode; {@code --profile-classes} which classes.
+     */
+    private void profile(Map<String, Object> st) throws Exception {
+        int n = num("profile", 10);
+        List<String> classes = List.of(opt("profile-classes", "whole,90%,deny-heavy").split(","));
+        SplittableRandom r = new SplittableRandom(7);
+        profiling = true;
+        for (String cls : classes) {                                // warm the JVM and caches, not counted
+            for (int i = 0; i < 2; i++) {
+                try {
+                    search(query(cls, r), "fused", false, false);
+                } catch (Exception e) {
+                    say("warm-up search failed: " + e);
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String pass : List.of("durations", "plans")) {
+            String db = dbName;
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                s.execute("LOAD 'auto_explain'");
+                s.execute("ALTER DATABASE " + db + " SET session_preload_libraries = 'auto_explain'");
+                s.execute("ALTER DATABASE " + db + " SET auto_explain.log_min_duration = 0");
+                s.execute("ALTER DATABASE " + db + " SET auto_explain.log_analyze = " + pass.equals("plans"));
+                s.execute("ALTER DATABASE " + db + " SET auto_explain.log_buffers = " + pass.equals("plans"));
+                s.execute("ALTER DATABASE " + db + " SET auto_explain.log_nested_statements = on");
+            }
+            ds.close();                                             // new connections take the settings
+            ds = Database.open(new SuciConfig.Database(url, opt("db-user", "postgres"), opt("db-password", "t"), 40), "bench");
+            Map<String, Object> passOut = new LinkedHashMap<>();
+            out.put(pass, passOut);
+            SplittableRandom rp = new SplittableRandom(13);
+            for (String cls : classes) {
+                for (String mode : MODES) {
+                    List<Map<String, Double>> splits = new ArrayList<>();
+                    for (int i = 0; i < (pass.equals("plans") ? 2 : n); i++) {
+                        Query q = query(cls, rp);
+                        Jdbc.tx(ds, c -> {
+                            try (Statement s = c.createStatement()) {
+                                s.execute("SELECT 'suci-profile " + pass + " " + cls + " " + mode + " " + q.hashCode() + "'");
+                            }
+                            return null;
+                        });
+                        lastSplit = null;
+                        Outcome o;
+                        try {
+                            o = search(q, mode, false, false);
+                        } catch (Exception e) {
+                            say("profile search failed: " + e);
+                            continue;
+                        }
+                        Map<String, Double> split = new LinkedHashMap<>(lastSplit);
+                        split.put("totalMs", o.ms());
+                        splits.add(split);
+                    }
+                    Map<String, Object> med = new LinkedHashMap<>();
+                    if (splits.isEmpty()) {
+                        continue;
+                    }
+                    for (String k : splits.getFirst().keySet()) {
+                        med.put(k, round(splits.stream().mapToDouble(x -> x.get(k)).sorted().toArray()[splits.size() / 2]));
+                    }
+                    ((Map<String, Object>) passOut.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, Map.of("medians", med, "n", splits.size()));
+                    say("profile " + pass + " " + cls + " " + mode + " " + med);
+                }
+            }
+        }
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.execute("ALTER DATABASE " + dbName + " RESET ALL");
+        }
+        profiling = false;
+        st.put("profile", out);
+    }
 
     /** The as-of classes, by documents in scope: 1, 6 and 25 Stacks of 80 documents (the cap is 2,000); the 10% class is refused. */
     static final List<String> AS_OF_CLASSES = List.of("asof-80-docs", "asof-480-docs", "asof-2000-docs", "10%");
