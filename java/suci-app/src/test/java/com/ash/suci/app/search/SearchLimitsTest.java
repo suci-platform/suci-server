@@ -12,8 +12,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The stated R2 limits (S11 search speed; LIMITS): a carved scope up to 80,000 passages has the usual lane budget, a larger one 3 s, and one
- * over 2,000,000 is refused; a reader of every Library whole is neither, whatever the installation's size; the past has its own cap.
+ * The stated R2 limits (S11 search speed; LIMITS): a carved scope up to 20,000 passages has the usual lane budget, a larger one 3 s; over
+ * 400,000 its words lane is skipped; over 2,000,000 it is refused; a reader of every Library whole is neither, whatever the installation's size; the past has its own cap.
  */
 class SearchLimitsTest {
 
@@ -25,8 +25,8 @@ class SearchLimitsTest {
 
     @Test
     void aCarvedScopeHasTheUsualBudgetThenThreeSecondsThenIsRefused() {
-        assertEquals(500, LibrarySearch.budget(planned(80_000, false), 500));
-        assertEquals(3_000, LibrarySearch.budget(planned(80_001, false), 500));
+        assertEquals(500, LibrarySearch.budget(planned(20_000, false), 500));
+        assertEquals(3_000, LibrarySearch.budget(planned(20_001, false), 500));
         assertEquals(3_000, LibrarySearch.budget(planned(2_000_000, false), 500));
         assertFalse(LibrarySearch.tooWide(planned(2_000_000, false)));
         assertTrue(LibrarySearch.tooWide(planned(2_000_001, false)));
@@ -34,7 +34,16 @@ class SearchLimitsTest {
     }
 
     @Test
+    void wordsAreSkippedOverFourHundredThousandPassagesByTheScopesSizeAlone() {
+        assertFalse(LibrarySearch.wordsSkipped(planned(400_000, false)));
+        assertTrue(LibrarySearch.wordsSkipped(planned(400_001, false)));
+        assertFalse(LibrarySearch.wordsSkipped(planned(0, true)), "a reader of every Library takes the index route");
+        assertEquals(1, LibrarySearch.WORDS_SKIPPED.split("[.!?] ").length, "one sentence");
+    }
+
+    @Test
     void aReaderOfEverythingIsNeitherRefusedNorGivenTheLongerBudget() {
+        assertFalse(LibrarySearch.wordsSkipped(planned(0, true)));
         assertFalse(LibrarySearch.tooWide(planned(0, true)));
         assertEquals(500, LibrarySearch.budget(planned(0, true), 500));
     }

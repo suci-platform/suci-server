@@ -249,6 +249,19 @@ class SearchRoutesLeakageTest {
      */
     static final double MAX_SHIFT_MILLIS = 0.5, MAX_SHIFT_SHARE = 0.02;
 
+    /**
+     * The order-balanced paired shift (second world less first, µs as the times): each sample's two worlds ran back to back, the first world
+     * first in even samples and second in odd ones; the median difference of each half, averaged, so the order effect cancels.
+     */
+    static double paired(double[][] t) {
+        int n = t[0].length;
+        double[] firstFirst = new double[(n + 1) / 2], secondFirst = new double[n / 2];
+        for (int i = 0; i < n; i++) {
+            (i % 2 == 0 ? firstFirst : secondFirst)[i / 2] = t[1][i] - t[0][i];
+        }
+        return (median(firstFirst) + median(secondFirst)) / 2;
+    }
+
     /** The self-control: K-S D of one world's even samples against its odd ones. */
     static double noise(double[] t) {
         List<Double> a = new ArrayList<>(), b = new ArrayList<>();
@@ -403,13 +416,14 @@ class SearchRoutesLeakageTest {
             double d = LeakageV5ServerTest.ksD(Arrays.stream(s.times[0]).map(SearchRoutesLeakageTest::steps).toArray(),
                     Arrays.stream(s.times[1]).map(SearchRoutesLeakageTest::steps).toArray());
             double same = noise(s.times[0]);
-            double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3;
+            double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3, paired = paired(s.times) / 1e3;
             double gate = Math.max(MAX_SHIFT_MILLIS, MAX_SHIFT_SHARE * median(s.times[0]) / 1e3);
             String summary = "K-S " + p.name() + ": n = " + SAMPLES
                     + " a world, unpadded D = " + Math.round(raw * 1000) / 1000.0 + ", padded D = " + Math.round(d * 1000) / 1000.0 + ", medians "
-                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms, gate " + Math.round(gate * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
+                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (median shift " + Math.round(shift * 100) / 100.0 + " ms, paired shift " + Math.round(paired * 100) / 100.0 + " ms, gate "
+                    + Math.round(gate * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
             System.out.println(summary);
-            if (shift >= gate) {
+            if (Math.abs(paired) > gate) {                             // Fable: the order-balanced paired shift, two-sided
                 findings.add(summary);
             }
         }

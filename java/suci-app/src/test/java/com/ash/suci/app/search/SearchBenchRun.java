@@ -751,6 +751,7 @@ class SearchBenchRun {
             return new Outcome((System.nanoTime() - t0) / 1e6, -1, -1, -1, null, null, 0, 0, 0, 0, false, true, null);
         }
         int laneBudget = LibrarySearch.budget(scope, BUDGET_MS);
+        boolean skipWords = LibrarySearch.wordsSkipped(scope);       // as LibrarySearch: over 400,000 passages, by meaning only
         java.util.concurrent.FutureTask<Lane<List<Long>>> meaning = null;
         double[] embedMs = {-1};
         long lanes0 = System.nanoTime();
@@ -769,7 +770,7 @@ class SearchBenchRun {
             Thread.ofVirtual().start(meaning);
         }
         java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
-        if (!mode.equals("meaning")) {
+        if (!mode.equals("meaning") && !skipWords) {
             words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
                 WordsLane.Route route = WordsLane.route(scope);
                 return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
@@ -796,7 +797,7 @@ class SearchBenchRun {
             split.put("confirmMs", (System.nanoTime() - confirm0) / 1e6);
             lastSplit = split;
         }
-        return new Outcome((System.nanoTime() - t0) / 1e6, w == null ? -1 : w.ms(), m == null ? -1 : m.ms(), embedMs[0], w == null ? null : w.route(),
+        return new Outcome((System.nanoTime() - t0) / 1e6, w == null ? -1 : w.ms(), m == null ? -1 : m.ms(), embedMs[0], w == null ? (skipWords && !mode.equals("meaning") ? "skipped" : null) : w.route(),
                 m == null ? null : m.route(), late, dec[0] / 1e6, (int) dec[1], hits, w != null && w.value().cut(), false, null);
     }
 
@@ -1047,11 +1048,10 @@ class SearchBenchRun {
                 (i % 2 == 0 ? firstFirst : secondFirst)[i / 2] = times[1][i] - times[0][i];
             }
             double paired = (median(firstFirst) + median(secondFirst)) / 2, order = (median(firstFirst) - median(secondFirst)) / 2;
-            // Fable (R2): the same, non-empty answers, and the medians within max(0.5 ms, 2%); D and the self-control are reported
+            // Fable: gated on the paired shift, two-sided; the raw median shift is reported beside it
             String verdict = overTime[0] + overTime[1] > 0 ? "FAIL (over the timeout: " + overTime[0] + " in the first world, " + overTime[1] + " in the second)"
                     : !differences.isEmpty() ? "FAIL (answers differ)" : first.isEmpty() ? "FAIL (empty answer)"
-                    : shift < gate ? "pass" : Math.abs(paired) < gate ? "pass paired (median shift " + round(shift) + " ms, paired " + round(paired) + " ms, gate "
-                    + round(gate) + " ms)" : "FAIL (shift " + round(shift) + " ms, paired " + round(paired) + " ms, gate " + round(gate) + " ms)";
+                    : Math.abs(paired) <= gate ? "pass" : "FAIL (paired shift " + round(paired) + " ms, median shift " + round(shift) + " ms, gate " + round(gate) + " ms)";
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("gateMs", round(gate));
             m.put("n", n);
@@ -1328,7 +1328,7 @@ class SearchBenchRun {
                     m.put("wordsRoute", "refused");
                     m.put("meaningRoute", "refused");
                 } else {
-                    m.put("wordsRoute", WordsLane.route(p).name().toLowerCase());
+                    m.put("wordsRoute", LibrarySearch.wordsSkipped(p) ? "skipped (over " + LibrarySearch.MOST_WORDS + " passages)" : WordsLane.route(p).name().toLowerCase());
                     m.put("meaningRoute", MeaningLane.route(p).label);
                     m.put("laneBudgetMs", LibrarySearch.budget(p, BUDGET_MS));
                 }
@@ -1468,7 +1468,11 @@ class SearchBenchRun {
         List<Outcome> ok = os.stream().filter(o -> !o.refused() && o.failed() == null).toList();
         Map<String, Object> m = new LinkedHashMap<>(Stats.of(ok.stream().map(Outcome::ms).toList()));
         if (!mode.equals("meaning")) {
-            m.put("wordsLane", Stats.of(ok.stream().map(Outcome::wordsMs).toList()));
+            m.put("wordsLane", Stats.of(ok.stream().map(Outcome::wordsMs).filter(x -> x >= 0).toList()));
+            long skipped = ok.stream().filter(o -> "skipped".equals(o.wordsRoute())).count();
+            if (skipped > 0) {
+                m.put("wordsSkipped", skipped + " of " + ok.size() + ": a carved scope over " + LibrarySearch.MOST_WORDS + " passages is answered by meaning only");
+            }
             m.put("wordsRoutes", counts(ok.stream().map(Outcome::wordsRoute).toList()));
             m.put("wordsCut", ok.stream().filter(Outcome::cut).count());
         }

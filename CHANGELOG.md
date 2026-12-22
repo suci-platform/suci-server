@@ -3,6 +3,12 @@
 
 ## Sprint 11
 
+- **R2 search limits (Fable's rulings on the 1M figures).**
+  - A carved scope over 400,000 passages is answered by meaning only. The words lane is skipped by the scope's own passage count, never by the clock, and the answer says so in `wordsSkipped` (one sentence).
+  - A carved scope over 20,000 passages (was 80,000) gets the 3 s lane budget. The 2,000,000-passage refusal stays.
+  - The leakage gate (the test and `--leakage`) is the order-balanced paired shift, two-sided, within max(0.5 ms, 2%), with the raw median shift reported beside it.
+  - `bench.sh --search` reports words-skipped classes (`wordsRoute` "skipped", `wordsSkipped` per cell).
+  - LIMITS states: 200 ms p95 up to about 30,000 passages; beyond that, words about 6 ms and meaning about 1 ms per 1,000 passages; meaning only over 400,000; refused over 2M.
 - **Search routes for R2 (Fable's decisions after the 1M leakage run).**
   - The index routes (words "stop" through the GIN bitmap, meaning by unfiltered HNSW) run only when nothing in the index is hidden from the reader: every Library of the installation, whole, with nothing denied (`KeywordSearch.Scope.everything`, read from the Libraries alone by a new partial index `library_nodes_libraries`). A lane refuses them for any other scope.
   - Every other scope is carved and uses only the routes that read nothing outside it: words "scope" and meaning "exact", whatever its size. The filtered HNSW route is deleted (it gave slow or empty answers under hidden near-duplicates).

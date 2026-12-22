@@ -65,10 +65,12 @@ public class LibrarySearch {
     static final int SNIPPET = 320, AT_ONCE = 4, PAGE = 200;
     /**
      * A carved scope (anything short of every Library whole) is searched by the routes that read only what is in it, whose time grows with it:
-     * up to {@link #SMALL_CARVED} passages a lane has the usual budget, above it {@link #LARGE_LANE_BUDGET_MILLIS}, and above
+     * up to {@link #SMALL_CARVED} passages a lane has the usual budget, above it {@link #LARGE_LANE_BUDGET_MILLIS}; above
+     * {@link #MOST_WORDS} the words lane is skipped (decided by the scope's own passages, never by the clock) and the answer says so; above
      * {@link #MOST_CARVED} the search is refused (S11 search speed, R2 routes; LIMITS).
      */
-    static final long SMALL_CARVED = 80_000, MOST_CARVED = 2_000_000;
+    static final long SMALL_CARVED = 20_000, MOST_WORDS = 400_000, MOST_CARVED = 2_000_000;
+    static final String WORDS_SKIPPED = "Words were not searched because the scope has more than 400,000 passages: narrow it with under to search by words.";
     static final int LARGE_LANE_BUDGET_MILLIS = 3_000;
     /** A scope's passages are counted up to the refusal bound. */
     static final long MOST_COUNTED = MOST_CARVED;
@@ -180,6 +182,7 @@ public class LibrarySearch {
         boolean truncated = false;
         String model = null;
         List<String> late = new ArrayList<>();
+        String wordsSkipped = null;
         if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
             KeywordSearch.Scope asked = new KeywordSearch.Scope(nodes.get(), asOf ? validAt : null, asOf ? knownAt : null);
             if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
@@ -201,7 +204,12 @@ public class LibrarySearch {
                 Optional<String> vector = vectors.of(query, m);
                 return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id())), m.id());
             }) : null;
-            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
+            boolean skipWords = modes.contains(WORDS) && wordsSkipped(scope);
+            if (skipWords) {
+                detail.put("wordsSkipped", true);
+                wordsSkipped = WORDS_SKIPPED;
+            }
+            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
                     : null;
             Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             AtomicBoolean conceptsCut = new AtomicBoolean();
@@ -243,6 +251,9 @@ public class LibrarySearch {
         out.put("knownAt", knownAt.toString());
         out.put("statsVersion", stats.values().iterator().next().version());
         out.put("embedModel", model);                                 // null: searched by words alone
+        if (wordsSkipped != null) {                                   // a carved scope too wide for words: answered by meaning only
+            out.put("wordsSkipped", wordsSkipped);
+        }
         if (!late.isEmpty()) {                                        // a lane past its budget was left out, and is named
             out.put("late", late);
             detail.put("late", late);
@@ -251,6 +262,11 @@ public class LibrarySearch {
         detail.put("truncated", truncated);
         write(who, reader, target, "ALLOWED", detail);
         return out;
+    }
+
+    /** A carved search of now over {@link #MOST_WORDS} passages: its words lane is skipped, by the scope's size alone. */
+    static boolean wordsSkipped(KeywordSearch.Scope scope) {
+        return scope.now() && scope.planned() && scope.carved() && scope.passages() > MOST_WORDS;
     }
 
     /** A carved search of now over {@link #MOST_CARVED} passages: refused. */

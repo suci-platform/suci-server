@@ -361,11 +361,14 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
 - **R2 search routes and stated limits (Fable's decision after the 1M leakage run; 10M to be measured).**
   - **Routes.** The index routes (words "stop", unfiltered HNSW) run only when nothing in the index is hidden from the reader: every Library of the installation, whole, nothing denied. Every other scope is carved and takes only words "scope" and meaning "exact", which read the scope's own documents by key. The filtered HNSW route is gone.
   - **A reader missing one Library of several gets the carved routes.** Which routes ran shows in a search's time, so such a reader can tell that another Library exists, and nothing more: not its name, size or contents.
-  - **Stated limits.**
-    - 200 ms p95 applies to the reader of every Library and to carved scopes up to about 80,000 passages.
-    - A larger carved scope takes about 1 s per 700,000 passages; its lanes have a 3 s budget.
-    - A carved scope over 2,000,000 passages is refused: "This search covers more than 2,000,000 passages you may read: narrow it with under."
+  - **Stated limits (Fable's ruling after the 1M figures below).** A reader with carve-outs gets 200 ms p95 up to about 30,000 passages in scope; beyond that, words take about 6 ms and meaning about 1 ms per 1,000 passages; over 400,000 the answer is by meaning only; over 2M it is refused.
+    - A carved scope over 20,000 passages has a 3 s lane budget.
+    - Over 400,000 passages the words lane is not run, decided by the scope's own passage count and never by the clock. The answer carries `wordsSkipped`, one sentence telling the reader to narrow the search with `under`.
+    - Over 2,000,000 passages the search is refused: "This search covers more than 2,000,000 passages you may read: narrow it with under."
+    - The reader of every Library is not carved: 200 ms p95 through the index routes.
   - **Measured at 1M (2026-12-22, 8 clients, 100 searches a cell (40 for the slow cells), padding included, query embedding excluded).**
+
+    These figures were taken before the ruling: lane budgets were then 3 s from 80,000 passages, and words ran at every size.
 
     | Scope (passages) | Routes | Lane budget | Words p95 | Meaning p95 | Fused p95 | Searches with a late lane |
     |---|---|---|---|---|---|---|
@@ -377,14 +380,14 @@ Shredding an Edition drops every graph of its card (the Edition graph, Domain KG
     | Every Library (800,000) | stop, unfiltered | 0.5 s | 100 ms | 14 ms | 139 ms | 0 |
 
     Lane times are the lane's statements alone; the p95 columns for words and meaning are the lane's.
-  - **Meaning meets the stated limits; words do not.** Meaning "exact" costs about 1.1 µs a passage (80,000: 76 ms; 720,000: 0.8 s). Words "scope" costs about 5 to 7 µs a passage under 8 clients, because it reads every row of the scope's documents and tests `lex @@` on each. At 80,000 passages it misses the 500 ms budget in about half the searches. Above about 450,000 passages it misses the 3 s budget, and the search answers by meaning alone, naming words in `late`. Reaching the stated limits for words needs an index keyed by document and term, so that a carved scope reads only its own documents' postings. That is a design decision for Fable; this round does not make it.
+  - **Why the limits are where they are.** Meaning "exact" costs about 1.1 µs a passage (80,000: 76 ms; 720,000: 0.8 s). Words "scope" costs about 5 to 7 µs a passage under 8 clients, because it reads every row of the scope's documents and tests `lex @@` on each (36,000: 182 ms; 80,000: 540 ms; 720,000: 3.8 s). Faster words in wide carved scopes would need an index keyed by document and term; that is not in R2.
   - **Other 1M figures.**
     - The cover and count (p95) take 25 ms for 90% and 40 ms for DENY-heavy (652 keys).
     - Recall@10 against exact search in scope: exact route with re-rank 1,000 gives 0.975 to 1.0; unfiltered HNSW for the reader of every Library gives 0.915 at `ef_search` 200 and 0.965 at 400.
     - As of 2,000 documents, fused p95 is 715 ms.
   - **Leakage gate at 1M** (`--leakage 120`, the 10,000-passage plants; the whole run took 26 minutes, including the load). Both worlds are fresh copies (FILE_COPY) of one database, and the plants go into one of them. The routes timed are every route a carved reader can reach: the cover, words "scope" and meaning "exact". Three readers were timed: 10% against a hidden Library in its partition; DENY-heavy and agent against a denied Stack with 10,000 passages and 10,000 documents.
     - All 9 probes gave identical, non-empty answers in both worlds.
-    - 8 of 9 met the median-shift gate, max(0.5 ms, 2%). The 10% words probe did not on the raw medians (424 against 409 ms, gate 8.5 ms). It passed on the order-balanced paired shift (−5.9 ms), with the planted world the faster.
+    - The gate (Fable's ruling): the order-balanced paired shift, two-sided, within max(0.5 ms, 2%). All 9 probes passed. On the raw median, which is reported beside it, 8 of 9 were within the gate. The exception was 10% words: 424 against 409 ms, gate 8.5 ms, paired shift −5.9 ms, with the planted world the faster.
     - Largest shifts: DENY-heavy words 2,227 / 2,196 ms (gate 45 ms), DENY-heavy meaning 568 / 573 ms (gate 11 ms).
     - An earlier run in which world 0 was the original database (longer in the cache) showed it 3% slower than the copy on the same probe. That is why both worlds are now copies.
     - The bench reports both the median shift and the paired shift. The paired shift takes each sample's two worlds back to back, and averages the first-world-first and first-world-second halves so the order effect cancels.
