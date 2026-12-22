@@ -18,6 +18,8 @@ CREATE SCHEMA suci;
 SET LOCAL search_path = suci;
 CREATE EXTENSION ltree SCHEMA suci;
 CREATE EXTENSION vector SCHEMA suci;
+-- btree_gin (contrib, like ltree): the keyword index leads with the passage's language group, so a search reads one language's matches only.
+CREATE EXTENSION btree_gin SCHEMA suci;
 -- pg_textsearch (Sprint 11) is created where the server loaded it at start (suci-platform/postgres does), but search does not use it: its scores
 -- and its top-k pruning count rows a reader cannot see (S11 search speed §5). Keyword search uses the GIN index and frozen statistics.
 DO $$ BEGIN
@@ -891,9 +893,15 @@ CREATE TABLE chunk_index (
   lex            TSVECTOR NOT NULL DEFAULT '',
   lex_length     INT NOT NULL DEFAULT 0,
   window_to      TIMESTAMPTZ,                         -- the first instant at which what readers see of the document may change
+  -- scope keys (S11 search speed §4): a reader's scope is tested as a hash probe on these, never by joining the tree. Set by the refresh and
+  -- by a move (chunk_index_rekey); the wing is the node at depth 2 above the document (the Library if there is none), the shelf its parent.
+  wing_node_id   UUID NOT NULL,
+  shelf_node_id  UUID NOT NULL,
+  -- the language whose terms the passage has (Analyzer.group): its own if it has a stemmer, else und
+  lang_group     TEXT NOT NULL GENERATED ALWAYS AS (CASE WHEN lang IN ('en', 'fr', 'de') THEN lang ELSE 'und' END) STORED,
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
-CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex);
+CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
@@ -909,16 +917,73 @@ ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec(3
 CREATE TABLE chunk_index_documents (
   volume_node_id UUID PRIMARY KEY REFERENCES library_nodes(node_id),
   next_at        TIMESTAMPTZ,
-  passages       INT NOT NULL DEFAULT 0 CHECK (passages >= 0));
+  passages       INT NOT NULL DEFAULT 0 CHECK (passages >= 0),
+  -- the document's scope keys, as on its rows: a scope's passages are summed by key, without reading the tree (null until the first refresh)
+  library_id     UUID,
+  wing_node_id   UUID,
+  shelf_node_id  UUID);
 CREATE INDEX chunk_index_documents_due ON chunk_index_documents (next_at) WHERE next_at IS NOT NULL;
+CREATE INDEX chunk_index_documents_library ON chunk_index_documents (library_id) WHERE passages > 0;
+CREATE INDEX chunk_index_documents_wing ON chunk_index_documents (wing_node_id) WHERE passages > 0;
+CREATE INDEX chunk_index_documents_shelf ON chunk_index_documents (shelf_node_id) WHERE passages > 0;
+
+-- A document's scope keys from where it sits now: its Library, the node at depth 2 above it (the Library if there is none), its parent.
+CREATE FUNCTION chunk_index_keys(volume UUID, OUT library UUID, OUT wing UUID, OUT shelf UUID) LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT l.node_id, w.node_id, s.node_id FROM library_nodes n
+    JOIN library_nodes l ON l.ltree_path = subpath(n.ltree_path, 0, 1)
+    JOIN library_nodes w ON w.ltree_path = subpath(n.ltree_path, 0, GREATEST(1, LEAST(2, nlevel(n.ltree_path) - 1)))
+    JOIN library_nodes s ON s.ltree_path = subpath(n.ltree_path, 0, GREATEST(1, nlevel(n.ltree_path) - 1))
+   WHERE n.node_id = volume
+$$;
+
+-- A passage written without its scope keys (a bulk load, a test) gets them from where its document sits; the refresh gives them itself.
+CREATE FUNCTION chunk_index_keys_fill() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE k RECORD;
+BEGIN
+  SELECT * INTO k FROM chunk_index_keys(NEW.volume_node_id);
+  NEW.wing_node_id := COALESCE(NEW.wing_node_id, k.wing);
+  NEW.shelf_node_id := COALESCE(NEW.shelf_node_id, k.shelf);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER chunk_index_keys_fill BEFORE INSERT ON chunk_index FOR EACH ROW WHEN (NEW.wing_node_id IS NULL OR NEW.shelf_node_id IS NULL)
+  EXECUTE FUNCTION chunk_index_keys_fill();
+
+-- Sets a document's scope keys, on its row here and on its passages, to where it sits now; holds the document's lock, so a refresh waits for
+-- the move that called it and then sees where the document went. Returns how many passages it changed.
+CREATE FUNCTION chunk_index_rekey(volume UUID) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE k RECORD; n INT;
+BEGIN
+  INSERT INTO chunk_index_documents AS d (volume_node_id) VALUES (volume) ON CONFLICT (volume_node_id) DO UPDATE SET next_at = d.next_at;
+  SELECT * INTO k FROM chunk_index_keys(volume);
+  UPDATE chunk_index_documents d SET library_id = k.library, wing_node_id = k.wing, shelf_node_id = k.shelf WHERE d.volume_node_id = volume
+     AND (d.library_id, d.wing_node_id, d.shelf_node_id) IS DISTINCT FROM (k.library, k.wing, k.shelf);
+  UPDATE chunk_index i SET wing_node_id = k.wing, shelf_node_id = k.shelf WHERE i.volume_node_id = volume
+     AND (i.wing_node_id, i.shelf_node_id) IS DISTINCT FROM (k.wing, k.shelf);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+
+-- After a move: the scope keys of every document under the node's new place, in document order (the order refreshes lock in).
+CREATE FUNCTION chunk_index_rekey_under(node UUID) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE v UUID; n INT := 0;
+BEGIN
+  FOR v IN SELECT d.node_id FROM library_nodes o JOIN library_nodes d ON d.ltree_path <@ o.ltree_path AND d.node_type = 'VOLUME' WHERE o.node_id = node
+            ORDER BY d.node_id LOOP
+    n := n + chunk_index_rekey(v);
+  END LOOP;
+  RETURN n;
+END $$;
 
 -- Makes the search copy of one document what a reader sees of it now. The row lock comes first, and clock_timestamp() after it: a refresh that
 -- waited for another then sees what that one committed (READ COMMITTED takes a new snapshot for each statement), where now() is still the time
 -- its own transaction began.
 CREATE FUNCTION chunk_index_refresh(volume UUID) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
-DECLARE t TIMESTAMPTZ; shown UUID; shown_no BIGINT; library UUID; next TIMESTAMPTZ;
+DECLARE t TIMESTAMPTZ; shown UUID; shown_no BIGINT; k RECORD; next TIMESTAMPTZ;
 BEGIN
   INSERT INTO chunk_index_documents (volume_node_id) VALUES (volume) ON CONFLICT (volume_node_id) DO UPDATE SET next_at = NULL;
+  SELECT * INTO k FROM chunk_index_keys(volume);       -- after the lock: a move that held it has committed, and this sees where it put the document
+  UPDATE chunk_index_documents d SET library_id = k.library, wing_node_id = k.wing, shelf_node_id = k.shelf WHERE d.volume_node_id = volume
+     AND (d.library_id, d.wing_node_id, d.shelf_node_id) IS DISTINCT FROM (k.library, k.wing, k.shelf);
   t := clock_timestamp();
   shown := reader_edition(volume, t, t);
   SELECT min(b.at) INTO next FROM (
@@ -932,11 +997,10 @@ BEGIN
   DELETE FROM chunk_index i WHERE i.volume_node_id = volume AND i.card_no IS DISTINCT FROM shown_no;
   IF shown IS NOT NULL THEN
     UPDATE chunk_index i SET window_to = next WHERE i.volume_node_id = volume AND i.window_to IS DISTINCT FROM next;
-    SELECT l.node_id INTO library FROM library_nodes l JOIN library_nodes n ON n.node_id = volume
-     WHERE l.ltree_path = subpath(n.ltree_path, 0, 1);   -- a move stays within its Library, so this never changes
-    INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to)
-      SELECT k.chunk_id, library, volume, k.card_no, k.lang, k.lex, k.lex_length, next FROM catalog_chunks k WHERE k.card_id = shown
-         AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = k.chunk_id);
+    -- a move stays within its Library, so library_id never changes; the wing and shelf follow a move (chunk_index_rekey)
+    INSERT INTO chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to, wing_node_id, shelf_node_id)
+      SELECT c.chunk_id, k.library, volume, c.card_no, c.lang, c.lex, c.lex_length, next, k.wing, k.shelf FROM catalog_chunks c WHERE c.card_id = shown
+         AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.chunk_id = c.chunk_id);
   END IF;
   PERFORM chunk_index_vectors(volume);
   UPDATE chunk_index_documents d SET passages = c.n FROM (SELECT count(*)::int AS n FROM chunk_index i WHERE i.volume_node_id = volume) c

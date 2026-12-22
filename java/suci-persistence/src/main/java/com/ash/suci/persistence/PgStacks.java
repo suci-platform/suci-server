@@ -304,6 +304,11 @@ public final class PgStacks {
                     }
                     ps.executeBatch();
                 }
+                // search's scope keys follow the documents, in this transaction: a reader of the old place stops finding them with the commit
+                try (PreparedStatement ps = c.prepareStatement("SELECT chunk_index_rekey_under(?)")) {
+                    ps.setObject(1, me.id);
+                    ps.execute();
+                }
                 // roles follow the subtree: the rows as they were are closed in transaction time, the same grants reissued at the new place
                 int roles;
                 try (PreparedStatement ps = c.prepareStatement("WITH old AS (UPDATE role_assignments SET tx_to = now() WHERE tx_to IS NULL AND scope_path <@ ?::ltree "
