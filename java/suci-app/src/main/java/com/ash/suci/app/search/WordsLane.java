@@ -9,7 +9,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -64,6 +63,9 @@ final class WordsLane {
         if (scope.nodes().allowed().isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
+        if (scope.planned()) {                                         // the search planned the scope once, for every lane
+            return rank(c, scope, scope.cover(), terms, stats, route(scope, scope.cover(), scope.passages(), MOST_SCOPE), KeywordSearch.MOST);
+        }
         ScopeDocs.Cover cover = cover(c, scope);
         long passages = scope.now() && (cover == null || !cover.whole()) ? passages(c, scope, cover, MOST_SCOPE) : 0;
         return rank(c, scope, cover, terms, stats, route(scope, cover, passages, MOST_SCOPE), KeywordSearch.MOST);
@@ -105,7 +107,7 @@ final class WordsLane {
     /** {@link #rank} by a given route, ranking at most {@code most} passages a language. */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, Map<String, ? extends Collection<String>> terms, Function<String, Bm25.Statistics> stats,
             Route route, int most) throws SQLException {
-        return rank(c, scope, scope.nodes().allowed().isEmpty() ? null : cover(c, scope), terms, stats, route, most);
+        return rank(c, scope, scope.nodes().allowed().isEmpty() ? null : scope.planned() ? scope.cover() : cover(c, scope), terms, stats, route, most);
     }
 
     /**
@@ -129,7 +131,7 @@ final class WordsLane {
         if (groups.isEmpty() || scope.nodes().allowed().isEmpty() || cover != null && cover.empty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
-        guard(c);
+        PlanGuard.apply(c, scope.now());
         List<UUID> libraries = !scope.now() ? List.of() : cover != null ? cover.partitions() : ScopeDocs.libraries(c, scope.nodes());
         if (scope.now() && libraries.isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
@@ -150,18 +152,6 @@ final class WordsLane {
         }
         all.sort(Bm25.BEST_FIRST);
         return new KeywordSearch.Ranked(all, cut);
-    }
-
-    /**
-     * The plan guard of S11 search speed §7, for this transaction only: a plan chosen from table statistics is chosen partly from hidden rows, so
-     * every statement reads by key whatever the statistics say, with constants planned in (hashed {@code = ANY}), one process, the first rows
-     * of a branch in storage order. Lane B's {@code PlanGuard} is the shared form; this is the words lane's own until that lands.
-     */
-    private static void guard(Connection c) throws SQLException {
-        try (Statement st = c.createStatement()) {
-            st.execute("SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; "
-                    + "SET LOCAL enable_mergejoin = off; SET LOCAL max_parallel_workers_per_gather = 0");
-        }
     }
 
     /** The row is of this group's language: by the indexed {@code lang_group} in the search copy, by {@code lang} in the passages themselves. */

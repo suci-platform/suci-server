@@ -47,9 +47,13 @@ final class KeywordSearch {
      * What to search: {@code validAt} and {@code knownAt} both null for now. {@code editions}, as of a time only: the Editions the reader would
      * have seen of the scope's documents ({@link #editions}), mapped once a search and shared by its lanes; null until mapped.
      */
-    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions) {
+    record Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions, ScopeDocs.Cover cover, long passages) {
         Scope(SubtreeScope nodes, Instant validAt, Instant knownAt) {
-            this(nodes, validAt, knownAt, null);
+            this(nodes, validAt, knownAt, null, null, -1);
+        }
+
+        Scope(SubtreeScope nodes, Instant validAt, Instant knownAt, List<UUID> editions) {
+            this(nodes, validAt, knownAt, editions, null, -1);
         }
 
         boolean now() {
@@ -57,8 +61,33 @@ final class KeywordSearch {
         }
 
         Scope withEditions(List<UUID> mapped) {
-            return new Scope(nodes, validAt, knownAt, List.copyOf(mapped));
+            return new Scope(nodes, validAt, knownAt, List.copyOf(mapped), cover, passages);
         }
+
+        /** Whether the search has planned the scope ({@link KeywordSearch#planned}): its cover, if it has one, and its passages are known. */
+        boolean planned() {
+            return passages >= 0;
+        }
+    }
+
+    /**
+     * The scope planned once for the whole search (S11 search speed §5, and the step 0 profile: each lane used to count the scope again): its
+     * cover, null for a Card too fine for keys, and its passages counted up to {@code most} ({@code most + 1}: more). Every lane takes its
+     * route from these, and reads by the cover's keys.
+     */
+    static Scope planned(Connection c, Scope scope, long most) throws SQLException {
+        if (scope.nodes().allowed().isEmpty()) {
+            return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), null, 0);
+        }
+        PlanGuard.apply(c);
+        ScopeDocs.Cover cover;
+        try {
+            cover = ScopeDocs.cover(c, scope.nodes());
+        } catch (ScopeDocs.TooFine e) {
+            cover = null;
+        }
+        long passages = cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
+        return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), cover, passages);
     }
 
     /** @param cut more passages matched than were ranked */

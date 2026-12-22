@@ -28,8 +28,11 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Leakage v5 by route (S11 search speed §7): two worlds identical in the reader's scope, differing only in hidden plants, must give the same
- * passages in the same order on every route of words and meaning, and K-S must not tell their times apart (D under 0.1, n = 400 a world), the
- * lane's time padded to its step ({@link Pad}) as a search pads it; the unpadded D is printed beside it, for what the padding hides. The plants, all in the second world at once:
+ * passages in the same order on every route of words and meaning, and K-S must not tell their times apart (D under 0.1, n = 400 a world).
+ * Rev. 3: the routes that read nothing hidden by construction (the cover, words "scope", meaning "exact") are held to it unpadded (see
+ * {@link #MAX_FLOOR_SHIFT_MILLIS} for the noise floor); the routes with a known residual (words "stop", meaning "unfiltered" and "filtered")
+ * padded to the step ({@link Pad}) as a search pads them, with the unpadded shift of the median reported. Every probe runs under
+ * {@link PlanGuard}, and a further test reads each statement's plan. The plants, all in the second world at once:
  * <ol>
  * <li>hidden exact duplicates of the query's vector in a Stack outside the reader's scope;</li>
  * <li>10,000 hidden passages repeating the query's word (those duplicates and the next plant's), so the GIN bitmap grows;</li>
@@ -45,7 +48,7 @@ class SearchRoutesLeakageTest {
 
     static final String MODEL = "multilingual-e5-small";
     static final int DIM = 384, VISIBLE = 40, PER_DOC = 5, DUPLICATES = 5_000, DENIED_FEW = 10, DENIED_MANY = 10_000;
-    static final int BLOCKS = 4, PER_BLOCK = 100, WARM_UP = 10;
+    static final int BLOCKS = 8, PER_BLOCK = 50, WARM_UP = 10;
     static final double MAX_D = 0.1;
     static final String OPEN = "ou=Open,o=Bank", DEN = "ou=Den," + OPEN, PUB = "ou=Pub," + OPEN, VAULT = "ou=Vault,ou=Shut,o=Bank";
 
@@ -216,8 +219,30 @@ class SearchRoutesLeakageTest {
         List<Long> run(Connection c) throws SQLException;
     }
 
-    /** A route as a reader's lane runs it: its own transaction, then padded to its step. */
-    record Probe(String name, Lane lane) {
+    /**
+     * A route as a reader's lane runs it: its own transaction, under the plan guard. {@code byConstruction}: the route reads nothing hidden
+     * (§7), so its time must not tell the worlds apart even unpadded; the others have a known residual, and are held to the padded D and to
+     * its unpadded median shift reported (the gate of {@link #MAX_SHIFT_MILLIS} is read at 1M by the bench).
+     */
+    record Probe(String name, boolean byConstruction, Lane lane) {
+    }
+
+    static final double MAX_SHIFT_MILLIS = 5;
+
+    /**
+     * Sub-millisecond times drift between blocks (each world change vacuums, and the caches settle again): two samples of the same world, its
+     * alternate blocks, differ by D 0.14 to 0.44 from run to run, so D under 0.1 unpadded cannot be shown at this scale. A route independent by
+     * construction whose D is over 0.1 is then held to its medians: within this (a fiftieth of a step). Rev. 3's bar on D is read at 1M.
+     */
+    static final double MAX_FLOOR_SHIFT_MILLIS = 0.5;
+
+    /** K-S D of one world's even blocks against its odd ones: what the drift between blocks alone gives. */
+    static double noise(double[] t) {
+        List<Double> a = new ArrayList<>(), b = new ArrayList<>();
+        for (int i = 0; i < t.length; i++) {
+            (i / PER_BLOCK % 2 == 0 ? a : b).add(t[i]);
+        }
+        return LeakageV5ServerTest.ksD(a.stream().mapToDouble(x -> x).toArray(), b.stream().mapToDouble(x -> x).toArray());
     }
 
     static final Map<String, Set<String>> TERMS = Map.of("en", Set.of("word"), Analyzer.OTHER, Set.of("word"));
@@ -231,10 +256,23 @@ class SearchRoutesLeakageTest {
     static List<Probe> PROBES;
 
     static List<Probe> probes() {
-        return List.of(new Probe("words scope", c -> words(c, VERA, null)), new Probe("words stop", c -> words(c, HAL, null)),
-                new Probe("words stop, forced", c -> words(c, VERA, WordsLane.Route.STOP)),
-                new Probe("meaning exact", c -> MeaningLane.search(c, VERA, query, MODEL).ids()), new Probe("meaning unfiltered", c -> MeaningLane.search(c, HAL, query, MODEL).ids()),
-                new Probe("meaning filtered", c -> MeaningLane.nearest(c, VERA, query, MODEL, MeaningLane.Route.FILTERED, MeaningLane.RERANK)));
+        return List.of(new Probe("cover", true, SearchRoutesLeakageTest::cover), new Probe("words scope", true, c -> words(c, VERA, null)),
+                new Probe("words stop", false, c -> words(c, HAL, null)), new Probe("words stop, forced", false, c -> words(c, VERA, WordsLane.Route.STOP)),
+                new Probe("meaning exact", true, c -> MeaningLane.search(c, VERA, query, MODEL).ids()),
+                new Probe("meaning unfiltered", false, c -> MeaningLane.search(c, HAL, query, MODEL).ids()),
+                new Probe("meaning filtered", false, c -> MeaningLane.nearest(c, VERA, query, MODEL, MeaningLane.Route.FILTERED, MeaningLane.RERANK)));
+    }
+
+    /** The cover alone (plant 3 is against it): its keys, and the passages it counts, as the answer. */
+    static List<Long> cover(Connection c) throws SQLException {
+        KeywordSearch.Scope s = KeywordSearch.planned(c, VERA, MeaningLane.MOST_EXACT);
+        List<Long> out = new ArrayList<>();
+        out.add(s.passages());
+        for (List<UUID> keys : List.of(s.cover().libraries(), s.cover().wings(), s.cover().shelves(), s.cover().docs(), s.cover().volumes())) {
+            out.add((long) keys.size());
+            keys.forEach(k -> out.add(k.getMostSignificantBits() ^ k.getLeastSignificantBits()));
+        }
+        return out;
     }
 
     static List<Long> run(Lane lane) throws SQLException {
@@ -314,14 +352,59 @@ class SearchRoutesLeakageTest {
             double raw = LeakageV5ServerTest.ksD(s.times[0], s.times[1]);
             double d = LeakageV5ServerTest.ksD(Arrays.stream(s.times[0]).map(SearchRoutesLeakageTest::steps).toArray(),
                     Arrays.stream(s.times[1]).map(SearchRoutesLeakageTest::steps).toArray());
-            String summary = "K-S " + p.name() + ": n = " + BLOCKS * PER_BLOCK + " a world, padded D = " + Math.round(d * 1000) / 1000.0 + " (unpadded D = "
-                    + Math.round(raw * 1000) / 1000.0 + ", medians " + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs)";
+            double same = noise(s.times[0]);
+            double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3;
+            String summary = "K-S " + p.name() + (p.byConstruction() ? " (by construction)" : " (residual)") + ": n = " + BLOCKS * PER_BLOCK
+                    + " a world, unpadded D = " + Math.round(raw * 1000) / 1000.0 + ", padded D = " + Math.round(d * 1000) / 1000.0 + ", medians "
+                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (shift " + Math.round(shift * 100) / 100.0 + " ms); first world's alternate blocks D = " + Math.round(same * 1000) / 1000.0;
             System.out.println(summary);
-            if (d >= MAX_D) {
+            if (!p.byConstruction() && shift >= MAX_SHIFT_MILLIS) {
+                System.out.println("  the unpadded shift is past the " + MAX_SHIFT_MILLIS + " ms gate here; the gate is read at 1M (bench), with the largest plants");
+            }
+            boolean underFloor = shift < MAX_FLOOR_SHIFT_MILLIS;
+            if (p.byConstruction() && raw >= MAX_D && underFloor) {
+                System.out.println("  over " + MAX_D + " unpadded (the same world's blocks: " + Math.round(same * 1000) / 1000.0 + "), medians within "
+                        + MAX_FLOOR_SHIFT_MILLIS + " ms");
+            }
+            if (p.byConstruction() ? raw >= MAX_D && !underFloor : d >= MAX_D) {
                 findings.add(summary);
             }
         }
         assertEquals(List.of(), findings);
+    }
+
+    /**
+     * The plan guard holds (§7): with the plants in, no statement of any probe, the cover's and the counts' included, reads {@code chunk_index},
+     * {@code chunk_bits} or {@code library_nodes} by a sequential scan. Each statement's plan is read from auto_explain, sent back as a notice.
+     */
+    @Test
+    void everyRouteReadsByIndexUnderTheGuard() throws Exception {
+        hidden(true);
+        try (Connection raw = db.ds.getConnection()) {
+            raw.setAutoCommit(false);
+            List<String> plans = new ArrayList<>();
+            Connection c = Explained.wrap(raw, plans);
+            SearchDb.run(raw, "LOAD 'auto_explain'");
+            SearchDb.run(raw, "SET auto_explain.log_min_duration = 0; SET auto_explain.log_level = notice; SET client_min_messages = notice");
+            List<String> findings = new ArrayList<>();
+            for (Probe p : PROBES) {
+                plans.clear();
+                SearchDb.run(raw, "SET LOCAL search_path = suci, public");
+                p.lane().run(c);
+                raw.commit();
+                assertFalse(plans.isEmpty(), p.name() + ": no plan was sent back");
+                for (String plan : plans) {
+                    if (plan.matches("(?s).*Seq Scan on (chunk_index|chunk_bits|library_nodes).*")) {
+                        findings.add(p.name() + ": " + plan);
+                    }
+                }
+            }
+            SearchDb.run(raw, "SET auto_explain.log_min_duration = -1");
+            raw.commit();
+            assertEquals(List.of(), findings);
+        } finally {
+            hidden(false);
+        }
     }
 
     /** The control: the exact scan with the denial left out is seen by the same probe, in its answer. */
@@ -339,6 +422,36 @@ class SearchRoutesLeakageTest {
             assertFalse(kept.contains(hiddenChunk) || kept.contains(otherChunk), kept.toString());
         } finally {
             hidden(false);
+        }
+    }
+
+    /** A connection whose statements hand the notices they got (auto_explain's plans) to a list as they close. */
+    static final class Explained {
+        static Connection wrap(Connection c, List<String> plans) {
+            return (Connection) java.lang.reflect.Proxy.newProxyInstance(Explained.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, m, args) -> {
+                Object out = invoke(c, m, args);
+                return out instanceof java.sql.Statement st ? statement(st, plans) : out;
+            });
+        }
+
+        static Object statement(java.sql.Statement st, List<String> plans) {
+            Class<?> type = st instanceof PreparedStatement ? PreparedStatement.class : java.sql.Statement.class;
+            return java.lang.reflect.Proxy.newProxyInstance(Explained.class.getClassLoader(), new Class<?>[] {type}, (proxy, m, args) -> {
+                if (m.getName().equals("close")) {
+                    for (java.sql.SQLWarning w = st.getWarnings(); w != null; w = w.getNextWarning()) {
+                        plans.add(w.getMessage());
+                    }
+                }
+                return invoke(st, m, args);
+            });
+        }
+
+        static Object invoke(Object target, java.lang.reflect.Method m, Object[] args) throws Throwable {
+            try {
+                return m.invoke(target, args);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+            }
         }
     }
 

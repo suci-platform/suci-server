@@ -63,6 +63,8 @@ public class LibrarySearch {
     /** In the order their lists are fused. */
     static final List<String> MODES = List.of(WORDS, MEANING, CONCEPTS);
     static final int SNIPPET = 320, AT_ONCE = 4, PAGE = 200;
+    /** A scope's passages are counted up to the largest route bound any lane has. */
+    static final long MOST_COUNTED = Math.max(MeaningLane.MOST_EXACT, WordsLane.MOST_SCOPE);
     private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LibrarySearch.class);
@@ -177,7 +179,10 @@ public class LibrarySearch {
                 throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
             }
             // as of a time, the scope's documents are mapped to their Editions once, and every lane reads those Editions' passages
-            KeywordSearch.Scope scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : asked;
+            // as of a time, the scope's documents are mapped once; now, the scope is planned once (its cover and its passages) and every lane
+            // takes its route from that, so no lane counts the scope again
+            KeywordSearch.Scope scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked)))
+                    : read(c -> KeywordSearch.planned(c, asked, MOST_COUNTED));
             // the lanes run side by side, each on its own connection: the query's embedding first, as it takes longest to start
             boolean byMeaning = modes.contains(MEANING) && vectors.on();
             Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, lane -> {

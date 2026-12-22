@@ -166,7 +166,8 @@ class SearchBenchRun {
                 index(st);
                 if (a.containsKey("profile")) {
                     profile(st);
-                } else {
+                }
+                if (!a.containsKey("profile") || a.containsKey("measure")) {    // --profile N --measure 1: the split, then the sweep, on one load
                     measure(st);
                 }
                 lastMinutes = minutes() - t0;
@@ -595,7 +596,7 @@ class SearchBenchRun {
             s.execute("SET max_parallel_maintenance_workers = 16");
             s.execute("DROP INDEX IF EXISTS chunk_index_volume, chunk_index_lex, chunk_index_e5_small");
             String[][] ddl = {{"btreeVolumeMs", "CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id)"},
-                    {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lex)"},
+                    {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex)"},
                     {"hnswMs", "CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128) "
                             + "WHERE model_id = 'multilingual-e5-small'"},
                     // as chunk_index_refresh keeps it: each document's passage count (the routes' input); the bits are copied with the passages
@@ -736,7 +737,11 @@ class SearchBenchRun {
         if (past && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
             return new Outcome((System.nanoTime() - t0) / 1e6, -1, -1, -1, null, null, 0, 0, 0, 0, false, true, null);
         }
-        KeywordSearch.Scope scope = past ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : asked;
+        // as LibrarySearch: the past mapped to Editions once; now, the scope planned once (cover and passages) for both lanes' routes
+        long plan0 = System.nanoTime();
+        KeywordSearch.Scope scope = past ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked)))
+                : read(c -> KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED));
+        double planMs = (System.nanoTime() - plan0) / 1e6;
         java.util.concurrent.FutureTask<Lane<List<Long>>> meaning = null;
         double[] embedMs = {-1};
         long lanes0 = System.nanoTime();
@@ -757,7 +762,8 @@ class SearchBenchRun {
         java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
         if (!mode.equals("meaning")) {
             words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
-                WordsLane.Route route = WordsLane.route(c, scope, WordsLane.MOST_SCOPE);
+                WordsLane.Route route = scope.planned() ? WordsLane.route(scope, scope.cover(), scope.passages(), WordsLane.MOST_SCOPE)
+                        : WordsLane.route(c, scope, WordsLane.MOST_SCOPE);
                 return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
             }));
             Thread.ofVirtual().start(words);
@@ -773,6 +779,7 @@ class SearchBenchRun {
         if (profiling) {                                            // sequential searches only: the last one's split
             Map<String, Double> split = new LinkedHashMap<>();
             split.put("beforeLanesMs", (lanes0 - t0) / 1e6);
+            split.put("coverAndCountMs", planMs);
             split.put("lanesWallMs", (confirm0 - lanes0) / 1e6);
             split.put("wordsLaneMs", w == null ? -1 : w.ms());
             split.put("wordsPadMs", w == null ? -1 : w.padMs());
@@ -944,8 +951,30 @@ class SearchBenchRun {
                 m.put("inScopePassages", ScopeDocs.passages(c, q.nodes(), 100_000_000));
                 m.put("wordsRoute", WordsLane.route(c, scope, WordsLane.MOST_SCOPE).name().toLowerCase());
                 m.put("meaningRoute", MeaningLane.route(c, scope, MeaningLane.MOST_EXACT).label);
+                try {
+                    m.put("coverKeys", ScopeDocs.cover(c, q.nodes()).keys());
+                } catch (ScopeDocs.TooFine e) {
+                    m.put("coverKeys", "too fine: " + e.getMessage());
+                }
                 return m;
             }));
+            List<Double> cover = new ArrayList<>(), plan = new ArrayList<>();
+            for (int i = 0; i < 30; i++) {                             // the cover alone, and the cover with the count, under the guard
+                long t = System.nanoTime();
+                read(c -> {
+                    try {
+                        return ScopeDocs.cover(c, q.nodes());
+                    } catch (ScopeDocs.TooFine e) {
+                        return null;
+                    }
+                });
+                cover.add((System.nanoTime() - t) / 1e6);
+                t = System.nanoTime();
+                read(c -> KeywordSearch.planned(c, scope, LibrarySearch.MOST_COUNTED));
+                plan.add((System.nanoTime() - t) / 1e6);
+            }
+            ((Map<String, Object>) routes.get(cls)).put("coverMs", Stats.of(cover));
+            ((Map<String, Object>) routes.get(cls)).put("coverAndCountMs", Stats.of(plan));
         }
         st.put("routes", routes);
         Map<String, Object> byClients = new LinkedHashMap<>();
@@ -998,22 +1027,35 @@ class SearchBenchRun {
         say("recall");
         Map<String, Object> recall = new LinkedHashMap<>();
         for (String cls : CLASSES) {
-            double[] sum = new double[2];
-            int[] depths = {400, MeaningLane.RERANK};
+            // the exact route at re-rank 400 and 1,000; the index routes at ef_search 200, 400 and 800 (gate: recall@10 at least 0.9)
+            int[] efs = {200, 400, 800};
+            double[] sum = new double[efs.length];
+            String routeLabel = null;
             for (int i = 0; i < nRecall; i++) {
                 Query q = query(cls, r);
-                KeywordSearch.Scope scope = new KeywordSearch.Scope(q.nodes(), null, null);
+                KeywordSearch.Scope scope = read(c -> KeywordSearch.planned(c, new KeywordSearch.Scope(q.nodes(), null, null), LibrarySearch.MOST_COUNTED));
+                MeaningLane.Route route = MeaningLane.route(scope);
+                routeLabel = route.label;
                 Set<Long> top = new HashSet<>(exact(q));
-                for (int d = 0; d < depths.length; d++) {
-                    int depth = depths[d];
-                    List<Long> got = read(c -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.route(c, scope, MeaningLane.MOST_EXACT), depth));
+                for (int d = 0; d < efs.length; d++) {
+                    int ef = efs[d], depth = route == MeaningLane.Route.EXACT ? (d == 0 ? 400 : MeaningLane.RERANK) : MeaningLane.RERANK;
+                    if (route == MeaningLane.Route.EXACT && d == 2) {
+                        continue;
+                    }
+                    List<Long> got = read(c -> MeaningLane.nearest(c, scope, q.vector(), model.id(), route, depth, ef));
                     long found = got.subList(0, Math.min(10, got.size())).stream().filter(top::contains).count();
                     sum[d] += top.isEmpty() ? 1 : found / (double) top.size();
                 }
             }
             Map<String, Object> m = new LinkedHashMap<>();
-            for (int d = 0; d < depths.length; d++) {
-                m.put("rerank" + depths[d], Math.round(sum[d] / nRecall * 1000) / 1000.0);
+            m.put("route", routeLabel);
+            if ("exact".equals(routeLabel)) {
+                m.put("rerank400", Math.round(sum[0] / nRecall * 1000) / 1000.0);
+                m.put("rerank" + MeaningLane.RERANK, Math.round(sum[1] / nRecall * 1000) / 1000.0);
+            } else {
+                for (int d = 0; d < efs.length; d++) {
+                    m.put("ef" + efs[d], Math.round(sum[d] / nRecall * 1000) / 1000.0);
+                }
             }
             recall.put(cls, m);
         }

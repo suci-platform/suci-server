@@ -193,7 +193,9 @@ final class ScopeDocs {
         while (!level.isEmpty()) {                                     // one statement a level of the tree
             Map<String, List<Node>> children = new LinkedHashMap<>();
             level.forEach(p -> children.put(p.path(), new ArrayList<>()));
-            for (Node n : nodes(c, "n.ltree_path ?? ?::lquery[]", array(level.stream().map(p -> p.path() + ".*{1}").toList(), true))) {
+            // children by their parent's path (btree, exact): a denied sibling's subtree is never visited, even as index pages
+            for (Node n : nodes(c, "nlevel(n.ltree_path) > 1 AND subpath(n.ltree_path, 0, nlevel(n.ltree_path) - 1) = ANY (?::ltree[])",
+                    array(level.stream().map(Node::path).toList(), false))) {
                 children.get(n.path().substring(0, n.path().lastIndexOf('.'))).add(n);
             }
             List<Node> next = new ArrayList<>();
@@ -217,7 +219,8 @@ final class ScopeDocs {
             check(libraries.size() + wings.size() + shelves.size() + docs.size() + volumes.size(), most);
             level = next;
         }
-        List<String> subtrees = new ArrayList<>(), deep = new ArrayList<>();
+        List<String> subtrees = new ArrayList<>();
+        List<Node> deep = new ArrayList<>();
         for (Node n : taken) {
             if (n.volume()) {
                 docs.add(n.id());
@@ -228,13 +231,16 @@ final class ScopeDocs {
             switch (n.depth()) {
                 case 1 -> libraries.add(n.id());
                 case 2 -> wings.add(n.id());
-                default -> deep.add(n.path() + ".*");
+                default -> deep.add(n);
             }
         }
-        if (!deep.isEmpty()) {                                         // a whole subtree below a wing: the shelves in it, itself too
-            for (Node n : nodes(c, "n.ltree_path ?? ?::lquery[] AND n.node_type <> 'VOLUME'", array(deep, true))) {
-                shelves.add(n.id());
-            }
+        // a whole subtree below a wing: the shelves in it, itself too, a level at a time by the parent's path (btree, shelves only). One lquery[]
+        // over the GiST index tests every entry against every pattern: 0.7 s for 680 subtrees at 1M.
+        while (!deep.isEmpty()) {
+            deep.forEach(n -> shelves.add(n.id()));
+            check(libraries.size() + wings.size() + shelves.size() + docs.size() + volumes.size(), most);
+            deep = nodes(c, "nlevel(n.ltree_path) > 1 AND subpath(n.ltree_path, 0, nlevel(n.ltree_path) - 1) = ANY (?::ltree[]) AND n.node_type <> 'VOLUME'",
+                    array(deep.stream().map(Node::path).toList(), false));
         }
         check(libraries.size() + wings.size() + shelves.size() + docs.size() + volumes.size(), most);
         return new Cover(List.copyOf(libraries), List.copyOf(wings), List.copyOf(shelves), List.copyOf(docs), wholeLibraries(scope), libraries(c, scope),
@@ -360,7 +366,10 @@ final class ScopeDocs {
 
     private static void part(List<String> parts, List<Object> args, String column, List<UUID> ids) {
         if (!ids.isEmpty()) {
-            parts.add("SELECT d.passages FROM chunk_index_documents d WHERE d." + column + " = ANY (?::uuid[]) AND d.passages > 0");
+            // key by key, each an index probe: with many keys an = ANY was planned as a walk of the Library's documents, hidden ones included
+            // (90 Wings at 1M: 260 ms, and its time followed the denied documents)
+            parts.add("SELECT d.passages FROM unnest(?::uuid[]) k(id) CROSS JOIN LATERAL (SELECT d.passages FROM chunk_index_documents d WHERE d." + column
+                    + " = k.id AND d.passages > 0) d");
             args.add(uuids(ids));
         }
     }
