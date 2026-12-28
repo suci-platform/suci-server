@@ -2,17 +2,12 @@
 package com.ash.suci.app.search;
 
 import com.ash.suci.app.dock.DockJob;
-import com.ash.suci.app.tier2.EmbedClient;
-import com.ash.suci.app.tier2.Tier2Client;
+import com.ash.suci.embed.Embedder;
 import com.ash.suci.core.keys.EditionKey;
 import com.ash.suci.core.keys.EditionKeys;
 import com.ash.suci.core.keys.Envelope;
 import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.llm.store.Jdbc;
-import com.ash.suci.ml.v1.EmbedKind;
-import com.ash.suci.ml.v1.EmbedResponse;
-import com.ash.suci.ml.v1.Passage;
-import com.ash.suci.ml.v1.RuntimeFacts;
 import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.persistence.PgVectors;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -33,13 +28,14 @@ public class EmbedJob implements DockJob {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private final EmbedClient worker;
+    private final Embedder embedder;
     private final EditionKeys keys;
     private final DataSource ds;
     private final int batch;
 
-    public EmbedJob(EmbedClient worker, EditionKeys keys, DataSource ds, int batch) {
-        this.worker = worker;
+    /** @param embedder in this server or the ML worker; refusals fail the job for good, anything else is tried again later */
+    public EmbedJob(Embedder embedder, EditionKeys keys, DataSource ds, int batch) {
+        this.embedder = embedder;
         this.keys = keys;
         this.ds = ds;
         this.batch = batch;
@@ -57,7 +53,8 @@ public class EmbedJob implements DockJob {
 
     @Override
     public boolean wanted(PgEditions.Card card) {
-        return Jdbc.tx(ds, c -> PgVectors.anyPassage(c, card.cardId()));
+        // an in-server model that failed to load gives no vectors until the next start: nothing is queued for it meanwhile
+        return embedder.usable() && Jdbc.tx(ds, c -> PgVectors.anyPassage(c, card.cardId()));
     }
 
     @Override
@@ -69,24 +66,25 @@ public class EmbedJob implements DockJob {
         String title = Jdbc.tx(ds, c -> PgVectors.title(c, card.cardId())).orElseGet(() -> card.volume().rdns().getFirst().value());
         EditionKey key = todo.stream().anyMatch(p -> p.sealed() != null) ? key(ctx, card) : null;
         int embedded = 0, truncated = 0;
-        RuntimeFacts runtime = null;
+        Embedder.Facts runtime = null;
         for (int from = 0; from < todo.size(); from += batch) {
             List<PgVectors.Passage> some = todo.subList(from, Math.min(todo.size(), from + batch));
-            List<Passage> texts = new ArrayList<>(some.size());
+            List<Embedder.Text> texts = new ArrayList<>(some.size());
             for (PgVectors.Passage p : some) {
                 String text = p.sealed() == null ? p.content()
                         : new String(Envelope.open(key.dataKey(), p.sealed(), IndexStep.aad(card.cardId(), p.ordinal(), key.keyId())), StandardCharsets.UTF_8);
-                texts.add(Passage.newBuilder().setId(Long.toString(p.chunkId())).setText(input(title, p.heading(), text)).build());
+                texts.add(new Embedder.Text(Long.toString(p.chunkId()), input(title, p.heading(), text)));
             }
-            EmbedResponse r;
+            Embedder.Answer r;
             try {
-                r = worker.embed(texts, EmbedKind.PASSAGE, model.sha256(), model.dimensions());
-            } catch (Tier2Client.Refused e) {
+                r = embedder.embed(texts, Embedder.Kind.PASSAGE, model.sha256(), model.dimensions());
+            } catch (Embedder.Refused e) {
                 throw ctx.permanent("The passages got no vectors: " + e.getMessage() + ".");
             }
-            runtime = r.getRuntime();
-            truncated += r.getTruncated();
-            int stored = Jdbc.tx(ds, c -> PgVectors.store(c, model, some, r.getVectorsList().stream().map(v -> v.getValuesList()).toList()));
+            runtime = r.facts();
+            truncated += r.truncated();
+            List<List<Float>> vectors = r.vectors().stream().map(EmbedJob::boxed).toList();
+            int stored = Jdbc.tx(ds, c -> PgVectors.store(c, model, some, vectors));
             embedded += stored;
             if (stored < some.size()) {
                 break;
@@ -98,6 +96,7 @@ public class EmbedJob implements DockJob {
         detail.put("embedded", embedded);                       // by this run; an earlier one may have stored some
         detail.put("truncated", truncated);
         if (runtime != null) {
+            detail.put("path", runtime.path());                // in-server | worker
             detail.put("runtime", facts(runtime));
         }
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
@@ -129,15 +128,24 @@ public class EmbedJob implements DockJob {
     }
 
     /** What the vectors depend on besides the model: they are the same only on the same runtime and kind of CPU. */
-    private static Map<String, Object> facts(RuntimeFacts r) {
+    private static Map<String, Object> facts(Embedder.Facts r) {
         Map<String, Object> m = new TreeMap<>();
-        m.put("tokenizerSha256", r.getTokenizerSha256());
-        m.put("onnxruntime", r.getOnnxruntimeVersion());
-        m.put("graphOptimization", r.getGraphOptimization());
-        m.put("intraOpThreads", r.getIntraOpThreads());
-        m.put("pooling", r.getDecoderVersion());
-        m.put("cpuIsa", r.getCpuIsa());
+        m.put("tokenizerSha256", r.tokenizerSha256());
+        m.put("onnxruntime", r.onnxruntime());
+        m.put("graphOptimization", r.graphOptimization());
+        m.put("intraOpThreads", r.intraOpThreads());
+        m.put("pooling", r.pooling());
+        m.put("cpuIsa", r.cpuIsa());
         return m;
+    }
+
+    /** What {@link PgVectors#store} takes. */
+    private static List<Float> boxed(float[] v) {
+        List<Float> out = new ArrayList<>(v.length);
+        for (float x : v) {
+            out.add(x);
+        }
+        return out;
     }
 
     private static String json(Map<String, Object> detail) {

@@ -5,9 +5,12 @@
 FROM eclipse-temurin:25-jre
 RUN useradd --system --uid 19490 --home-dir /opt/suci suci && mkdir -p /opt/suci /var/lib/suci/lake /var/lib/suci/keys && chown -R suci /opt/suci /var/lib/suci
 COPY --chown=suci java/suci-app/target/suci-app-*.jar /opt/suci/suci-app.jar
+# the default embedding model (S11), in its checked-in pieces beside the jar; the server joins them into /opt/suci/cache on first start
+# (mount a volume there to keep the joined file across restarts)
+COPY --chown=suci models /opt/suci/models
 USER suci
 WORKDIR /opt/suci
 ENV SUCI_HOME=/opt/suci SUCI_LAKE_ROOT=/var/lib/suci/lake SUCI_KEYS_DIR=/var/lib/suci/keys SUCI_SETTINGS_FILES=""
 EXPOSE 19490
-# temporary files in the node's own folder (java.io.tmpdir is read once, at JVM start, so it is given here)
-ENTRYPOINT ["sh", "-c", "t=${SUCI_TEMP_DIR:-${SUCI_HOME:-/opt/suci}/tmp}; mkdir -p \"$t\" && exec java $JAVA_OPTS -Djava.io.tmpdir=\"$t\" ${SUCI_SETTINGS_FILES:+-Dsuci.settings.file=$SUCI_SETTINGS_FILES} -jar /opt/suci/suci-app.jar \"$@\"", "suci-server"]
+# temporary files in the node's own folder (java.io.tmpdir is read once, at JVM start, so it is given here); ONNX Runtime's JNI without a warning
+ENTRYPOINT ["sh", "-c", "t=${SUCI_TEMP_DIR:-${SUCI_HOME:-/opt/suci}/tmp}; mkdir -p \"$t\" && exec java --enable-native-access=ALL-UNNAMED $JAVA_OPTS -Djava.io.tmpdir=\"$t\" ${SUCI_SETTINGS_FILES:+-Dsuci.settings.file=$SUCI_SETTINGS_FILES} -jar /opt/suci/suci-app.jar \"$@\"", "suci-server"]

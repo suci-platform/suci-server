@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-embed</artifactId>
+  <name>Sūci Server: embedder</name>
+  <description>The in-server embedder (S11): multilingual-e5-small on ONNX Runtime, a pure-Java tokenizer, and the checked-in model pieces it joins and verifies. No Spring, no JDBC.</description>
+  <dependencies>
+    <!-- CPU provider only; MIT; one JNI library per OS and CPU inside the jar (linux-x64, linux-aarch64, osx-aarch64, win-x64) -->
+    <dependency><groupId>com.microsoft.onnxruntime</groupId><artifactId>onnxruntime</artifactId></dependency>
+    <!-- pieces.json and tokenizer.json -->
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <!-- the parity test joins the real pieces under target/; JNI without a warning on Java 25 -->
+        <configuration><argLine>-Djava.io.tmpdir=${project.build.directory} --enable-native-access=ALL-UNNAMED</argLine></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

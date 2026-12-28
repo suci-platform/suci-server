@@ -4,6 +4,8 @@
 #   SUCI_TEMP_DIR if set (kept as it is: it may be shared), else <SUCI_HOME>/tmp (emptied first: what a killed run left).
 # The JVM reads java.io.tmpdir once, at start, so it must be given here; setting it later does not reach Tomcat or the lake.
 #   SUCI_HOME=/var/lib/suci bin/suci-server -Dsuci.settings.file=/etc/suci/base.ini,/etc/suci/secrets.ini
+# From a checkout the embedding model is the checked-in models/ folder (S11), unless suci.search.embed.models-dir is given; an install keeps
+# models/ beside suci-app.jar, where the server looks by default. JNI (ONNX Runtime) is allowed without Java 25's warning.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 jar="${SUCI_SERVER_JAR:-$here/../java/suci-app/target/suci-app-0.1.0-SNAPSHOT.jar}"
 [ -f "$jar" ] || { echo "suci-server: no $jar; build it with: (cd java && ./mvnw install)" >&2; exit 2; }
@@ -16,4 +18,9 @@ else
 fi
 mkdir -p "$tmp" || exit 2
 tmp=$(CDPATH= cd -- "$tmp" && pwd)
-exec java $JAVA_OPTS -Djava.io.tmpdir="$tmp" "$@" -jar "$jar"
+models=""
+case " $JAVA_OPTS $* " in
+  *suci.search.embed.models-dir*) ;;
+  *) [ -z "$SUCI_SERVER_JAR" ] && [ -d "$here/../models" ] && models="-Dsuci.search.embed.models-dir=$(CDPATH= cd -- "$here/../models" && pwd)" ;;
+esac
+exec java --enable-native-access=ALL-UNNAMED $JAVA_OPTS -Djava.io.tmpdir="$tmp" ${models:+"$models"} "$@" -jar "$jar"
