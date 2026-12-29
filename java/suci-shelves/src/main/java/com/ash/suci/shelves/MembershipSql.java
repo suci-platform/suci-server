@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.shelves;
+
+import com.ash.suci.persistence.ReaderSql;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * The one membership rule in SQL (S13 §1): which Volumes of a Shelf a reader sees at (validAt, knownAt), and which Edition of each. Member
+ * reads, Tier C's shelf selector and {@code shelf=} on search all use this text, so membership has one meaning. A reader sees Volume V when:
+ * <ol>
+ * <li>the Edition the reader sees of V at (validAt, knownAt) ({@code ReaderSql.editionOf}), e, is not null;</li>
+ * <li>V is in the reader's scope ({@link NodeScope}, already met with every person behind an agent);</li>
+ * <li>no EXCLUDE covers V;</li>
+ * <li>and (a) an INCLUDE without a pin covers V, and V has no pin; or (b) V's pin is {@code e}, or the reader may read history (curate) and
+ * the pinned Edition is readable as known then (owner decision 2: a pin never widens); or (c) {@code (S, the version ACTIVE at knownAt, e)} is
+ * in {@code shelf_matches} and V is still under the rule's top-level roots, at their current paths (so a move needs no backfill).</li>
+ * </ol>
+ * Dynamic membership is decided only by the Edition the reader sees: a held @3 that matches changes nothing for a reader on @2.
+ *
+ * <p>The read starts from the reader's side: the candidates come from {@code shelf_volume_index} and the INCLUDE subtrees cut to the reader's
+ * own index ranges, so a hidden Volume costs nothing; each visible candidate costs one {@code reader_edition} probe. Every literal is built
+ * here (ids, paths from Call Numbers, instants); nothing comes from a request.
+ */
+public final class MembershipSql {
+
+    private MembershipSql() {
+    }
+
+    /**
+     * The Shelf as it stands at knownAt.
+     *
+     * @param version the version ACTIVE at knownAt; null while the first rule is still PENDING (no rule matches yet)
+     * @param mode    STATIC, DYNAMIC or HYBRID, of the version open at knownAt
+     */
+    public record Target(UUID shelfId, Integer version, String mode) {
+        boolean includes() {
+            return !"DYNAMIC".equals(mode);
+        }
+
+        boolean matches() {
+            return version != null && !"STATIC".equals(mode);
+        }
+    }
+
+    /**
+     * The members a reader sees, in path order, after {@code afterPath} (an ltree path; null from the start), at most {@code limit} rows:
+     * {@code node_id, path, call_number, display_name, card_id, version_num, via}. Null when the Shelf can have no member for anybody.
+     */
+    public static String members(Target t, NodeScope read, NodeScope curate, Instant validAt, Instant knownAt, String afterPath, int limit) {
+        String core = core(t, read, curate, validAt, knownAt, afterPath);
+        if (core == null) {
+            return null;
+        }
+        return core + " SELECT ch.node_id, ch.ltree_path::text, ch.call_number, ch.display_name, cc.card_id, cc.version_num, ch.via FROM chosen ch "
+                + "JOIN catalog_cards cc ON cc.card_id = CASE WHEN ch.via = 'PIN' THEN ch.pin ELSE ch.e END WHERE ch.via IS NOT NULL "
+                + "ORDER BY ch.ltree_path LIMIT " + Math.max(1, limit);
+    }
+
+    /**
+     * The member Editions a reader sees, as {@code SELECT card_id, volume_node_id}: Tier C's selector and {@code shelf=} on search embed it.
+     * Null when the Shelf can have no member for anybody.
+     */
+    public static String cards(Target t, NodeScope read, NodeScope curate, Instant validAt, Instant knownAt) {
+        String core = core(t, read, curate, validAt, knownAt, null);
+        if (core == null) {
+            return null;
+        }
+        return core + " SELECT CASE WHEN ch.via = 'PIN' THEN ch.pin ELSE ch.e END AS card_id, ch.node_id AS volume_node_id FROM chosen ch WHERE ch.via IS NOT NULL";
+    }
+
+    private static String core(Target t, NodeScope read, NodeScope curate, Instant validAt, Instant knownAt, String afterPath) {
+        if (read.empty() || (!t.includes() && !t.matches())) {
+            return null;
+        }
+        String s = "'" + t.shelfId() + "'::uuid";
+        String va = ReaderSql.ts(validAt), ka = ReaderSql.ts(knownAt);
+        String after = afterPath == null ? "" : " AND vol.ltree_path > " + NodeScope.lit(afterPath);
+        List<String> branches = new ArrayList<>();
+        if (t.matches()) {
+            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM shelf_volume_index svi "
+                    + "JOIN library_nodes vol ON vol.node_id = svi.volume_node_id WHERE svi.shelf_id = " + s + " AND svi.version = " + t.version()
+                    + " AND " + read.sql("svi.path_ord") + " AND " + read.sql("vol.ltree_path") + after);
+        }
+        if (t.includes()) {
+            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM shelf_members m "
+                    + "JOIN library_nodes mn ON mn.node_id = m.node_id JOIN library_nodes vol ON vol.ltree_path <@ mn.ltree_path AND vol.node_type = 'VOLUME' "
+                    + "WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND " + at("m", va, ka) + " AND " + read.sql("vol.ltree_path") + after);
+        }
+        String pin = t.includes()
+                ? "(SELECT m.pinned_card FROM shelf_members m WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND m.node_id = cand.node_id "
+                        + "AND m.pinned_card IS NOT NULL AND " + at("m", va, ka) + " ORDER BY m.tx_from DESC LIMIT 1)"
+                : "NULL::uuid";
+        List<String> cases = new ArrayList<>();
+        if (t.includes()) {
+            cases.add("WHEN sn.pin IS NOT NULL AND (sn.pin = sn.e OR (" + curate.sql("sn.ltree_path") + " AND edition_readable(sn.pin, " + ka
+                    + ") AND EXISTS (SELECT 1 FROM catalog_cards pc WHERE pc.card_id = sn.pin AND pc.committed_at <= " + ka + "))) THEN 'PIN'");
+            cases.add("WHEN sn.pin IS NULL AND EXISTS (SELECT 1 FROM shelf_members m JOIN library_nodes mn ON mn.node_id = m.node_id WHERE m.shelf_id = " + s
+                    + " AND m.effect = 'INCLUDE' AND m.pinned_card IS NULL AND " + at("m", va, ka) + " AND sn.ltree_path <@ mn.ltree_path) THEN 'STATIC'");
+        }
+        if (t.matches()) {
+            cases.add("WHEN EXISTS (SELECT 1 FROM shelf_matches sm WHERE sm.shelf_id = " + s + " AND sm.version = " + t.version() + " AND sm.card_id = sn.e) "
+                    + "AND EXISTS (SELECT 1 FROM shelf_rule_roots rr WHERE rr.shelf_id = " + s + " AND rr.version = " + t.version()
+                    + " AND sn.ltree_path <@ rr.root_path) THEN 'RULE'");
+        }
+        return "WITH cand AS (" + String.join(" UNION ", branches) + "), "
+                + "seen AS (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
+                + "chosen AS (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
+                + "AND NOT EXISTS (SELECT 1 FROM shelf_members x JOIN library_nodes xn ON xn.node_id = x.node_id WHERE x.shelf_id = " + s
+                + " AND x.effect = 'EXCLUDE' AND " + at("x", va, ka) + " AND sn.ltree_path <@ xn.ltree_path))";
+    }
+
+    /** A member row in force at (validAt, knownAt). */
+    static String at(String alias, String va, String ka) {
+        return "(" + alias + ".valid_from <= " + va + " AND (" + alias + ".valid_to IS NULL OR " + alias + ".valid_to > " + va + ") AND " + alias
+                + ".tx_from <= " + ka + " AND (" + alias + ".tx_to IS NULL OR " + alias + ".tx_to > " + ka + "))";
+    }
+}

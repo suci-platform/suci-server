@@ -8,5 +8,13 @@
   <description>Shelves, Reading Rooms, Study Tables, the Exam Room.</description>
   <dependencies>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <!-- S13: ReaderSql (the one publication rule), the pool, and the schema file for tests -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <!-- S13: a type atom's subclasses are expanded at compile time from the pinned ontology Edition -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-ontology</artifactId><version>${project.version}</version></dependency>
+    <!-- S13: the rule is a closed JSON tree -->
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>
