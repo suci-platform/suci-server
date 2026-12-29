@@ -24,7 +24,7 @@
 #       suci.search.ef-search from recall (the server is restarted with it before anything is timed) and suci.search.as-of-most-documents from
 #       the as-of cells (the largest count with fused p95 under 3 s), both written under settingsFromThisRun. Every cell records who else used
 #       the machine (--max-foreign-cores 1.0: more on average and the cell waits --quiet-wait-seconds 300 and is measured again, up to
-#       --repeat-shared 2 times); <out>.verdict is QUIET or SHARED with the cells. search-bench-1m.sh is the one command for the R2 1M run.
+#       --repeat-shared 2 times); <out>.verdict is QUIET or SHARED with the cells. search-bench-1m.sh is the one command for the R2 10k run.
 #
 # The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
 # MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.

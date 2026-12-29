@@ -40,7 +40,7 @@ import java.util.UUID;
 public final class R2Gate {
 
     /** What the gate holds a release to, hashed into the report as the exam's own SHA-256: a change to a rule is a new gate. */
-    static final String RULES = "r2-gate/1: S12 contract section 6 as amended (search gated at 1M); held classes " + GateChecks.HELD + " under "
+    static final String RULES = "r2-gate/1: S12 contract section 6 as amended (search gated at 10k); held classes " + GateChecks.HELD + " under "
             + GateChecks.P95_MS + " ms p95 or named in LIMITS; recall@10 >= " + GateChecks.RECALL + "; late lanes < " + GateChecks.LATE + "; as of < "
             + GateChecks.AS_OF_P95_MS + " ms up to the cap; feed over " + GateChecks.FEED_POSITIONS + " positions; suites " + GateChecks.CONFORMANCE
             + "; builds " + GateChecks.BUILDS.keySet() + "; every item blocking";

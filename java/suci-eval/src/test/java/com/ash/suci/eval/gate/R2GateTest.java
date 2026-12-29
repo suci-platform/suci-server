@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The R2 gate on small fixtures: a fake 1M bench, leakage result, parts, test reports and build results. Everything green gives PASSED, exit 0
+ * The R2 gate on small fixtures: a fake 10k bench, leakage result, parts, test reports and build results. Everything green gives PASSED, exit 0
  * and a report whose signature verifies with the exam's purpose; each blocking failure gives FAILED and exit 1 with its one sentence.
  */
 class R2GateTest {
@@ -41,11 +41,11 @@ class R2GateTest {
         Files.createDirectories(r.resolve("docs"));
         Files.createDirectories(r.resolve("db"));
         Files.writeString(r.resolve("db/suci-schema.sql"), SchemaFile.text(), StandardCharsets.UTF_8);
-        Files.writeString(r.resolve("docs/LIMITS.md"), "# Limits\n\n- At 10M, 200 ms p95 is not shown; it is measured at 1M only.\n"
-                + "- Agent class (36,000 passages): fused p95 412 ms at 1M, a stated limit.\n", StandardCharsets.UTF_8);
-        Files.writeString(r.resolve("docs/SIZING.md"), "# Sizing\n\nSearch meets 200 ms p95 when the tables fit in memory. Measured at 1M passages.\n",
+        Files.writeString(r.resolve("docs/LIMITS.md"), "# Limits\n\n- At 10M, 200 ms p95 is not shown; it is measured at 10k only.\n"
+                + "- Agent class (36,000 passages): fused p95 412 ms at 10k, a stated limit.\n", StandardCharsets.UTF_8);
+        Files.writeString(r.resolve("docs/SIZING.md"), "# Sizing\n\nSearch meets 200 ms p95 when the tables fit in memory. Measured at 10k passages.\n",
                 StandardCharsets.UTF_8);
-        Files.writeString(r.resolve("CHANGELOG.md"), "# Changelog\n\n## Release 2\n\n- Search at 1M.\n", StandardCharsets.UTF_8);
+        Files.writeString(r.resolve("CHANGELOG.md"), "# Changelog\n\n## Release 2\n\n- Search at 10k.\n", StandardCharsets.UTF_8);
         return r;
     }
 
@@ -75,7 +75,7 @@ class R2GateTest {
         Path b = dir.resolve("bench");
         Files.createDirectories(b);
         ObjectNode root = JSON.createObjectNode();
-        ObjectNode st = root.putArray("stages").addObject().put("passages", 1_000_000);
+        ObjectNode st = root.putArray("stages").addObject().put("passages", 10_000);
         ObjectNode now = st.putObject("now").putObject("8 clients");
         for (String cls : List.of("whole", "0.1%", "30k", "agent", "60%")) {
             ObjectNode c = now.putObject(cls);
@@ -219,7 +219,7 @@ class R2GateTest {
         String why = r.item(2).path("failures").toString();
         assertTrue(why.contains("quiet machine"), why);
         assertTrue(why.contains("The class 30k has a fused p95 of 260 ms and LIMITS does not name it"), why);
-        assertTrue(why.contains("Leakage finding at 1M"), why);
+        assertTrue(why.contains("Leakage finding at 10k"), why);
         assertTrue(why.contains("recall@10 is 0.85"), why);
         assertTrue(why.contains("5 of 3600"), why);
     }
@@ -228,25 +228,28 @@ class R2GateTest {
     void aHeldClassThatMissesPassesWhenLimitsNamesItWithItsFigure() throws Exception {
         green();
         bench("QUIET", st -> ((ObjectNode) st.path("now").path("8 clients").path("30k")).set("fused", cell(260, 400, 0)));
-        Files.writeString(dir.resolve("repo/docs/LIMITS.md"), "\n- The 30k class misses: fused p95 260 ms at 1M.\n", java.nio.file.StandardOpenOption.APPEND);
+        Files.writeString(dir.resolve("repo/docs/LIMITS.md"), "\n- The 30k class misses: fused p95 260 ms at 10k.\n", java.nio.file.StandardOpenOption.APPEND);
         Ran r = gate(Map.of());
         assertEquals(0, r.code(), r.out());
         assertTrue(r.item(2).path("figures").path("heldTo200ms").path("30k").path("namedInLimits").asBoolean());
     }
 
     @Test
-    void aDocumentClaimingMoreThan1MBlocksAndTheRepositoryDocumentsDoNot() throws Exception {
+    void aDocumentClaimingMoreThan10kBlocksAndTheRepositoryDocumentsDoNot() throws Exception {
         green();
         Files.writeString(dir.resolve("repo/docs/SIZING.md"), "\nSearch meets 200 ms p95 at 10M passages.\n", java.nio.file.StandardOpenOption.APPEND);
         Ran r = gate(Map.of());
         assertEquals(1, r.code());
         assertTrue(r.item(2).path("failures").toString().contains("docs/SIZING.md:5"), r.item(2).toString());
         DocsClaims.Result real = DocsClaims.check(Path.of("../.."));
-        assertEquals(List.of(), real.claims(), "the repository's own documents claim nothing past 1M");
+        assertEquals(List.of(), real.claims(), "the repository's own documents claim nothing past 10k");
         assertTrue(real.limitsStatesIt());
         assertTrue(DocsClaims.claims("Search answers in 200 ms p95 at any size."));
-        assertFalse(DocsClaims.claims("At 10M, 200 ms p95 is not shown; it is measured at 1M only."));
-        assertFalse(DocsClaims.claims("Refused over 2,000,000 passages; 200 ms p95 up to about 30,000 passages."));
+        assertFalse(DocsClaims.claims("At 10M, 200 ms p95 is not shown; it is measured at 10k only."));
+        assertTrue(DocsClaims.claims("Search answers in 200 ms p95 at 1M passages."));
+        assertTrue(DocsClaims.claims("Search meets 200 ms p95 for carved scopes up to about 30,000 passages."));
+        assertFalse(DocsClaims.claims("200 ms p95 is shown at 10,000 passages."));
+        assertFalse(DocsClaims.claims("Refused over 2,000,000 passages; 200 ms p95 is shown at 10k only."));
     }
 
     @Test
