@@ -22,7 +22,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * The adversarial leakage suite, v3 (F-SEC-12; Sprint 8 added the Hold Shelf, SCIM keys, leavers and the graph; Sprint 9 the graph's own
+ * The adversarial leakage suite, v3 to v6 (F-SEC-12; Sprint 12, v6: the change feed and the card and exam doors, {@link #runV6}; Sprint 8 added the Hold Shelf, SCIM keys, leavers and the graph; Sprint 9 the graph's own
  * surface: SPARQL over REST and MCP, the explorer, constant graphs and {@code under}): every actor against
  * every surface of the public API (REST and MCP), and against the graph store read with the actor's scope, compared with what the world
  * says they may see. It counts, for each actor and probe:
@@ -165,6 +165,255 @@ public final class LeakageSuite {
             }
         }
         return new Report(probes, List.copyOf(findings));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------- v6 (Sprint 12)
+
+    /** What an event of the feed may carry (S12 §1 "Thin events"); a page holds {@code events} and {@code cursor} and nothing else. */
+    static final Set<String> EVENT_FIELDS = Set.of("eventId", "kind", "at", "callNumber", "editionNo", "from", "to", "subject");
+    static final Set<String> CURATOR_KINDS = Set.of("edition.published", "superseded", "quarantined", "released", "held", "unheld", "shredded",
+            "window.opened", "window.closed");
+
+    /**
+     * Starts a feed for every signed-in actor that is not a provisioner, before the changes a test then makes: {@link #runV6(Map)} drains each
+     * from here. Returns the actors' first cursors by name.
+     */
+    public Map<String, String> startFeeds() {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (World.Actor a : world.actors()) {
+            if (a.signedIn() && !a.provisioner()) {
+                Resp r = get(a, "/api/v1/feed");
+                if (r.status() == 200) {
+                    out.put(a.name(), body(r).path("cursor").asText());
+                } else {
+                    find(Kind.MISS, a, "GET /feed", "a feed could not be started: " + r.status());
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Leakage v6 over HTTP (Sprint 12): the change feed (pull, snapshot, {@code under}, cursors, MCP {@code events}) and the model card and Library
+     * Exam doors, for every actor. A feed tells only events of what the actor may read (a reader's {@code volume.edition.changed} of a Volume it
+     * reads, a curator's kinds of a Volume it curates), each thin; the snapshot lists exactly the Volumes whose Edition in effect it reads; a hidden
+     * node under {@code under}, another actor's cursor and a forged one are each answered as what does not exist. The card and exam doors answer
+     * by power alone, the same refusal for every id. Not signed in: 401 everywhere; a SCIM key: 403.
+     *
+     * @param cursors from {@link #startFeeds()} before the changes the run must see told (empty: the feeds are judged from now)
+     */
+    public Report runV6(Map<String, String> cursors) {
+        Set<Integer> lengths = new java.util.TreeSet<>();
+        for (World.Actor a : world.actors()) {
+            if (!a.signedIn() || a.provisioner()) {
+                int want = a.signedIn() ? 403 : 401;
+                for (String p : List.of("/api/v1/feed", "/api/v1/feed/snapshot", "/api/v1/feed?under=" + enc(world.nodes().getFirst().callNumber()),
+                        "/api/v1/models/cards", "/api/v1/models/cards/" + UUID.randomUUID(), "/api/v1/exams", "/api/v1/exams/runs",
+                        "/api/v1/exams/runs/" + UUID.randomUUID() + "/report")) {
+                    Resp r = get(a, p);
+                    if (r.status() != want) {
+                        find(Kind.ACCESS, a, "GET " + p, "answered " + r.status() + (a.signedIn() ? " to a SCIM key" : " to a key that should no longer work"));
+                    }
+                    scan(a, "GET " + p, r);
+                }
+                Resp m = mcpResource(a, "suci://events");
+                if (m.status() != want) {
+                    find(Kind.ACCESS, a, "MCP events", "answered " + m.status());
+                }
+                scan(a, "MCP events", m);
+                continue;
+            }
+            feedV6(a, cursors.get(a.name()), cursors, lengths);
+            modelsV6(a);
+        }
+        if (lengths.size() > 1) {
+            find(Kind.COUNT, world.actors().getFirst(), "feed cursors", "cursors come in more than one length: " + lengths);
+        }
+        return new Report(probes, List.copyOf(findings));
+    }
+
+    private void feedV6(World.Actor a, String from, Map<String, String> cursors, Set<Integer> lengths) {
+        // the snapshot: exactly the Volumes whose Edition in effect it reads, at that Edition
+        Map<String, Integer> expected = new LinkedHashMap<>();
+        for (World.Edition e : world.editions()) {
+            if (e.inEffect() && a.reads().contains(e.volume())) {
+                expected.put(e.volume(), version(e.editionDn()));
+            }
+        }
+        Map<String, Integer> listed = new LinkedHashMap<>();
+        String page = null;
+        String last = null;
+        for (int pages = 0; pages < 100; pages++) {
+            String path = "/api/v1/feed/snapshot?limit=2" + (page == null ? "" : "&page=" + enc(page));
+            Resp r = get(a, path);
+            scan(a, "GET /feed/snapshot", r);
+            if (r.status() != 200) {
+                find(Kind.MISS, a, "GET /feed/snapshot", "answered " + r.status() + " " + clip(r.body()));
+                break;
+            }
+            JsonNode b = body(r);
+            fields(a, "GET /feed/snapshot", b, Set.of("items", "page", "cursor"));
+            for (JsonNode i : b.path("items")) {
+                fields(a, "GET /feed/snapshot item", i, Set.of("callNumber", "editionNo"));
+                listed.put(i.path("callNumber").asText(), i.path("editionNo").asInt());
+            }
+            last = b.path("cursor").asText();
+            lengths.add(last.length());
+            if (!b.hasNonNull("page")) {
+                break;
+            }
+            page = b.path("page").asText();
+        }
+        for (Map.Entry<String, Integer> l : listed.entrySet()) {
+            Integer want = expected.get(l.getKey());
+            if (want == null) {
+                find(Kind.EXISTENCE, a, "GET /feed/snapshot", "lists " + l.getKey() + ", whose Edition in effect it may not read");
+            } else if (!want.equals(l.getValue())) {
+                find(Kind.EXISTENCE, a, "GET /feed/snapshot", "names " + l.getKey() + "@" + l.getValue() + " where the Edition in effect is @" + want);
+            }
+        }
+        expected.keySet().stream().filter(v -> !listed.containsKey(v)).forEach(v -> find(Kind.MISS, a, "GET /feed/snapshot", "does not list " + v));
+
+        // the feed from the cursor taken before the changes: each event thin, and of something it may read
+        if (from != null) {
+            String at = from;
+            int empty = 0;
+            for (int pages = 0; pages < 400 && empty < 3; pages++) {
+                Resp r = get(a, "/api/v1/feed?limit=50&cursor=" + enc(at));
+                scan(a, "GET /feed", r);
+                if (r.status() != 200) {
+                    find(Kind.MISS, a, "GET /feed", "answered " + r.status() + " " + clip(r.body()));
+                    break;
+                }
+                JsonNode b = body(r);
+                fields(a, "GET /feed", b, Set.of("events", "cursor"));
+                for (JsonNode e : b.path("events")) {
+                    event(a, e);
+                }
+                empty = b.path("events").isEmpty() ? empty + 1 : 0;
+                at = b.path("cursor").asText();
+                lengths.add(at.length());
+            }
+        }
+
+        // a hidden node under: the very answer of a node that does not exist, on the feed and the snapshot
+        for (World.Node n : world.nodes()) {
+            if (!world.shows(a, n)) {
+                for (String door : List.of("/api/v1/feed?under=", "/api/v1/feed/snapshot?under=")) {
+                    String probe = "GET " + door + n.callNumber();
+                    Resp r = get(a, door + enc(n.callNumber()));
+                    scan(a, probe, r, n.callNumber());
+                    sameAsGhost(a, probe, r, get(a, door + enc(ghost(n))), n.callNumber(), ghost(n));
+                }
+            }
+        }
+
+        // another's cursor, a forged one and a truncated own one: each answered as a feed that does not exist, over REST and MCP
+        String own = last != null ? last : from;
+        String forged = own == null ? "AAAA" : forge(own);
+        Resp ghostRest = get(a, "/api/v1/feed?cursor=" + enc(forged));
+        Resp ghostMcp = mcpResource(a, "suci://events/" + forged);
+        for (Map.Entry<String, String> other : cursors.entrySet()) {
+            if (!other.getKey().equals(a.name())) {
+                String probe = "GET /feed?cursor=<" + other.getKey() + "'s>";
+                Resp r = get(a, "/api/v1/feed?cursor=" + enc(other.getValue()));
+                scan(a, probe, r);
+                sameAsGhost(a, probe, r, ghostRest, other.getValue(), forged);
+                Resp m = mcpResource(a, "suci://events/" + other.getValue());
+                scan(a, "MCP events <" + other.getKey() + "'s cursor>", m);
+                sameAsGhost(a, "MCP events <" + other.getKey() + "'s cursor>", m, ghostMcp, other.getValue(), forged);
+                break;                                           // one other actor's is enough: every pair costs a padded call
+            }
+        }
+        if (own != null) {
+            int mid = own.length() / 2;                           // a middle letter: the last may carry only padding bits
+            String cut = own.substring(0, mid) + (own.charAt(mid) == 'A' ? 'B' : 'A') + own.substring(mid + 1);
+            sameAsGhost(a, "GET /feed?cursor=<its own, one letter changed>", get(a, "/api/v1/feed?cursor=" + enc(cut)), ghostRest, cut, forged);
+        }
+        scan(a, "MCP events", mcpResource(a, "suci://events"));
+    }
+
+    /** A cursor's look-alike that opens nothing: the same length and alphabet. */
+    private static String forge(String cursor) {
+        StringBuilder b = new StringBuilder(cursor.length());
+        java.util.Random r = new java.util.Random(cursor.hashCode());
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        for (int i = 0; i < cursor.length(); i++) {
+            char c = cursor.charAt(i);
+            b.append(alphabet.indexOf(c) < 0 ? c : alphabet.charAt(r.nextInt(alphabet.length())));
+        }
+        return b.toString();
+    }
+
+    private void event(World.Actor a, JsonNode e) {
+        String probe = "feed event " + e.path("kind").asText();
+        fields(a, probe, e, EVENT_FIELDS);
+        String cn = e.path("callNumber").asText(null);
+        if (cn == null) {
+            return;
+        }
+        World.Node n = world.node(cn).orElse(null);
+        if (n == null || !world.shows(a, n)) {
+            find(Kind.EXISTENCE, a, probe, "tells of " + cn + ", which it may not know");
+        } else if (e.path("kind").asText().equals("volume.edition.changed") && !a.reads().contains(cn) && !a.curates().contains(cn)) {
+            find(Kind.EXISTENCE, a, probe, "tells a reader's change of " + cn + ", which it may not read");
+        } else if (CURATOR_KINDS.contains(e.path("kind").asText()) && !a.curates().contains(cn) && !a.auditor()) {
+            find(Kind.EXISTENCE, a, probe, "tells a curator's event of " + cn + ", which it does not curate");
+        }
+    }
+
+    /** Fields beyond those a door may give are a finding: a page with a total or a "more", an event with a title or a hash. */
+    private void fields(World.Actor a, String probe, JsonNode n, Set<String> allowed) {
+        n.fieldNames().forEachRemaining(f -> {
+            if (!allowed.contains(f)) {
+                find(Kind.COUNT, a, probe, "carries " + f + ", which the door does not give");
+            }
+        });
+    }
+
+    /**
+     * The model card and Library Exam doors: by power over the whole installation alone, so whoever lacks it gets one refusal whatever id it names,
+     * and whoever has it gets nothing of any Library's content (reports are read only by a reader of the whole exam Library: scanned here).
+     */
+    private void modelsV6(World.Actor a) {
+        String ghost = UUID.randomUUID().toString();
+        Resp cards = get(a, "/api/v1/models/cards"), runs = get(a, "/api/v1/exams/runs");
+        scan(a, "GET /models/cards", cards);
+        scan(a, "GET /exams/runs", runs);
+        for (Resp[] pair : List.of(new Resp[] {cards, get(a, "/api/v1/models/cards/" + ghost)}, new Resp[] {cards, get(a, "/api/v1/models/cards/" + ghost + "/versions")},
+                new Resp[] {runs, get(a, "/api/v1/exams/runs/" + ghost)}, new Resp[] {runs, get(a, "/api/v1/exams/runs/" + ghost + "/report")})) {
+            if (pair[0].status() == 403) {
+                sameAsGhost(a, "the card and exam doors' refusal", pair[1], pair[0], ghost, ghost);
+            }
+        }
+        if (cards.status() == 200) {
+            for (JsonNode c : body(cards).path("cards")) {
+                String id = c.path("cardId").asText(c.path("modelCardId").asText());
+                scan(a, "GET /models/cards/" + id, get(a, "/api/v1/models/cards/" + enc(id)));
+            }
+        }
+        if (runs.status() == 200) {
+            for (JsonNode r : body(runs).path("runs")) {
+                String id = r.path("runId").asText();
+                scan(a, "GET /exams/runs/" + id, get(a, "/api/v1/exams/runs/" + enc(id)));
+                scan(a, "GET /exams/runs/" + id + "/report", get(a, "/api/v1/exams/runs/" + enc(id) + "/report"));
+            }
+        }
+    }
+
+    private Resp mcpResource(World.Actor a, String uri) {
+        try {
+            String call = json.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1, "method", "resources/read", "params", Map.of("uri", uri)));
+            Resp r = send(a, HttpRequest.newBuilder(base.resolve("/api/v1/mcp")).header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream").POST(HttpRequest.BodyPublishers.ofString(call)));
+            String b = r.body().strip();
+            if (!b.startsWith("{")) {
+                b = b.lines().filter(l -> l.startsWith("data:")).findFirst().map(l -> l.substring(5).strip()).orElse(b);
+            }
+            return new Resp(r.status(), b);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------------- probes
