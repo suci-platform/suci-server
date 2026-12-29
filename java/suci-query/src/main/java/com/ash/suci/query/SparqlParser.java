@@ -94,9 +94,19 @@ public final class SparqlParser {
     /** What kind of answer the query asks for. */
     public enum Form { SELECT, ASK }
 
-    /** A parsed query: its form and plan; for SELECT, the root is a Project (under any DISTINCT, ORDER BY or LIMIT) naming the answer's variables. */
-    public record Parsed(Form form, QueryPlan plan) {
+    /**
+     * A parsed query: its form and plan; for SELECT, the root is a Project (under any DISTINCT, ORDER BY or LIMIT) naming the answer's
+     * variables. {@code focus}: the Shelf its FROM or FROM NAMED names ({@code urn:focus:<shelfId>}, Sprint 13), or null; the caller resolves it
+     * to a Shelf selector that narrows the reader's scope, as FROM never widens it.
+     */
+    public record Parsed(Form form, QueryPlan plan, String focus) {
+        public Parsed(Form form, QueryPlan plan) {
+            this(form, plan, null);
+        }
     }
+
+    /** A Shelf's name in a dataset clause. */
+    private static final java.util.regex.Pattern FOCUS = java.util.regex.Pattern.compile("urn:focus:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private SparqlParser() {
     }
@@ -112,15 +122,32 @@ public final class SparqlParser {
         if (!q.isSelectType() && !q.isAskType()) {
             throw new GraphException(GraphException.Kind.UNSUPPORTED, "Only SELECT and ASK queries are supported.");
         }
-        if (q.hasDatasetDescription()) {
-            throw new GraphException(GraphException.Kind.UNSUPPORTED, "FROM and FROM NAMED are not supported: the scope decides the graphs.");
-        }
+        String focus = focus(q);
         Op op = Algebra.compile(q);
         QueryPlan plan = new SparqlParser().op(op, QueryPlan.DEFAULT_GRAPH);
         if (q.isSelectType() && !hasProject(plan)) {
             plan = new QueryPlan.Project(plan, q.getProjectVars().stream().map(v -> var(v.getVarName())).toList());
         }
-        return new Parsed(q.isAskType() ? Form.ASK : Form.SELECT, plan);
+        return new Parsed(q.isAskType() ? Form.ASK : Form.SELECT, plan, focus);
+    }
+
+    /**
+     * The one Shelf a dataset clause may name: every FROM and FROM NAMED must be the same {@code urn:focus:<shelfId>}. Any other graph is
+     * refused, as before Sprint 13: the scope decides the graphs, and a Shelf only narrows it.
+     */
+    private static String focus(Query q) {
+        if (!q.hasDatasetDescription()) {
+            return null;
+        }
+        java.util.Set<String> named = new java.util.TreeSet<>();
+        // a Shelf id is a UUID, the same in either case
+        q.getGraphURIs().forEach(g -> named.add(FOCUS.matcher(g).matches() ? g.toLowerCase(java.util.Locale.ROOT) : g));
+        q.getNamedGraphURIs().forEach(g -> named.add(FOCUS.matcher(g).matches() ? g.toLowerCase(java.util.Locale.ROOT) : g));
+        if (named.size() != 1 || !FOCUS.matcher(named.iterator().next()).matches()) {
+            throw new GraphException(GraphException.Kind.UNSUPPORTED,
+                    "FROM and FROM NAMED may name one shelf only, as urn:focus:<shelfId>: the scope decides the graphs.");
+        }
+        return named.iterator().next();
     }
 
     /**

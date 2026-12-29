@@ -5,12 +5,14 @@ import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.graph.GraphScopes;
+import com.ash.suci.app.graph.ShelfScopes;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.config.SuciConfig;
+import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.persistence.PgFacts;
@@ -53,7 +55,9 @@ import org.springframework.web.bind.annotation.RestController;
  * <li>{@code GET /api/v1/facts}: the facts under the reader's Library Card, of the Edition the reader sees of each document (the one
  * publication rule, {@code ReaderSql.published}) at {@code validAt} as known at {@code knownAt}, recorded by {@code knownAt}; narrowed by
  * {@code concept}, {@code currency}, {@code kind}, {@code min}, {@code max} and {@code under}. A hidden {@code under} answers 404, as one
- * that does not exist. The count is of the rows answered, so it never includes a row the reader cannot see.</li>
+ * that does not exist. The count is of the rows answered, so it never includes a row the reader cannot see. {@code shelf} (S13, an id
+ * or {@code urn:focus:<shelfId>}) narrows to the facts of the Shelf's member Editions the reader sees; a Shelf they cannot see answers the
+ * one 404 of a Shelf that does not exist.</li>
  * <li>{@code GET /api/v1/editions/{id}/tables[/{n}]?format=json|csv}: the Markdown tables Tier 1 found, under the Edition's own read rules
  * (content.read where it lives; the Edition in effect, or any Edition for a curator); a hidden Edition answers 404.</li>
  * </ul>
@@ -77,9 +81,11 @@ public class FactsController {
     private final PgAudit audit;
     private final DataSource ds;
     private final String nodeId;
+    private final ShelfScopes shelfScopes;
 
     public FactsController(PgFacts facts, GraphScopes scopes, PgStacks stacks, Authority authority, Entitlements entitlements,
-            EditionService editions, PgAudit audit, DataSource ds, SuciConfig config) {
+            EditionService editions, PgAudit audit, DataSource ds, SuciConfig config, ShelfScopes shelfScopes) {
+        this.shelfScopes = shelfScopes;
         this.facts = facts;
         this.scopes = scopes;
         this.stacks = stacks;
@@ -99,8 +105,10 @@ public class FactsController {
             @RequestParam(name = "min", required = false) String min, @RequestParam(name = "max", required = false) String max,
             @RequestParam(name = "under", required = false) String under, @RequestParam(name = "validAt", required = false) String validAtText,
             @RequestParam(name = "knownAt", required = false) String knownAtText, @RequestParam(name = "limit", required = false) String limitText,
-            @RequestParam(name = "cursor", required = false) String cursor, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+            @RequestParam(name = "cursor", required = false) String cursor, @RequestParam(name = "shelf", required = false) String shelfText,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
+        UUID shelf = ShelfScopes.parse("shelf", shelfText);
         Instant now = Instant.now();
         Instant validAt = instant("validAt", validAtText, now), knownAt = instant("knownAt", knownAtText, now);
         if (validAt.isAfter(now) || knownAt.isAfter(now)) {
@@ -142,18 +150,30 @@ public class FactsController {
         }
         CallNumber at = callNumber(under);
         String target = "sha256:" + sha256(String.join("\n", String.valueOf(concept), String.valueOf(currency), String.valueOf(kind),
-                String.valueOf(min), String.valueOf(max), String.valueOf(under)));
+                String.valueOf(min), String.valueOf(max), String.valueOf(under)) + (shelf == null ? "" : "\n" + shelf));
         GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
         if (at != null && !visible(who, reader, at)) {
             write(who, reader, target, "DENIED", Map.of("validAt", validAt.toString(), "knownAt", knownAt.toString()));
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + at);
+        }
+        String members = null;
+        if (shelf != null) {
+            // resolved whatever the reader's scope holds: a hidden Shelf and a missing one give the same 404, in the same steps
+            GraphScope.Rule.Shelf selector;
+            try {
+                selector = shelfScopes.selector(who, reader, shelf, validAt, knownAt);
+            } catch (SuciException e) {
+                write(who, reader, target, "DENIED", Map.of("validAt", validAt.toString(), "knownAt", knownAt.toString()));
+                throw e;
+            }
+            members = selector.memberCards() == null ? PgFacts.NO_MEMBERS : selector.memberCards();
         }
         List<PgFacts.Found> rows = List.of();
         Optional<SubtreeScope> scope = reader.blocked() ? Optional.empty()
                 : reader.rule().map(r -> new SubtreeScope(r.allowed(), r.denied())).map(s -> at == null ? s : s.under(at));
         if (scope.isPresent() && !scope.get().allowed().isEmpty()) {
             rows = facts.query(new PgFacts.Query(scope.get().allowed(), scope.get().denied(), concept, currency, kind, lo, hi, validAt, knownAt, after,
-                    limit + 1));
+                    limit + 1, members));
         }
         boolean truncated = rows.size() > limit;
         if (truncated) {
@@ -176,6 +196,9 @@ public class FactsController {
         detail.put("knownAt", knownAt.toString());
         detail.put("rows", out.size());
         detail.put("truncated", truncated);
+        if (shelf != null) {
+            detail.put("shelf", shelf.toString());
+        }
         write(who, reader, target, "ALLOWED", detail);
         return answer;
     }

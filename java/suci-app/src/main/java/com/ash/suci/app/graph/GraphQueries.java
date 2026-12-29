@@ -108,7 +108,7 @@ public class GraphQueries {
                 case "editions" -> EDITIONS;
                 case "domain" -> DOMAIN;
                 case "all" -> ALL;
-                default -> throw bad("graphs is editions, domain or all.");
+                default -> throw bad("graphs is editions, domain, all or a shelf as urn:focus:<shelfId>.");
             };
         }
     }
@@ -118,7 +118,13 @@ public class GraphQueries {
      * answer may take as JSON (rows are dropped from the end to fit, before the audit counts them); 0 for no cap.
      */
     public record Request(String query, Instant validAt, Instant knownAt, CallNumber under, Graphs graphs, List<String> kgs, int limit,
-            int timeoutMs, String via, int maxChars) {
+            int timeoutMs, String via, int maxChars, UUID shelf) {
+
+        /** A query that names no Shelf in a field (its FROM may still name one). */
+        public Request(String query, Instant validAt, Instant knownAt, CallNumber under, Graphs graphs, List<String> kgs, int limit, int timeoutMs,
+                String via, int maxChars) {
+            this(query, validAt, knownAt, under, graphs, kgs, limit, timeoutMs, via, maxChars, null);
+        }
     }
 
     private final GraphStores stores;
@@ -131,9 +137,11 @@ public class GraphQueries {
     /** The Graph Lens (Sprint 10, §4), or SQL only (the default). */
     private final LensRouter lens;
     private final ConcurrentHashMap<String, AtomicInteger> running = new ConcurrentHashMap<>();
+    private final ShelfScopes shelves;
 
     public GraphQueries(GraphStores stores, GraphScopes scopes, PgStacks stacks, Authority authority, DataSource ds, SuciConfig config,
-            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency, LensRouter lens) {
+            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency, LensRouter lens, ShelfScopes shelves) {
+        this.shelves = shelves;
         this.lens = lens;
         this.stores = stores;
         this.scopes = scopes;
@@ -161,6 +169,13 @@ public class GraphQueries {
             SparqlParser.Parsed parsed = parse(req.query());
             caps(parsed.plan());
             Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, req.under(), req.graphs(), req.kgs(), validAt, knownAt);
+            UUID shelf = ShelfScopes.one(req.shelf(), parsed.focus() == null ? null : ShelfScopes.parse("FROM", parsed.focus()));
+            if (shelf != null) {
+                // resolved whatever the reader's scope holds, so a reader who sees nothing gets the same 404 for a hidden Shelf as anyone
+                GraphScope.Rule.Shelf selector = shelves.selector(who, reader, shelf, validAt, knownAt);
+                rule = rule.map(r -> r.narrowShelf(selector));
+                audit.shelf = shelf;
+            }
             notAsOfDomain(rule, knownAt, now);
             Map<String, Object> out = new LinkedHashMap<>();
             try (Permit p = permit(who, req.timeoutMs())) {
@@ -1150,6 +1165,8 @@ public class GraphQueries {
         final Instant validAt, knownAt;
         long rows;
         boolean truncated;
+        /** The Shelf the query read, once resolved (S13 Tier C). */
+        UUID shelf;
         /** A refusal of what the reader may not ask (a time to come), audited DENIED although it answers 400. */
         boolean denied;
 
@@ -1170,6 +1187,9 @@ public class GraphQueries {
             detail.put("knownAt", knownAt.toString());
             detail.put("rows", rows);
             detail.put("truncated", truncated);
+            if (shelf != null) {
+                detail.put("shelf", shelf.toString());
+            }
             try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("INSERT INTO audit_log (principal_id, on_behalf_of, "
                     + "action, target, outcome, detail, privileged, node_id) VALUES (?, ?, 'graph.query', ?, ?, ?::jsonb, ?, ?)")) {
                 ps.setString(1, who);

@@ -36,11 +36,22 @@ public final class PgFacts {
 
     /**
      * A search. {@code allowed} and {@code denied}: the reader's subtrees (already met with {@code under}); the other fields narrow it.
-     * {@code after}: the last row of the page before ({@code cardId}, {@code tier}, {@code ordinal}), or null.
+     * {@code after}: the last row of the page before ({@code cardId}, {@code tier}, {@code ordinal}), or null. {@code shelf} (Sprint 13):
+     * when set, only facts of the Shelf's member Editions this reader sees, given as the catalogue's membership SQL ({@code MembershipSql.cards},
+     * rows with a {@code card_id}; built by Sūci, never from request text); {@link #NO_MEMBERS} when the Shelf can have none for this reader.
      */
     public record Query(List<CallNumber> allowed, List<CallNumber> denied, String concept, String currency, String kind, BigDecimal min,
-            BigDecimal max, Instant validAt, Instant knownAt, Object[] after, int limit) {
+            BigDecimal max, Instant validAt, Instant knownAt, Object[] after, int limit, String shelf) {
+
+        /** A search that names no Shelf. */
+        public Query(List<CallNumber> allowed, List<CallNumber> denied, String concept, String currency, String kind, BigDecimal min, BigDecimal max,
+                Instant validAt, Instant knownAt, Object[] after, int limit) {
+            this(allowed, denied, concept, currency, kind, min, max, validAt, knownAt, after, limit, null);
+        }
     }
+
+    /** The {@code shelf} of a {@link Query} whose Shelf has no member this reader can see: no rows. */
+    public static final String NO_MEMBERS = "SELECT NULL::uuid AS card_id WHERE FALSE";
 
     /** A Markdown table Tier 1 found: its number in the Edition (from 1), its heading, its header and its rows. */
     public record Table(int n, String label, String valueJson, String spanRef) {
@@ -154,13 +165,18 @@ public final class PgFacts {
         if (q.allowed().isEmpty()) {
             return List.of();
         }
-        StringBuilder sql = new StringBuilder("SELECT f.card_id, cc.edition_dn, n.call_number, " + COLUMNS + " FROM facts f "
+        // a Shelf's facts are read from its members' side: the membership query starts from the reader's own ranges and each member card
+        // reaches its facts by key, so a hidden member is never read; the membership holds the publication rule (or a pin the reader may read)
+        String from = q.shelf() == null ? "facts f" : "(SELECT DISTINCT sm.card_id FROM (" + q.shelf() + ") sm) shelf_c JOIN facts f ON f.card_id = shelf_c.card_id";
+        StringBuilder sql = new StringBuilder("SELECT f.card_id, cc.edition_dn, n.call_number, " + COLUMNS + " FROM " + from + " "
                 + "JOIN catalog_cards cc ON cc.card_id = f.card_id JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE (");
         sql.append(q.allowed().stream().map(a -> "n.ltree_path <@ ?::ltree").collect(Collectors.joining(" OR "))).append(")");
         if (!q.denied().isEmpty()) {
             sql.append(" AND NOT (").append(q.denied().stream().map(a -> "n.ltree_path <@ ?::ltree").collect(Collectors.joining(" OR "))).append(")");
         }
-        sql.append(" AND ").append(ReaderSql.published("f", q.validAt(), q.knownAt()));
+        if (q.shelf() == null) {
+            sql.append(" AND ").append(ReaderSql.published("f", q.validAt(), q.knownAt()));
+        }
         sql.append(" AND f.recorded_at <= ").append(ReaderSql.ts(q.knownAt()));
         List<Object> args = new ArrayList<>();
         q.allowed().forEach(a -> args.add(a.ltree()));

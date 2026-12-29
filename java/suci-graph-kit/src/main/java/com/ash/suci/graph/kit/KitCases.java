@@ -52,6 +52,12 @@ public final class KitCases {
             }
             """;
 
+    /**
+     * The graphs a store's Shelf scope admits ({@link KitStore#shelf}, Sprint 13): every case is run on it too, against the oracle over these
+     * graphs only. {@code g2} is left out, so a case that joins across graphs shows a store that reads a graph beyond the Shelf.
+     */
+    public static final java.util.Set<String> SHELF_GRAPHS = java.util.Set.of("urn:kg:g1", "urn:kg:g3");
+
     /** The cases: name, query. A name ending in "#size" compares only the number of rows (LIMIT without ORDER BY). */
     public static final Map<String, String> CASES = new LinkedHashMap<>();
 

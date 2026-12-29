@@ -41,6 +41,7 @@ public final class ScopeSql {
             case GraphScope.Rule.Graphs gs -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND g.iri IN ("
                     + gs.graphs().stream().map(Term.Iri::value).sorted().map(ScopeSql::quote).collect(Collectors.joining(", ")) + ")"
                     + " AND " + published(scope.asOf(), scope.asOf());
+            case GraphScope.Rule.Subtrees s when s.shelf() != null -> shelf(s, cols);
             case GraphScope.Rule.Subtrees s -> "SELECT " + cols + " FROM rdf_graphs g WHERE g.dropped_at IS NULL AND (" + under(s.allowed()) + ")"
                     + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
                     + " AND " + selectors(s)
@@ -49,11 +50,33 @@ public final class ScopeSql {
     }
 
     /**
+     * A Shelf scope (Sprint 13, Tier C): the graphs of the member Editions the reader sees, read from the members' side. The membership
+     * query ({@code MembershipSql.cards}) starts from the reader's own index ranges, and each member card reaches its graphs by the card
+     * index, so a hidden member, and a graph of a card that is not a member, is never read: its existence cannot show in the time. The
+     * membership replaces the publication rule, as it already holds it (the Edition the reader sees, or a pin they may read), and the
+     * subtrees and the tier and KG selectors still apply beside it, so DOMAIN reference data (no card) is never admitted and the built-in
+     * slices only when named.
+     */
+    private static String shelf(GraphScope.Rule.Subtrees s, String cols) {
+        if (s.shelf().memberCards() == null) {
+            return "SELECT " + cols + " FROM rdf_graphs g WHERE FALSE";
+        }
+        return "SELECT " + cols + " FROM (SELECT DISTINCT shelf_m.card_id FROM (" + s.shelf().memberCards() + ") shelf_m) shelf_c "
+                + "JOIN rdf_graphs g ON g.card_id = shelf_c.card_id WHERE g.dropped_at IS NULL AND (" + under(s.allowed()) + ")"
+                + (s.denied().isEmpty() ? "" : " AND NOT (" + under(s.denied()) + ")")
+                + " AND " + selectors(s);
+    }
+
+    /**
      * The scope's condition on graph alias {@code g} at the statement's own {@code now()}: the subtrees, the selectors and the publication
      * rule of {@link #cte}, with the reader's times replaced by {@code now()}. The Graph Lens's confirm step (Sprint 10, §4) checks the
      * graphs an answer used with it.
      */
     public static String admitsNow(GraphScope.Rule.Subtrees s) {
+        if (s.shelf() != null) {
+            // the Lens never takes a Shelf scope (S13: they fall back to SQL), so nothing it confirms can be checked against one
+            throw new IllegalArgumentException("a Shelf scope is not confirmed by the Graph Lens");
+        }
         if (s.allowed().isEmpty()) {
             return "false";
         }

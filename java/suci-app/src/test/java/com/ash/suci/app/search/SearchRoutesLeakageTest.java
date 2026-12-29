@@ -38,7 +38,9 @@ import org.junit.jupiter.api.Test;
  * <li>hidden exact duplicates of the query's vector in a Stack outside the reader's scope;</li>
  * <li>10,000 hidden passages repeating the query's word (those duplicates and the next plant's), so the GIN bitmap grows;</li>
  * <li>hidden documents under a subtree the reader is denied, 10 against 10,000;</li>
- * <li>a further Library in the reader's hash partition of {@code chunk_index}, with as many duplicates.</li>
+ * <li>a further Library in the reader's hash partition of {@code chunk_index}, with as many duplicates;</li>
+ * <li>(S13 §4) a Shelf holding the reader's visible Stack gains the denied Stack and the Vault as members: the Shelf probes work out the
+ * reader's visible members as search does and search them, so a hidden member must change neither their answer nor their time.</li>
  * </ol>
  * Vera's scope is a Wing less a denied Stack; Hal reads a whole Library in the Bank's partition but not the others, so for him the Bank's
  * duplicates are a hidden Library's. The worlds are two databases, the second a copy of the first with the plants added, sampled interleaved
@@ -110,11 +112,20 @@ class SearchRoutesLeakageTest {
                 publish(c, db.node("cn=V" + d + ",ou=S,ou=W," + hal, NodeType.VOLUME), vs);
             }
             otherChunk = publish(c, db.node("cn=O,ou=S,ou=W," + found.get(1), NodeType.VOLUME), List.of(query)).getFirst();
+            // S13 §4: a Shelf homed at the Bank holding Vera's visible Stack; the plants add members she cannot see
+            SearchDb.run(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES ('shelf-owner', 'USER', 'Owner') ON CONFLICT DO NOTHING");
+            SearchDb.run(c, "INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) VALUES ('" + SHELF + "', 'SHELF', '" + bank
+                    + "', 'shelf-owner', 'shelf-owner')");
+            member(c, PUB);
             SearchDb.run(c, "VACUUM ANALYZE");
         }
-        // the second world is a copy of the first, row for row, with the plants added; each is vacuumed, so each stands as it would
-        worlds[1] = db.copy();
-        worlds[0] = db = db.reopen();
+        // both worlds are copies of the one built, row for row, the second with the plants added; each is vacuumed, so each stands as it would.
+        // Both are copies (S13): the database written in has a physical history its copy lacks, and a probe that reads the catalogue
+        // (reader_edition, for a Shelf's members) was faster in the copy whatever was planted
+        SearchDb built = db;
+        worlds[1] = built.copy();
+        worlds[0] = db = built.copy();
+        built.close();
         plant(worlds[1]);
         try (Connection c = worlds[0].ds.getConnection()) {
             c.setAutoCommit(true);
@@ -200,6 +211,9 @@ class SearchRoutesLeakageTest {
         try (Connection c = world.ds.getConnection()) {
             c.setAutoCommit(true);
             {
+                // the Shelf's hidden members: the denied Stack (with the many documents planted below) and the Vault (with the duplicates)
+                member(c, DEN);
+                member(c, VAULT);
                 for (long chunk : new long[] {hiddenChunk, otherChunk}) {
                     duplicate(c, chunk);
                 }
@@ -217,6 +231,24 @@ class SearchRoutesLeakageTest {
             }
             SearchDb.run(c, "VACUUM ANALYZE suci.catalog_chunks, suci.chunk_index, suci.chunk_bits, suci.library_nodes");
         }
+    }
+
+    /** The Shelf of the plants: STATIC, so its members are its INCLUDE rows. */
+    static final UUID SHELF = UUID.fromString("5e1f0000-0000-4000-8000-00000000a11a");
+    static final com.ash.suci.shelves.NodeScope VERA_READS = com.ash.suci.shelves.NodeScope.of(VERA.nodes().allowed(), VERA.nodes().denied());
+
+    static void member(Connection c, String node) throws SQLException {
+        SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from) SELECT '" + SHELF + "', node_id, 'INCLUDE', "
+                + "'shelf-owner', now() - interval '1 hour', now() - interval '1 hour' FROM library_nodes WHERE call_number = '" + node + "'");
+    }
+
+    /** Vera's search scope on the Shelf, as search works it out ({@code ShelfScopes.volumes}): her visible members, as documents. */
+    static KeywordSearch.Scope onShelf(Connection c) throws SQLException {
+        java.time.Instant now = java.time.Instant.now();
+        String documents = com.ash.suci.shelves.MembershipSql.documents(new com.ash.suci.shelves.MembershipSql.Target(SHELF, null, "STATIC"),
+                VERA_READS, com.ash.suci.shelves.NodeScope.NONE, now, now);
+        List<CallNumber> docs = com.ash.suci.app.graph.ShelfScopes.volumes(c, documents, VERA.nodes(), ScopeDocs.MOST_KEYS);
+        return new KeywordSearch.Scope(new SubtreeScope(docs, List.of()), null, null);
     }
 
     /** {@link #DUPLICATES} copies of a passage, each with the query's own vector, into the search copy and its bits, as its document's. */
@@ -289,7 +321,10 @@ class SearchRoutesLeakageTest {
                 new Probe("words gin, denied", c -> words(c, VERA, WordsLane.Route.GIN)),
                 new Probe("words gin, one Library", c -> words(c, HAL, WordsLane.Route.GIN)),
                 new Probe("meaning exact, denied", c -> MeaningLane.search(c, VERA, query, MODEL).ids()),
-                new Probe("meaning exact, one Library", c -> MeaningLane.search(c, HAL, query, MODEL).ids()));
+                new Probe("meaning exact, one Library", c -> MeaningLane.search(c, HAL, query, MODEL).ids()),
+                new Probe("shelf members", c -> onShelf(c).nodes().allowed().stream().map(n -> (long) n.ltree().hashCode()).toList()),
+                new Probe("words scope, shelf", c -> words(c, onShelf(c), WordsLane.Route.SCOPE)),
+                new Probe("meaning exact, shelf", c -> MeaningLane.search(c, onShelf(c), query, MODEL).ids()));
     }
 
     /** The cover alone (plant 3 is against it): its keys, and the passages it counts, as the answer. */
@@ -453,6 +488,11 @@ class SearchRoutesLeakageTest {
                 plans.clear();
                 SearchDb.run(raw, "SET LOCAL search_path = suci, public");
                 p.lane().run(c);
+                // a query read through the extended protocol ends (and auto_explain sends its plan) when its portal is dropped, at the next
+                // statement: one more statement here, so a lane's last plan is read too
+                try (java.sql.Statement flush = c.createStatement()) {
+                    flush.execute("SELECT 1");
+                }
                 raw.commit();
                 assertFalse(plans.isEmpty(), p.name() + ": no plan was sent back");
                 for (String plan : plans) {
