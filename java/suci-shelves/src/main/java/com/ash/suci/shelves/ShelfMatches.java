@@ -92,6 +92,22 @@ public final class ShelfMatches {
         }
     }
 
+    /** One version's matches of {@code cards}, and the index rows of Volumes left with none (a move: the cards are matched again after). */
+    static void forget(Connection c, UUID shelf, int version, UUID[] cards) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("WITH gone AS (DELETE FROM shelf_matches WHERE shelf_id = ? AND version = ? AND card_id = ANY (?::uuid[]) "
+                + "RETURNING volume_node_id) DELETE FROM shelf_volume_index v USING (SELECT DISTINCT volume_node_id FROM gone) g WHERE v.shelf_id = ? "
+                + "AND v.version = ? AND v.volume_node_id = g.volume_node_id AND NOT EXISTS (SELECT 1 FROM shelf_matches m WHERE m.shelf_id = v.shelf_id "
+                + "AND m.version = v.version AND m.volume_node_id = v.volume_node_id AND m.card_id <> ALL (?::uuid[]))")) {
+            ps.setObject(1, shelf);
+            ps.setInt(2, version);
+            ps.setArray(3, c.createArrayOf("uuid", cards));
+            ps.setObject(4, shelf);
+            ps.setInt(5, version);
+            ps.setArray(6, c.createArrayOf("uuid", cards));
+            ps.executeUpdate();
+        }
+    }
+
     /**
      * A shred: deletes every match of the card, and the index rows of Volumes left with no match. A kept match would answer "was it on this
      * shelf?" about shredded content.

@@ -327,6 +327,12 @@ public final class PgStacks {
                         ps.executeUpdate();
                     }
                 }
+                // a rule's under reads where a document is: the Shelf matcher matches the moved documents again (nothing to do with no rule)
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO work_queue (kind, partition_key, payload) SELECT 'shelf.rematch', 'shelf.rematch', "
+                        + "jsonb_build_object('nodeId', ?::text) WHERE EXISTS (SELECT 1 FROM shelf_rule_roots)")) {
+                    bind(ps, me.id.toString());
+                    ps.executeUpdate();
+                }
                 UUID moveId;
                 try (PreparedStatement ps = c.prepareStatement("INSERT INTO node_moves (node_id, from_call_number, to_call_number, from_path, to_path, "
                         + "nodes_moved, moved_by) VALUES (?, ?, ?, ?::ltree, ?::ltree, ?, ?) RETURNING move_id")) {
