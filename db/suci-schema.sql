@@ -1909,6 +1909,7 @@ CREATE TABLE shelf_members (
   CHECK (valid_to IS NULL OR valid_to > valid_from),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE INDEX shelf_members_shelf ON shelf_members (shelf_id, node_id) WHERE tx_to IS NULL;
+CREATE INDEX shelf_members_shelf_closed ON shelf_members (shelf_id, node_id) WHERE tx_to IS NOT NULL;   -- as-of reads of closed member rows stay keyed by the Shelf, never by the node (S13 leakage v7)
 CREATE INDEX shelf_members_node ON shelf_members (node_id);
 CREATE FUNCTION shelf_members_pin_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
 BEGIN
