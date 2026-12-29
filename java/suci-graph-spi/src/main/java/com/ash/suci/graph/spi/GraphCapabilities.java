@@ -10,7 +10,9 @@ import java.util.Set;
  * @param sameTransactionAsCatalog true only when the graph lives in the Card Catalog's own PostgreSQL database: an Edition's card and
  *                                 its graph then commit together; otherwise they meet through the outbox (eventually, with a position)
  * @param history                  as-of reads of DOMAIN graphs are answered by the store itself; otherwise Sūci keeps the history
- * @param propertyPaths            SPARQL 1.1 property paths, with {@code maxPathDepth} for unbounded repeats (-1: no limit)
+ * @param propertyPaths            SPARQL 1.1 property paths, with {@code maxPathDepth} for unbounded repeats (-1: no limit). A store not in
+ *                                 the catalogue's transaction that declares them answers a path on the default graph over the union of the
+ *                                 graphs it is given and nothing else, every step inside them (Sprint 12)
  * @param rdfStar                  quoted triples
  * @param maxScopeGraphs           the most named graphs one query may be restricted to; beyond it Sūci uses a materialised Shelf graph
  * @param functions                the expression functions supported (SPARQL 1.1 names)

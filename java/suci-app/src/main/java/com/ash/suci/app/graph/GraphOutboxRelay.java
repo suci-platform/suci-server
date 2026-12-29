@@ -32,8 +32,10 @@ import org.slf4j.LoggerFactory;
  * reads through an {@link OutboxCursor}, which passes only settled rows in contiguous positions and waits out a gap until it is proven to
  * be a rolled-back transaction's.
  *
- * <p><b>Once.</b> The store records each change id it has applied and skips repeats, so the one window left (applied, then this node dies
- * before recording the position) re-sends changes the store ignores; the successor resumes from the recorded position.
+ * <p><b>Once.</b> The one window left is applied, then this node dies before recording the position: the store is then ahead of
+ * {@code graph_positions}. When the store can say its own position (an external store keeps it beside its data, Sprint 12 gate), the
+ * successor cuts each batch at it: changes the store's position covers are recorded as delivered and never sent again (a blank node
+ * inserted twice would be two nodes, and a shredded Edition's statements would come back until its DropGraph ran again).
  */
 public final class GraphOutboxRelay {
 
@@ -47,6 +49,7 @@ public final class GraphOutboxRelay {
     private final DataSource ds;
     private final Cluster cluster;
     private final Supplier<GraphWriter> writer;
+    private final Supplier<GraphPosition> storePosition;
     private final String provider;
     private final String nodeId;
     private final int batch;
@@ -69,6 +72,16 @@ public final class GraphOutboxRelay {
      *               starts while its store is unreachable); it may answer null when there is nothing to relay to
      */
     public GraphOutboxRelay(DataSource ds, Cluster cluster, Supplier<GraphWriter> writer, String provider, String nodeId, int batch, Duration ttl) {
+        this(ds, cluster, writer, null, provider, nodeId, batch, ttl);
+    }
+
+    /**
+     * @param storePosition the store's own record of the position it has applied (asked before a batch is sent; null, or answering null:
+     *                      the store cannot say, and every batch is sent from the catalogue's position)
+     */
+    public GraphOutboxRelay(DataSource ds, Cluster cluster, Supplier<GraphWriter> writer, Supplier<GraphPosition> storePosition, String provider,
+            String nodeId, int batch, Duration ttl) {
+        this.storePosition = storePosition;
         this.ds = ds;
         this.cluster = cluster;
         this.writer = writer;
@@ -136,7 +149,8 @@ public final class GraphOutboxRelay {
                 for (OutboxCursor.Entry<Row> e : cursor.next(c, last, batch)) {
                     send.add(e.row());
                 }
-                List<GraphChange> changes = new ArrayList<>();
+                // the changes, one per decoded row (null: nothing left to send, an erased body)
+                List<GraphChange> perRow = new ArrayList<>();
                 List<Row> decoded = new ArrayList<>();
                 for (Row r : send) {
                     GraphChange ch;
@@ -147,9 +161,7 @@ public final class GraphOutboxRelay {
                         break;
                     }
                     decoded.add(r);
-                    if (ch != null) {
-                        changes.add(ch);
-                    }
+                    perRow.add(ch);
                 }
                 if (decoded.size() == send.size()) {
                     unreadablePosition = null;
@@ -157,6 +169,20 @@ public final class GraphOutboxRelay {
                 }
                 send = decoded;
                 long upTo = send.isEmpty() ? last : send.getLast().position;
+                // the store applied what its own position covers before that position was recorded here (its last holder died in between):
+                // recorded as delivered, never sent again
+                long ahead = send.isEmpty() || storePosition == null ? last : storeAt();
+                List<GraphChange> changes = new ArrayList<>();
+                List<Row> toSend = new ArrayList<>();
+                for (int i = 0; i < send.size(); i++) {
+                    if (send.get(i).position > ahead) {
+                        toSend.add(send.get(i));
+                        if (perRow.get(i) != null) {
+                            changes.add(perRow.get(i));
+                        }
+                    }
+                }
+                send = toSend;
                 if (!send.isEmpty()) {
                     GraphWriter store = writer.get();
                     if (store == null) {
@@ -190,6 +216,12 @@ public final class GraphOutboxRelay {
         } catch (SQLException e) {
             throw new IllegalStateException("graph relay storage failed: " + e.getMessage(), e);
         }
+    }
+
+    /** The store's own position, or 0 when it cannot say (then nothing is cut). */
+    private long storeAt() {
+        GraphPosition p = storePosition.get();
+        return p == null ? 0 : p.value();
     }
 
     /** The position of an outbox row the relay cannot decode and is held before, or null. */

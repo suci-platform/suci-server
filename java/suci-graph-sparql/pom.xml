@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-graph-sparql</artifactId>
+  <name>Sūci Server: SPARQL graph plugin</name>
+  <description>The generic SPARQL graph store plugin (Sprint 12, owner decision 1): PlanToSparql over the SPARQL 1.1 protocol, certified on Apache Jena
+    Fuseki. A graph plugin: assembled into target/plugins/sparql/, never on the server's class path. It needs only the JDK and the graph SPI.</description>
+
+  <dependencies>
+    <!-- what the plugin class loader shows (PluginParentLoader): the graph SPI, the settings package and the Call Number. Provided: the server has them -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version><scope>provided</scope></dependency>
+    <!-- tests only: the conformance kit (it brings the server's SPARQL parser and scoped reader, and Jena in memory as the oracle and as the
+         in-process SPARQL endpoint the plugin is tested against) -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-kit</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <!-- tests only: Apache Jena Fuseki (Apache-2.0), embedded on loopback, the store the plugin is certified on -->
+    <dependency><groupId>org.apache.jena</groupId><artifactId>jena-fuseki-main</artifactId><version>${jena.version}</version><scope>test</scope></dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId>
+        <executions>
+          <!-- the plugin folder the server's graph.plugins-dir points at: plugins/sparql/<jar>. The plugin has no libraries of its own -->
+          <execution>
+            <id>plugin-folder</id>
+            <phase>package</phase>
+            <goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>plugin</classifier>
+              <outputDirectory>${project.build.directory}/plugins/sparql</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

@@ -5,6 +5,7 @@ import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.graph.pg.PgGraphScopes;
 import com.ash.suci.graph.pg.write.OutboxOnlyWriter;
 import com.ash.suci.graph.spi.GraphCapabilities;
+import com.ash.suci.graph.spi.GraphPosition;
 import com.ash.suci.graph.spi.GraphProvider;
 import com.ash.suci.graph.spi.GraphProviders;
 import com.ash.suci.graph.spi.GraphReader;
@@ -12,6 +13,7 @@ import com.ash.suci.graph.spi.GraphStore;
 import com.ash.suci.graph.spi.GraphWriter;
 import com.ash.suci.graph.spi.TransactionalGraphWriter;
 import com.ash.suci.query.ScopedGraphReader;
+import com.ash.suci.query.ValuesScopeRewriter;
 import java.nio.file.Path;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -90,6 +92,24 @@ public final class GraphStores implements AutoCloseable {
         return s.capabilities().sameTransactionAsCatalog() ? null : s.writer();
     }
 
+    /**
+     * The external store's own record of the outbox position it has applied (the relay cuts a batch at it, and a shred is confirmed against
+     * it); null when the store is in the catalogue's transaction.
+     */
+    public synchronized GraphPosition relayPosition() {
+        GraphStore s = store();
+        return s.capabilities().sameTransactionAsCatalog() ? null : s.position();
+    }
+
+    /** Whether the store answers, and (an external store) keeps to the graphs a query names; a store that does not refuses every read. */
+    public boolean healthy() {
+        try {
+            return store().healthy();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** The configured provider's name. */
     public String provider() {
         return config.provider();
@@ -109,7 +129,9 @@ public final class GraphStores implements AutoCloseable {
                 reader = s.reader();
             } else {
                 writer = new OutboxOnlyWriter(catalog);
-                reader = new ScopedGraphReader(s.reader(), new PgGraphScopes(catalog)::expand, caps.maxScopeGraphs());
+                // a store that declares property paths answers them over the scope it is given (the SPARQL plugin's FROM clauses)
+                reader = new ScopedGraphReader(s.reader(), new PgGraphScopes(catalog)::expand, caps.maxScopeGraphs(),
+                        new ValuesScopeRewriter(caps.propertyPaths()));
             }
             opened = s;
         }

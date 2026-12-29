@@ -24,7 +24,11 @@ import java.util.Set;
  * <li>the default graph: each pattern reads a hidden graph variable bound the same way, and is then projected to its own variables and made
  * distinct, which is the union of the scope as a set of triples (a triple held by two graphs matches once);</li>
  * <li>a property path only on a constant graph: a path over the union would need every step bound to the scope, which a provider given
- * one pattern cannot be told, so it is refused.</li>
+ * one pattern cannot be told, so it is refused;</li>
+ * <li>unless the provider declares property paths ({@link #ValuesScopeRewriter(boolean)}, Sprint 12): a path in {@code GRAPH ?g} is bound
+ * like a pattern (each step stays in the one graph, and the graph is the scope's), and a path on the default graph is kept on the default
+ * graph, which such a provider answers over the union of the scope it is given and nothing else (the SPARQL plugin's {@code FROM}
+ * clauses).</li>
  * </ul>
  * {@code EXISTS} patterns are rewritten the same way. A plan with a pattern that has no graph was never scoped, and is refused.
  */
@@ -32,6 +36,21 @@ public final class ValuesScopeRewriter implements ScopeRewriter {
 
     /** The prefix of the hidden graph variables; the parser never makes a name that starts so ({@link SparqlParser#var}). */
     static final String HIDDEN = "_g";
+
+    private final boolean storeScopesPaths;
+
+    /** For a provider that does not answer property paths over a scope: paths only inside {@code GRAPH} with a named graph. */
+    public ValuesScopeRewriter() {
+        this(false);
+    }
+
+    /**
+     * @param storeScopesPaths the provider declares property paths ({@code GraphCapabilities.propertyPaths}) and answers a path on the default
+     *                         graph over the union of the scope it is given, every step inside it
+     */
+    public ValuesScopeRewriter(boolean storeScopesPaths) {
+        this.storeScopesPaths = storeScopesPaths;
+    }
 
     @Override
     public QueryPlan rewrite(QueryPlan plan, GraphScope.Rule.Graphs scope) {
@@ -43,7 +62,7 @@ public final class ValuesScopeRewriter implements ScopeRewriter {
         }
         Set<String> taken = new HashSet<>();
         names(plan, taken);
-        return new Run(scope, taken).plan(plan);
+        return new Run(scope, taken, storeScopesPaths).plan(plan);
     }
 
     /** One rewrite: the scope's graphs, sorted (a deterministic plan), and the names already used. */
@@ -51,9 +70,11 @@ public final class ValuesScopeRewriter implements ScopeRewriter {
         private final Set<String> graphs = new java.util.TreeSet<>();
         private final List<List<Term>> rows = new ArrayList<>();
         private final Set<String> taken;
+        private final boolean storeScopesPaths;
         private int hidden;
 
-        Run(GraphScope.Rule.Graphs scope, Set<String> taken) {
+        Run(GraphScope.Rule.Graphs scope, Set<String> taken, boolean storeScopesPaths) {
+            this.storeScopesPaths = storeScopesPaths;
             scope.graphs().forEach(g -> graphs.add(g.value()));
             graphs.forEach(g -> rows.add(List.of(new Term.Iri(g))));
             this.taken = taken;
@@ -115,6 +136,14 @@ public final class ValuesScopeRewriter implements ScopeRewriter {
             }
             if (g instanceof Expr.Const c && !QueryPlan.DEFAULT_GRAPH.equals(c)) {
                 return inScope(c) ? p : nothing(vars(p.subject(), p.object()));
+            }
+            if (storeScopesPaths) {
+                if (QueryPlan.DEFAULT_GRAPH.equals(g)) {
+                    return p;                                   // the provider reads the default graph as the scope's union only
+                }
+                if (g instanceof Expr.Var v) {
+                    return new QueryPlan.Join(values(v.name()), p);
+                }
             }
             throw new GraphException(GraphException.Kind.UNSUPPORTED,
                     "This graph store answers a property path only inside GRAPH with a named graph.");

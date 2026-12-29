@@ -106,6 +106,8 @@ public final class LeakageSuite {
      * world it probes was written (an earlier time would not yet know the last Editions published).
      */
     private final String asOf = java.time.Instant.now().toString();
+    // graph queries asked as known now (validAt stays fixed): set before a run, read by it
+    private boolean knownNow;
 
     public LeakageSuite(URI base, World world) {
         this(base, world, null);
@@ -116,6 +118,15 @@ public final class LeakageSuite {
         this.base = base;
         this.world = world;
         this.graph = graph;
+    }
+
+    /**
+     * Graph queries are asked as known now, {@code validAt} still fixed (Sprint 12): for a graph store without history, which refuses an
+     * earlier {@code knownAt} over Domain KG graphs in one sentence, alike for every reader. Returns this suite.
+     */
+    public LeakageSuite knownNow() {
+        this.knownNow = true;
+        return this;
     }
 
     public Report run() {
@@ -588,7 +599,10 @@ public final class LeakageSuite {
     }
 
     private String graphQuery(String sparql, String under) {
-        ObjectNode q = json.createObjectNode().put("query", sparql).put("validAt", asOf).put("knownAt", asOf).put("limit", 10_000);
+        ObjectNode q = json.createObjectNode().put("query", sparql).put("validAt", asOf).put("limit", 10_000);
+        if (!knownNow) {
+            q.put("knownAt", asOf);
+        }
         if (under != null) {
             q.put("under", under);
         }
@@ -871,6 +885,9 @@ public final class LeakageSuite {
             JsonNode n = json.readTree(b);
             if (n instanceof ObjectNode o) {
                 o.remove(List.of("id", "timestamp", "instance", "requestId", "traceId", "path", "at", "queryId"));
+                if (knownNow) {
+                    o.remove("knownAt");                    // asked as known now: each answer says when it was asked
+                }
                 return o.toString();
             }
             return n == null ? b : n.toString();

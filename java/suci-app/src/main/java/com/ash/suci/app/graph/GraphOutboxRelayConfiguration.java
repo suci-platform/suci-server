@@ -25,7 +25,13 @@ class GraphOutboxRelayConfiguration {
 
     @Bean
     GraphOutboxRelay graphOutboxRelay(SuciConfig config, DataSource ds, Cluster cluster, GraphStores stores) {
-        return new GraphOutboxRelay(ds, cluster, stores::relayWriter, config.graph().provider(), config.node().id(), 500, Duration.ofSeconds(30));
+        return new GraphOutboxRelay(ds, cluster, stores::relayWriter, stores::relayPosition, config.graph().provider(), config.node().id(), 500, Duration.ofSeconds(30));
+    }
+
+    /** Whether a shred has reached the store: against the store's own position (the PostgreSQL store: always, in the shred's transaction). */
+    @Bean
+    GraphShreds graphShreds(DataSource ds, GraphStores stores) {
+        return new GraphShreds(ds, stores::relayPosition);
     }
 
     @Bean
