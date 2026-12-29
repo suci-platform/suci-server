@@ -3,8 +3,8 @@
 # suci-model-cut: cuts a model's files into checked-in pieces of at most 49,000,000 bytes and writes pieces.json (S11), with the same class
 # (com.ash.suci.embed.ModelPieces) that the server joins them with. It refuses unless the file to cut has the hash given, and joins the pieces
 # again before it ends. On Windows use bin\suci-model-cut.cmd; anywhere, the Java entry point is the same (see below).
-#   bin/suci-model-cut <folder with the whole files> models/multilingual-e5-small --sha256 <hex> --revision <rev> --source <url> --licence MIT
-#   bin/suci-model-cut --verify models/multilingual-e5-small
+#   bin/suci-model-cut <folder with the whole files> ../suci-models/multilingual-e5-small --sha256 <hex> --revision <rev> --source <url> --licence MIT
+#   bin/suci-model-cut --verify ../suci-models/multilingual-e5-small
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 jar="${SUCI_SERVER_JAR:-$here/../java/suci-app/target/suci-app-0.1.0-SNAPSHOT.jar}"
 [ -f "$jar" ] || { echo "suci-model-cut: no $jar; build it with: (cd java && ./mvnw install)" >&2; exit 2; }

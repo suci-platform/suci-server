@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -28,16 +27,16 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * Failing closed (S11 §2, done means 2), without the real model: a models folder whose manifest pins the right hash but one of whose pieces was
- * altered. The server starts, the one sentence is in the node's status and in the audit (FAILED), no embed job is queued, and search answers
- * by words.
+ * Failing closed (S11 §2, done means 2), without the real model: a models folder whose pieces.json is not the one pinned in the server. The
+ * server starts, the one sentence is in the node's status and in the audit (FAILED), no embed job is queued, and search answers by words. (An
+ * altered piece under the right manifest is {@code ModelPiecesTest}'s.)
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "SUCI_TEST_DB_URL", matches = ".+")
 class InServerEmbedFailureServerTest {
 
-    static final String SENTENCE = "The embedding model multilingual-e5-small was not loaded: piece model.onnx.part-01 does not have the hash in pieces.json.";
+    static String sentence;
     static InServerFixture f;
     static Path models;
 
@@ -50,21 +49,10 @@ class InServerEmbedFailureServerTest {
         models = Files.createTempDirectory("suci-inserver-models");
         Path m = models.resolve("multilingual-e5-small");
         Files.createDirectories(m);
-        byte[] tok = "{}".getBytes(StandardCharsets.UTF_8), cfg = "{\"hidden_size\":384}".getBytes(StandardCharsets.UTF_8);
-        byte[] piece = "not the model".getBytes(StandardCharsets.UTF_8);
-        Files.write(m.resolve("tokenizer.json"), tok);
-        Files.write(m.resolve("config.json"), cfg);
-        Files.write(m.resolve("model.onnx.part-01"), piece);
-        Files.writeString(m.resolve("pieces.json"), """
-                {"manifestVersion": 1, "model": "multilingual-e5-small", "revision": "r", "source": "s", "licence": "MIT", "pieceBytes": 49000000,
-                 "files": {"model.onnx": {"size": %d, "sha256": "%s", "pieces": [{"name": "model.onnx.part-01", "size": %d, "sha256": "%s"}]},
-                           "tokenizer.json": {"size": %d, "sha256": "%s"}, "config.json": {"size": %d, "sha256": "%s"}}}
-                """.formatted(piece.length, InServerFixture.PIN, piece.length, "0".repeat(64), tok.length, sha(tok), cfg.length, sha(cfg)));
+        Files.writeString(m.resolve("pieces.json"), "{\"manifestVersion\": 1}\n");
+        sentence = "The embedding model multilingual-e5-small was not loaded: pieces.json in " + m.toAbsolutePath().normalize()
+                + " is not the one this server was built with.";
         f = new InServerFixture(registry, "suci_inserverfail_", models);
-    }
-
-    static String sha(byte[] b) throws Exception {
-        return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(b));
     }
 
     @AfterAll
@@ -80,7 +68,7 @@ class InServerEmbedFailureServerTest {
     }
 
     @Test
-    void anAlteredPieceLeavesTheServerUpAndSearchByWords() throws Exception {
+    void aModelsFolderThatIsNotThePinnedOneLeavesTheServerUpAndSearchByWords() throws Exception {
         JsonNode r = null;
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < until) {
@@ -91,9 +79,9 @@ class InServerEmbedFailureServerTest {
             Thread.sleep(100);
         }
         assertEquals("unavailable", r.path("embedder").path("state").asText(), r.toString());
-        assertEquals(SENTENCE, r.path("embedder").path("problem").asText());
+        assertEquals(sentence, r.path("embedder").path("problem").asText());
         assertEquals("UP", r.path("status").asText(), "never DOWN for the embedder: " + r);
-        assertEquals(List.of("node:inserver-1 FAILED " + SENTENCE),
+        assertEquals(List.of("node:inserver-1 FAILED " + sentence),
                 f.sql("SELECT principal_id || ' ' || outcome || ' ' || target FROM suci.audit_log WHERE action = 'embed.model.load'"));
 
         String doc = "# Desk limits\n\nA temporary excess of a desk limit is approved by the head of market risk.\n";

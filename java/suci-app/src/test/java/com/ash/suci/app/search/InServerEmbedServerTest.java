@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,9 +45,14 @@ class InServerEmbedServerTest {
     MockMvc mvc;
     final ObjectMapper json = new ObjectMapper();
 
+    @BeforeAll
+    static void needsTheModel() {
+        InServerFixture.realModels();           // skips, or fails when required, before the server's context is built
+    }
+
     @DynamicPropertySource
     static void setUp(DynamicPropertyRegistry registry) throws Exception {
-        f = new InServerFixture(registry, "suci_inserver_", InServerFixture.checkedInModels());
+        f = new InServerFixture(registry, "suci_inserver_", InServerFixture.realModels());
     }
 
     @AfterAll
@@ -110,7 +116,7 @@ class InServerEmbedServerTest {
         assertEquals(card, near.path("hits").get(0).path("cardId").asText(), near.toString());
 
         // a second start: the joined file in the node's cache is reused, not joined again
-        ModelFolder.Ready again = ModelFolder.prepare(InServerFixture.checkedInModels(), "multilingual-e5-small", InServerFixture.PIN,
+        ModelFolder.Ready again = ModelFolder.prepare(InServerFixture.realModels(), "multilingual-e5-small", InServerFixture.PIN,
                 f.home.resolve("cache").resolve("models"), "inserver-1");
         assertFalse(again.joined());
     }

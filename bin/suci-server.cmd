@@ -6,7 +6,7 @@ rem   SUCI_TEMP_DIR if set (kept as it is: it may be shared), else <SUCI_HOME>\t
 rem The JVM reads java.io.tmpdir once, at start, so it must be given here; setting it later does not reach Tomcat or the lake.
 rem   set SUCI_HOME=C:\ProgramData\Suci
 rem   bin\suci-server.cmd -Dsuci.settings.file=C:\ProgramData\Suci\base.ini,C:\ProgramData\Suci\secrets.ini
-rem From a checkout the embedding model is the checked-in models\ folder, unless suci.search.embed.models-dir is given.
+rem Models are in suci-models (suci.models.dir). From a checkout the sibling ..\suci-models is used when nothing else names a folder.
 rem Java is %JAVA_HOME%\bin\java.exe when JAVA_HOME is set, else java on the PATH.
 setlocal
 set "here=%~dp0"
@@ -26,10 +26,8 @@ for %%I in ("%tmp%") do set "tmp=%%~fI"
 set "java=java"
 if not "%JAVA_HOME%"=="" set "java=%JAVA_HOME%\bin\java.exe"
 set "models="
-set "given= %JAVA_OPTS% %* "
-set "given=%given:"=%"
-if "%given:suci.search.embed.models-dir=%"=="%given%" if "%SUCI_SERVER_JAR%"=="" if exist "%here%..\models\" (
-  for %%I in ("%here%..\models") do set models="-Dsuci.search.embed.models-dir=%%~fI"
+if "%SUCI_SERVER_JAR%"=="" if exist "%here%..\..\suci-models\" (
+  for %%I in ("%here%..\..\suci-models") do set models="-Dsuci.models.checkout-dir=%%~fI"
 )
 rem models holds its own quotes, so that when empty it adds no argument; the java line is outside any ( ) block, so ) in an option is safe
 "%java%" --enable-native-access=ALL-UNNAMED %JAVA_OPTS% "-Djava.io.tmpdir=%tmp%" %models% %* -jar "%jar%"

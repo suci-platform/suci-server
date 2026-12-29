@@ -1,6 +1,10 @@
 <!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
 # Changelog
 
+## Sprint 12
+
+- **Model files moved to `suci-models`.** The server finds them through `suci.models.dir` (`SUCI_MODELS_DIR`), `models` beside the jar, or the sibling checkout; `pieces.json` stays here, is packed into the jar and pins the folder.
+
 ## Sprint 11
 
 - **S11 gate fixes (Fable's gate, 2026-12-28).**

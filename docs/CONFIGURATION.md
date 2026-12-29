@@ -215,15 +215,16 @@ may not set one, since they decide whose answers the Dock trusts.
 
 After an Edition is published, the `embed` job gives each of its passages a vector from the model that `embed_models` names, pinned by the
 SHA-256 of its `model.onnx`; a query gets its vector the same way. By default the model runs inside the server (mode `in-server`): the
-checked-in folder `models/multilingual-e5-small/` beside the jar holds the model in pieces of at most 49,000,000 bytes with `pieces.json`,
-and the server joins and verifies them into its cache before it loads the model, in the background. Mode `worker` sends passages to an ML
+folder `multilingual-e5-small/` of the models folder holds the model in pieces of at most 49,000,000 bytes with `pieces.json`,
+and the server checks that `pieces.json` is byte for byte the one it was built with, joins and verifies the pieces into its cache before it loads the model, in the background. Mode `worker` sends passages to an ML
 worker over gRPC, as before; it is the default when `endpoint` is set, so an installation that names a worker does not change. Every
 `suci.search.embed.*` key is a launch setting: an Admin override row may not set one.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `suci.search.embed.mode` | `worker` if `endpoint` is set, else `in-server` | `in-server`, `worker` or `off` |
-| `suci.search.embed.models-dir` | `models` beside the jar | Where the checked-in model folders are (`bin/suci-server` gives the checkout's `models/`). Read only: nothing is written there |
+| `suci.models.dir` (`SUCI_MODELS_DIR`) | see below | The models folder (the `suci-models` checkout, or a copy of it), one folder per model. Read only: nothing is written there |
+| `suci.search.embed.models-dir` | | Overrides `suci.models.dir` for the embedder |
 | `suci.search.embed.cache-dir` | `<suci.home>/cache/models` | Where the joined `model.onnx` is kept (471 MB), in `<model>/<sha256>/`, made `rwx------` where the file system has POSIX permissions |
 | `suci.search.embed.passage-threads` | a quarter of the cores (1 to 16) | Passages embedded at once on this node (in-server) |
 | `suci.search.embed.query-threads` | `2` | Threads kept for readers' queries (1 to 8, in-server); passages never take them |
@@ -234,6 +235,12 @@ worker over gRPC, as before; it is the default when `endpoint` is set, so an ins
 | `suci.search.embed.attempts` | `3` | Tries for a call (1 to 10) |
 | `suci.search.embed.backoff-millis` | `200` | First wait between tries |
 | `suci.search.embed.batch` | `32` | Passages in one call to the embedder, either mode (1 to 256) |
+
+The model bytes are not in the suci-server repository but in `suci-models`; suci-server keeps each model's `pieces.json`, card and LICENSE
+(`models/`). The server uses, in this order: `suci.search.embed.models-dir`; `suci.models.dir`; `models` beside `suci-app.jar`; the
+`suci-models` checkout beside the suci-server checkout, which `bin/suci-server` (and `.cmd`, `.ps1`) offer as `suci.models.checkout-dir`.
+With none, or with no folder for the model, the server starts, says which path it looked in, and searches by words and concepts. `suci.models.*`
+keys are launch settings. A Docker image takes the model from a second build context: `docker build --build-context models=../suci-models .`
 
 If the model cannot be loaded (a missing or altered piece, too little space, a native library that will not load), the server still starts
 and searches by words and concepts; the reason is one sentence in the log, in `GET /api/v1/health/ready` (`embedder`) and in the audit

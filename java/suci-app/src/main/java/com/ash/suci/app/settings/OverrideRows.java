@@ -36,6 +36,7 @@ public class OverrideRows implements EnvironmentPostProcessor, Ordered {
             "suci.admin.maker-checker.",                      // turning off the second person is never itself an override row
             "suci.extract.tier2.",                            // the ML worker's address, its pinned model and plaintext: whom the Dock trusts
             "suci.search.embed.",                             // the embedding worker's address: where passages are sent in the clear
+            "suci.models.",                                   // which folder the server loads models (and later runs a runtime) from
             "suci.llm.");                                     // where a passage may be sent, and the owner's allowance for external providers
 
     private final Log log;

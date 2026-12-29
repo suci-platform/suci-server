@@ -85,8 +85,8 @@ Both do what `bin/suci-server` does on Linux:
   start). It is passed as `-Djava.io.tmpdir`, which the JVM reads only at start. Started any other way, the server warns when
   `java.io.tmpdir` is the system's folder (`%TEMP%`, `%TMP%`, `%LOCALAPPDATA%\Temp`, `%SystemRoot%\Temp`, `/tmp`, `/var/tmp`).
 - **JAVA_OPTS** is added before the server's options; `--enable-native-access=ALL-UNNAMED` lets ONNX Runtime load without a warning.
-- **The model**: from a checkout, `models\` beside `bin\` unless `suci.search.embed.models-dir` is given; with `SUCI_SERVER_JAR` set, the
-  `models` folder beside that jar.
+- **The model**: check out `suci-models` beside `suci-server`; the launchers then use it when `suci.models.dir` (`SUCI_MODELS_DIR`) is not set.
+  With `SUCI_SERVER_JAR` set, the `models` folder beside that jar.
 
 Administration: `bin\suci-admin.cmd <command>` (build it once with `mvnw.cmd -pl suci-admin package`), with the same temporary folder rule
 (not emptied, since a running server may use it). Model pieces: `bin\suci-model-cut.cmd`.

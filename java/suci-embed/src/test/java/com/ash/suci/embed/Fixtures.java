@@ -8,8 +8,9 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.zip.GZIPInputStream;
+import org.junit.jupiter.api.Assumptions;
 
-/** The checked-in model folder and the fixtures the worker wrote (src/test/tools/make_embed_fixtures.py). */
+/** The model folders and the fixtures the worker wrote (src/test/tools/make_embed_fixtures.py). */
 final class Fixtures {
 
     static final String PIN = "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665";
@@ -18,15 +19,32 @@ final class Fixtures {
     private Fixtures() {
     }
 
-    /** {@code models/} at the root of the checkout (the module is java/suci-embed). */
-    static Path modelsDir() {
+    /** {@code models/} of this checkout: the pins (pieces.json, card, licence), not the pieces. */
+    static Path pinsDir() {
         Path here = Path.of("").toAbsolutePath();
         for (Path p = here; p != null; p = p.getParent()) {
-            if (Files.isDirectory(p.resolve("models").resolve(MODEL))) {
+            if (Files.isRegularFile(p.resolve("models").resolve(MODEL).resolve(ModelPieces.MANIFEST))) {
                 return p.resolve("models");
             }
         }
         throw new IllegalStateException("no models/" + MODEL + " above " + here);
+    }
+
+    /**
+     * The models folder with the real files: {@code SUCI_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
+     * test is skipped, or fails with {@code SUCI_TEST_REQUIRE_MODELS=1}.
+     */
+    static Path modelsDir() {
+        String set = System.getenv("SUCI_MODELS_DIR");
+        Path dir = set != null && !set.isBlank() ? Path.of(set.strip()).toAbsolutePath() : pinsDir().getParent().resolveSibling("suci-models");
+        if (!Files.isDirectory(dir.resolve(MODEL))) {
+            String why = "no " + MODEL + " in " + dir + " (set SUCI_MODELS_DIR)";
+            if ("1".equals(System.getenv("SUCI_TEST_REQUIRE_MODELS"))) {
+                throw new AssertionError(why);
+            }
+            Assumptions.abort(why);
+        }
+        return dir;
     }
 
     static JsonNode parity() throws IOException {

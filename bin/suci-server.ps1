@@ -5,7 +5,7 @@
 # The JVM reads java.io.tmpdir once, at start, so it must be given here; setting it later does not reach Tomcat or the lake.
 #   $env:SUCI_HOME = 'C:\ProgramData\Suci'
 #   .\bin\suci-server.ps1 '-Dsuci.settings.file=C:\ProgramData\Suci\base.ini,C:\ProgramData\Suci\secrets.ini'
-# From a checkout the embedding model is the checked-in models\ folder, unless suci.search.embed.models-dir is given.
+# Models are in suci-models (suci.models.dir). From a checkout the sibling ..\suci-models is used when nothing else names a folder.
 # Java is $env:JAVA_HOME\bin\java.exe when JAVA_HOME is set, else java on the PATH. Quote -D options: PowerShell splits them at the dot.
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -27,9 +27,9 @@ $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { '
 $opts = @()
 if ($env:JAVA_OPTS) { $opts = $env:JAVA_OPTS -split '\s+' | Where-Object { $_ } }
 $javaArgs = @('--enable-native-access=ALL-UNNAMED') + $opts + @("-Djava.io.tmpdir=$tmp")
-$models = Join-Path $here '..\models'
-if ((" $env:JAVA_OPTS $args " -notmatch 'suci\.search\.embed\.models-dir') -and -not $env:SUCI_SERVER_JAR -and (Test-Path -LiteralPath $models -PathType Container)) {
-    $javaArgs += "-Dsuci.search.embed.models-dir=$((Resolve-Path -LiteralPath $models).ProviderPath)"
+$models = Join-Path $here '..\..\suci-models'
+if (-not $env:SUCI_SERVER_JAR -and (Test-Path -LiteralPath $models -PathType Container)) {
+    $javaArgs += "-Dsuci.models.checkout-dir=$((Resolve-Path -LiteralPath $models).ProviderPath)"
 }
 $javaArgs += $args
 $javaArgs += @('-jar', $jar)

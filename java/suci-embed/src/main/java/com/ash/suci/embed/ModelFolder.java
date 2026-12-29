@@ -2,6 +2,7 @@
 package com.ash.suci.embed;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
@@ -10,10 +11,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
- * The checked-in model folder made ready to load (S11 §2): the manifest pins the hash the database names, the pieces are checked and joined
+ * The model folder (in {@code suci-models}; its {@code pieces.json} is pinned in this server's jar) made ready to load (S11 §2): the manifest pins the hash the database names, the pieces are checked and joined
  * once into the node's own cache, and later starts reuse the joined file after hashing it again. Nothing is written to the system's temporary
  * folder or to the models folder, which may be read-only. A half-joined file has a name of its own and is never taken for the model.
  */
@@ -31,7 +33,7 @@ public final class ModelFolder {
     }
 
     /**
-     * @param modelsDir the folder beside the jar that holds one folder per model
+     * @param modelsDir the models folder ({@code suci.models.dir}), one folder per model
      * @param model     the model the database names ({@code embed_model_used()})
      * @param pin       its {@code embed_models.sha256}
      * @param cacheDir  where joined files are kept ({@code <suci.home>/cache/models})
@@ -43,6 +45,7 @@ public final class ModelFolder {
         if (!Files.isDirectory(folder)) {
             throw new ModelPieces.Failure("the folder " + folder + " does not exist");
         }
+        checkPinned(folder, model);
         ModelPieces.Manifest m = ModelPieces.read(folder);
         ModelPieces.Entry onnx = m.file(MODEL_FILE);
         if (onnx == null) {
@@ -75,6 +78,28 @@ public final class ModelFolder {
             }
         }
         return new Ready(model0, folder.resolve(TOKENIZER_FILE), folder.resolve(CONFIG_FILE), pin, m.file(TOKENIZER_FILE).sha256(), joined);
+    }
+
+    /**
+     * The pieces.json found beside the pieces must be, byte for byte, the one this server was built with ({@code model-pins/<model>/pieces.json}),
+     * so a wrong or altered models folder is refused before a piece is read. A model this server has no pin for is checked against the database's
+     * hash only.
+     */
+    private static void checkPinned(Path folder, String model) {
+        try (InputStream pin = ModelFolder.class.getResourceAsStream("/model-pins/" + model + "/" + ModelPieces.MANIFEST)) {
+            if (pin == null) {
+                return;
+            }
+            Path found = folder.resolve(ModelPieces.MANIFEST);
+            if (!Files.isRegularFile(found)) {
+                throw new ModelPieces.Failure("there is no " + ModelPieces.MANIFEST + " in " + folder);
+            }
+            if (!Arrays.equals(pin.readAllBytes(), Files.readAllBytes(found))) {
+                throw new ModelPieces.Failure(ModelPieces.MANIFEST + " in " + folder + " is not the one this server was built with");
+            }
+        } catch (IOException e) {
+            throw new ModelPieces.Failure(ModelPieces.MANIFEST + " in " + folder + " cannot be read", e);
+        }
     }
 
     /** The joined file of an earlier start, when it still has the pinned hash; a file that does not is deleted. */

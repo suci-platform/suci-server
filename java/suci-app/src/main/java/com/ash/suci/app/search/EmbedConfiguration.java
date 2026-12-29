@@ -21,7 +21,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
 /**
- * The embedder and the embed job (Sprint 11). Mode {@code in-server} (the default) loads the checked-in model in the background, so the start is
+ * The embedder and the embed job (Sprint 11). Mode {@code in-server} (the default) loads the pinned model in the background, so the start is
  * not delayed, and writes one audit line, {@code embed.model.load}: ALLOWED when the verified model is loaded, FAILED with the one sentence
  * that says why not; search then answers by words and concepts, and the next start tries again. Mode {@code worker} is as before S11. A node
  * without an embedder (mode {@code off}, or an in-server one whose models folder is absent at start) neither queues the job nor takes one.

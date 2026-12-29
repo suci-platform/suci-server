@@ -9,7 +9,7 @@ import java.util.Locale;
 import java.util.function.Function;
 
 /**
- * The embedder's settings ({@code suci.search.embed.*}), all launch settings. {@code mode}: {@code in-server} (the default: the checked-in model
+ * The embedder's settings ({@code suci.search.embed.*}), all launch settings. {@code mode}: {@code in-server} (the default: the model
  * runs inside this server), {@code worker} (the default when {@code endpoint} is set: an ML worker over gRPC, as before S11) or {@code off}.
  * Which model runs is not a setting: the database says it ({@code embed_models}), with the hash of its file.
  */
@@ -30,6 +30,10 @@ public record EmbedSettings(Mode mode, String endpoint, int concurrency, Duratio
     /** Whether passages may go in plain text to a worker off this host. */
     public static final String ALLOW_PLAINTEXT_REMOTE = PREFIX + "allow-plaintext-remote";
     public static final String MODELS_DIR = PREFIX + "models-dir";
+    /** Where every model folder is (environment {@code SUCI_MODELS_DIR}); {@link #MODELS_DIR} overrides it for the embedder. */
+    public static final String SHARED_MODELS_DIR = "suci.models.dir";
+    /** Set by the launchers of a checkout: the sibling {@code suci-models}, used when nothing above names a folder. */
+    public static final String CHECKOUT_MODELS_DIR = "suci.models.checkout-dir";
 
     /** Mode {@code worker} at {@code endpoint} (or off when it is empty), with the in-server defaults beside it. */
     public EmbedSettings(String endpoint, int concurrency, Duration deadline, int attempts, Duration backoff, int batch) {
@@ -58,7 +62,7 @@ public record EmbedSettings(Mode mode, String endpoint, int concurrency, Duratio
         String home = get.apply("suci.home");
         Path homeDir = Path.of(home == null || home.isBlank() ? "." : home.strip()).toAbsolutePath().normalize();
         String md = get.apply(MODELS_DIR), cd = get.apply(PREFIX + "cache-dir");
-        Path models = md == null || md.isBlank() ? defaultModelsDir() : Path.of(md.strip()).toAbsolutePath().normalize();
+        Path models = modelsDir(md, get.apply(SHARED_MODELS_DIR), defaultModelsDir(), get.apply(CHECKOUT_MODELS_DIR));
         Path cache = cd == null || cd.isBlank() ? homeDir.resolve("cache").resolve("models") : Path.of(cd.strip()).toAbsolutePath().normalize();
         return new EmbedSettings(mode, endpoint, integer(get, "concurrency", 2, 1, 64), Duration.ofSeconds(integer(get, "deadline-seconds", 60, 1, 600)),
                 integer(get, "attempts", 3, 1, 10), Duration.ofMillis(integer(get, "backoff-millis", 200, 1, 60_000)), integer(get, "batch", 32, 1, 256),
@@ -89,8 +93,27 @@ public record EmbedSettings(Mode mode, String endpoint, int concurrency, Duratio
     }
 
     /**
+     * The embedder's override, else {@code suci.models.dir}, else {@code models} beside the jar, else the checkout's sibling {@code suci-models};
+     * when none is there, the folder beside the jar, so that the one sentence names a path.
+     */
+    static Path modelsDir(String override, String shared, Path besideJar, String checkout) {
+        for (String set : new String[] {override, shared}) {
+            if (set != null && !set.isBlank()) {
+                return Path.of(set.strip()).toAbsolutePath().normalize();
+            }
+        }
+        if (!Files.isDirectory(besideJar) && checkout != null && !checkout.isBlank()) {
+            Path sibling = Path.of(checkout.strip()).toAbsolutePath().normalize();
+            if (Files.isDirectory(sibling)) {
+                return sibling;
+            }
+        }
+        return besideJar;
+    }
+
+    /**
      * {@code models} beside the jar the server runs from ({@code java -jar suci-app.jar}); run any other way (an IDE, the tests), beside the
-     * folder of the server's classes, where there is none, so nothing is loaded unless {@code models-dir} says where.
+     * folder of the server's classes, where there is none, so nothing is loaded unless a setting says where.
      */
     static Path defaultModelsDir() {
         String cp = System.getProperty("java.class.path", "");

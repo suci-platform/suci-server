@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.Assumptions;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 /** A throwaway database, home and directory for the in-server embedder's server tests (S11): one writer, one reader, one Volume. */
@@ -108,13 +109,25 @@ final class InServerFixture {
         }
     }
 
-    /** The checked-in {@code models/} folder at the root of the checkout. */
-    static Path checkedInModels() {
-        for (Path p = Path.of("").toAbsolutePath(); p != null; p = p.getParent()) {
-            if (Files.isDirectory(p.resolve("models").resolve("multilingual-e5-small"))) {
-                return p.resolve("models");
+    /**
+     * The models folder with the real files: {@code SUCI_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
+     * test is skipped, or fails with {@code SUCI_TEST_REQUIRE_MODELS=1}.
+     */
+    static Path realModels() {
+        String set = System.getenv("SUCI_MODELS_DIR");
+        Path dir = set != null && !set.isBlank() ? Path.of(set.strip()).toAbsolutePath() : null;
+        for (Path p = Path.of("").toAbsolutePath(); dir == null && p != null; p = p.getParent()) {
+            if (Files.isRegularFile(p.resolve("models").resolve("multilingual-e5-small").resolve("pieces.json"))) {
+                dir = p.resolveSibling("suci-models");
             }
         }
-        throw new IllegalStateException("no models/multilingual-e5-small above " + Path.of("").toAbsolutePath());
+        if (dir == null || !Files.isDirectory(dir.resolve("multilingual-e5-small"))) {
+            String why = "no multilingual-e5-small in " + dir + " (set SUCI_MODELS_DIR)";
+            if ("1".equals(System.getenv("SUCI_TEST_REQUIRE_MODELS"))) {
+                throw new AssertionError(why);
+            }
+            Assumptions.abort(why);
+        }
+        return dir;
     }
 }
