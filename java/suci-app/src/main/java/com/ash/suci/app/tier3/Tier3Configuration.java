@@ -83,8 +83,8 @@ public class Tier3Configuration {
 
     @Bean
     Tier3Runner tier3Runner(Gateway gateway, PgDock dock, com.ash.suci.dock.extract.DocumentText texts, PgEditionKeys keys, GraphStores store,
-            com.ash.suci.app.models.ModelGate gate) {
-        return new Tier3Runner(gateway, dock, texts, keys, store::writer, gate::languages);
+            com.ash.suci.app.models.ModelGate gate, Environment env) {
+        return new Tier3Runner(gateway, dock, texts, keys, store::writer, gate::languages, env.getProperty(Tier3Runner.DETECT, Boolean.class, true));
     }
 
     @Bean

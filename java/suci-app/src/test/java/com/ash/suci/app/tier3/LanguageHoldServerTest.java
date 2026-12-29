@@ -183,12 +183,23 @@ class LanguageHoldServerTest {
         assertEquals(409, none.getStatus(), none.getContentAsString());
         assertEquals("Tier 3 was not run on this passage: the language model phi-4-mini-instruct is approved for English only, and this document does not "
                 + "state its language.", new com.fasterxml.jackson.databind.ObjectMapper().readTree(none.getContentAsString()).path("detail").asText());
+        // long enough for the detector (S13 ruling), but French: still held as unstated, never named French by a guess
+        String frLong = published("# Facilité\n\nChez Corvinval Crédit, le ratio NSFR ne doit pas dépasser 58,25 % et le ratio CET1 s'établit à 133 %. "
+                + "Les questions vont au responsable de la politique, qui les transmet au comité des risques avec les chiffres du trimestre.\n");
+        var frHeld = f.send("cur", "/api/v1/editions/" + frLong + "/extract3", null).andReturn().getResponse();
+        assertEquals(409, frHeld.getStatus(), frHeld.getContentAsString());
         assertEquals(0, calls.get(), "held before any call: nothing was sent to the model");
         assertEquals("0", f.sql("SELECT count(*)::text FROM suci.llm_calls"), "and nothing recorded as a call");
+
+        String enLong = published("# Facility\n\nAt Ostragate Savings, the share of a limit an excess may reach before the committee decides must stay "
+                + "below 78.75%. The daily VaR of the rates desk is set at CAD 40 million, and each breach is reported to the board within a day.\n");
+        var detected = f.send("cur", "/api/v1/editions/" + enLong + "/extract3", null).andReturn().getResponse();
+        assertEquals(200, detected.getStatus(), "an unstated document the detector finds English runs: " + detected.getContentAsString());
+        assertEquals(1, calls.get());
 
         String en = published("---\nlang: en\n---\n# Facility\n\nThe bank caps the facility at EUR 5,000,000.\n");
         var ran = f.send("cur", "/api/v1/editions/" + en + "/extract3", null).andReturn().getResponse();
         assertEquals(200, ran.getStatus(), ran.getContentAsString());
-        assertEquals(1, calls.get(), "an English passage runs");
+        assertEquals(2, calls.get(), "an English passage runs");
     }
 }

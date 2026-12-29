@@ -301,6 +301,10 @@ port> --api-key-file <run/llm-bundled.key> --parallel 1 --threads N --threads-ba
 
 `/api/v1/health/ready` reports it under `llm`: `off`, `idle`, `starting`, `ready`, or `unavailable` with the sentence. It never makes the node DOWN.
 
+**A document that states no language.** `suci.llm.language.detect` (default `true`): a document with no front matter `lang` is held by a card
+that lists languages, unless the built-in language check finds every passage English (see LIMITS, "The language check releases, it never names");
+`false` keeps every such document held. A stated `lang` always wins. Launch setting.
+
 **Tier 3 again.** `suci-admin tier3 reextract [--under DN]` (`POST /api/v1/llm/reextract`, llm.manage) queues `tier3.reextract` for Editions
 with no Tier 3 run under the model and prompt now in use: those published before the card was approved or the policy turned on, and those held
 by a model or language hold that has cleared. The background workers run them newest first, under the same policy, card and language checks.
