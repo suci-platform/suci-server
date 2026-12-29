@@ -10,7 +10,8 @@ How much machine Sūci needs. The figures come from the benchmarks recorded in [
 - This memory is for the search tables and indexes: the Library's `chunk_index` partition with its words (`lex`) and their TOAST, the HNSW index, `chunk_bits` and the document keys. It is what a search reads.
 - "Beyond PostgreSQL's own" means on top of `shared_buffers`, connections, upkeep memory (`maintenance_work_mem`), the operating system and the Sūci server's heap.
 - Search meets 200 ms p95 for a reader of every Library, and for carved scopes up to about 30,000 passages, when these fit in memory. Measured at 1M passages.
-- At 10M passages on a 61 GB test machine (about 33 GB left for the page cache, shared with other jobs), cold reads took 75 to 90% of search time, and p95 was 0.7 to 1.1 s. The same statements run again from memory took a fraction of that (one Stack's words: 38 ms instead of 276 ms).
+- **This figure is derived, not measured hot:** it is the sum of the search tables' and indexes' sizes at 10M passages. No run has yet had them all in memory, so 200 ms p95 at 10M is not shown.
+- At 10M passages on a 61 GB test machine (about 33 GB left for the page cache, shared with other jobs), cold reads took 75 to 90% of search time. Fused p95 was 0.7 to 1.1 s for one Stack and for the reader of every Library; 6 to 10 s for a carved scope of 360,000 passages (an agent's), its words lane late in every search; and 3.9 s as of a past instant over 80 documents, with 480 documents and more past the 10 s timeout. The same statements run again from memory took a fraction of that (one Stack's words: 38 ms instead of 276 ms).
 - The full database at 10M passages is about 67 GB. The passage text (`catalog_chunks`, about 27 GB) and the vectors kept for re-indexing (`chunk_vectors`, about 9 GB) are read for snippets and as-of searches, not for every search, so they do not have to fit.
 
 | Passages | RAM for search, beyond PostgreSQL's own |

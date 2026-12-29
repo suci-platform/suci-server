@@ -135,10 +135,10 @@ final class MeaningLane {
         String now = " AND (i.window_to IS NULL OR i.window_to > now())";
         String text = switch (route) {
             case EXACT -> {
-                // the cover's documents by key; a Card too fine for keys walks its allowed subtrees
-                String with = cover != null ? ScopeDocs.withKeyed(cover, args) : ScopeDocs.with(scope.nodes(), args);
+                // the cover's documents by key
+                String with = ScopeDocs.withKeyed(cover, args);
                 args.add(vector);
-                args.add(cover != null ? cover.partitions() : ScopeDocs.libraries(c, scope.nodes()));
+                args.add(cover.partitions());
                 args.add(vector);
                 yield with + ", near AS MATERIALIZED (SELECT b.chunk_id FROM docs d CROSS JOIN LATERAL (SELECT b.chunk_id, b.bits FROM chunk_bits b "
                         + "WHERE b.volume_node_id = d.node_id AND b.model_id = " + m + " OFFSET 0) b ORDER BY b.bits <~> binary_quantize(?::halfvec)::bit(384), b.chunk_id LIMIT " + rerank + ") "

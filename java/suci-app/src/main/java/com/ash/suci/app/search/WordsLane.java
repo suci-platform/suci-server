@@ -97,7 +97,7 @@ final class WordsLane {
     }
 
     /**
-     * {@link #rank} by a given route over the scope's cover (null: too fine, the old join), ranking at most {@code most} passages a language.
+     * {@link #rank} by a given route over the scope's cover (null as of a time), ranking at most {@code most} passages a language.
      * Every statement runs under the plan guard.
      */
     static KeywordSearch.Ranked rank(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, Map<String, ? extends Collection<String>> terms,
@@ -121,7 +121,10 @@ final class WordsLane {
             throw new IllegalArgumentException("the stop route reads an index holding rows hidden from this reader");
         }
         PlanGuard.apply(c, scope.now());
-        List<UUID> libraries = !scope.now() ? List.of() : cover != null ? cover.partitions() : ScopeDocs.libraries(c, scope.nodes());
+        if (scope.now() && cover == null) {
+            throw new IllegalArgumentException("a search of now reads by its scope's cover");
+        }
+        List<UUID> libraries = !scope.now() ? List.of() : cover.partitions();
         if (scope.now() && libraries.isEmpty()) {
             return new KeywordSearch.Ranked(List.of(), false);
         }
@@ -166,8 +169,8 @@ final class WordsLane {
     private static boolean byScope(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most,
             List<List<Long>> chosen) throws SQLException {
         List<Object> args = new ArrayList<>();
-        // now, the cover's documents by key; as of a time (no cover) or for a Card too fine for keys, the allowed subtrees walked
-        StringBuilder sql = new StringBuilder(cover != null && scope.now() ? ScopeDocs.withKeyed(cover, args) : ScopeDocs.with(scope.nodes(), args));
+        // now, the cover's documents by key; as of a time (no cover), the allowed subtrees walked
+        StringBuilder sql = new StringBuilder(scope.now() ? ScopeDocs.withKeyed(cover, args) : ScopeDocs.with(scope.nodes(), args));
         StringBuilder g = new StringBuilder("CASE"), r = new StringBuilder("CASE"), match = new StringBuilder();
         List<Object> rArgs = new ArrayList<>(), matchArgs = new ArrayList<>();
         for (int k = 0; k < groups.size(); k++) {
@@ -245,17 +248,9 @@ final class WordsLane {
      */
     private static boolean byTerm(Connection c, KeywordSearch.Scope scope, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most,
             List<List<Long>> chosen) throws SQLException {
-        // the cover's keys on the row, hashed, no join; a Card too fine for keys tests each row's place in the tree
+        // the cover's keys on the row, hashed, no join
         List<Object> scopeArgs = new ArrayList<>();
-        String from;
-        if (cover != null) {
-            from = "FROM chunk_index i WHERE " + ScopeDocs.rows("i", cover, scopeArgs);
-        } else {
-            boolean whole = ScopeDocs.wholeLibraries(scope.nodes());
-            scopeArgs.add(ScopeDocs.uuids(libraries));
-            from = "FROM chunk_index i" + (whole ? "" : " JOIN library_nodes n ON n.node_id = i.volume_node_id") + " WHERE i.library_id = ANY (?::uuid[])"
-                    + (whole ? "" : " AND " + ScopeDocs.in(scope.nodes(), scopeArgs));
-        }
+        String from = "FROM chunk_index i WHERE " + ScopeDocs.rows("i", cover, scopeArgs);
         StringBuilder sql = new StringBuilder("SELECT b, chunk_id FROM (");
         List<Object> args = new ArrayList<>();
         List<int[]> branches = new ArrayList<>();                     // group, term

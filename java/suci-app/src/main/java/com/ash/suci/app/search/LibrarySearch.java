@@ -70,6 +70,8 @@ public class LibrarySearch {
      * {@link #MOST_CARVED} the search is refused (S11 search speed, R2 routes; LIMITS).
      */
     static final long SMALL_CARVED = 20_000, MOST_WORDS = 400_000, MOST_CARVED = 2_000_000;
+    /** A Card too fine for keys (more than 20,000): refused, as the old join that tested each row's place took longer for what it denied. */
+    static final String TOO_FINE = "This search's scope is carved too finely to search: narrow it with under.";
     static final String WORDS_SKIPPED = "Words were not searched because the scope has more than 400,000 passages: narrow it with under to search by words.";
     static final int LARGE_LANE_BUDGET_MILLIS = 3_000;
     /** A scope's passages are counted up to the refusal bound. */
@@ -185,14 +187,18 @@ public class LibrarySearch {
         String wordsSkipped = null;
         if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
             KeywordSearch.Scope asked = new KeywordSearch.Scope(nodes.get(), asOf ? validAt : null, asOf ? knownAt : null);
-            if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
-                throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
+            // as of a time, the scope's documents are mapped to their Editions once, and every lane reads those Editions' passages; now, the
+            // scope is planned once (its cover and its passages) and every lane takes its route from that, so no lane counts the scope again.
+            // A scope with no cover (a Card too fine for keys) is refused, now and as of.
+            KeywordSearch.Scope scope;
+            try {
+                if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
+                    throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
+                }
+                scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : read(c -> KeywordSearch.planned(c, asked, MOST_COUNTED));
+            } catch (ScopeDocs.Uncovered e) {
+                throw bad(TOO_FINE);
             }
-            // as of a time, the scope's documents are mapped to their Editions once, and every lane reads those Editions' passages
-            // as of a time, the scope's documents are mapped once; now, the scope is planned once (its cover and its passages) and every lane
-            // takes its route from that, so no lane counts the scope again
-            KeywordSearch.Scope scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked)))
-                    : read(c -> KeywordSearch.planned(c, asked, MOST_COUNTED));
             if (tooWide(scope)) {
                 throw bad("This search covers more than " + String.format(java.util.Locale.ROOT, "%,d", MOST_CARVED) + " passages you may read: narrow it with under.");
             }

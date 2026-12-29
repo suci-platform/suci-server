@@ -81,8 +81,10 @@ final class KeywordSearch {
 
     /**
      * The scope planned once for the whole search (S11 search speed §5, and the step 0 profile: each lane used to count the scope again): its
-     * cover, null for a Card too fine for keys, and its passages counted up to {@code most} ({@code most + 1}: more). Every lane takes its
-     * route from these, and reads by the cover's keys.
+     * cover and its passages counted up to {@code most} ({@code most + 1}: more). Every lane takes its route from these, and reads by the
+     * cover's keys.
+     *
+     * @throws ScopeDocs.Uncovered for a Card too fine for keys: the search is refused
      */
     static Scope planned(Connection c, Scope scope, long most) throws SQLException {
         if (scope.nodes().allowed().isEmpty()) {
@@ -93,10 +95,10 @@ final class KeywordSearch {
         try {
             cover = ScopeDocs.cover(c, scope.nodes());
         } catch (ScopeDocs.TooFine e) {
-            cover = null;
+            throw new ScopeDocs.Uncovered();
         }
-        boolean everything = cover != null && cover.whole() && everyLibrary(c, cover.partitions());
-        long passages = everything ? 0 : cover != null ? ScopeDocs.passages(c, cover, most) : ScopeDocs.passages(c, scope.nodes(), most);
+        boolean everything = cover.whole() && everyLibrary(c, cover.partitions());
+        long passages = everything ? 0 : ScopeDocs.passages(c, cover, most);
         return new Scope(scope.nodes(), scope.validAt(), scope.knownAt(), scope.editions(), cover, passages, everything);
     }
 
@@ -241,10 +243,7 @@ final class KeywordSearch {
         List<Object> args = new ArrayList<>();
         String edition = ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()));
         ScopeDocs.Cover cover = pastCover(c, scope);
-        String sql = cover != null
-                ? ScopeDocs.with(cover, args) + "SELECT e FROM (SELECT " + edition + " AS e FROM docs n) x WHERE e IS NOT NULL ORDER BY e"
-                : "SELECT e FROM (SELECT " + edition + " AS e FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + ScopeDocs.in(scope.nodes(), args)
-                        + ") x WHERE e IS NOT NULL ORDER BY e";
+        String sql = ScopeDocs.with(cover, args) + "SELECT e FROM (SELECT " + edition + " AS e FROM docs n) x WHERE e IS NOT NULL ORDER BY e";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ScopeDocs.bind(ps, 1, args);
             List<UUID> out = new ArrayList<>();
@@ -300,11 +299,12 @@ final class KeywordSearch {
 
     /** Whether the scope holds more documents than an as-of search may ask about. */
     static boolean tooWideAsOf(Connection c, Scope scope) throws SQLException {
+        if (scope.nodes().allowed().isEmpty()) {
+            return false;
+        }
         List<Object> args = new ArrayList<>();
-        ScopeDocs.Cover cover = scope.nodes().allowed().isEmpty() ? null : pastCover(c, scope);
-        String sql = cover != null ? ScopeDocs.with(cover, args) + "SELECT count(*) FROM (SELECT 1 FROM docs LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x"
-                : "SELECT count(*) FROM (SELECT 1 FROM library_nodes n WHERE n.node_type = 'VOLUME' AND " + in(scope.nodes(), args) + " LIMIT "
-                        + (MOST_VOLUMES_AS_OF + 1) + ") x";
+        ScopeDocs.Cover cover = pastCover(c, scope);
+        String sql = ScopeDocs.with(cover, args) + "SELECT count(*) FROM (SELECT 1 FROM docs LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < args.size(); i++) {
                 ps.setObject(i + 1, args.get(i));
@@ -318,15 +318,16 @@ final class KeywordSearch {
 
     /**
      * The documents of an as-of scope come from its cover, as a search of now's do: a denied subtree is never opened, so mapping the scope to
-     * Editions does not take longer for what is hidden there. Under the full plan guard: these are keyed reads of the tree. Null for a Card
-     * too fine for keys (the old walk of the allowed subtrees).
+     * Editions does not take longer for what is hidden there. Under the full plan guard: these are keyed reads of the tree.
+     *
+     * @throws ScopeDocs.Uncovered for a Card too fine for keys: the search is refused
      */
     private static ScopeDocs.Cover pastCover(Connection c, Scope scope) throws SQLException {
         PlanGuard.apply(c);
         try {
             return ScopeDocs.cover(c, scope.nodes());
         } catch (ScopeDocs.TooFine e) {
-            return null;
+            throw new ScopeDocs.Uncovered();
         }
     }
 

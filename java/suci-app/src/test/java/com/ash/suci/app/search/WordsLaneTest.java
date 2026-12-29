@@ -189,8 +189,6 @@ class WordsLaneTest {
             }
             for (WordsLane.Route route : routes(scope)) {
                 assertEquals(want, by(scope, terms(words), route), at + ", " + route + " route");
-                assertEquals(want, in(c -> WordsLane.rank(c, WordsLane.planned(c, scope), null, terms(words), STATS::get, route, KeywordSearch.MOST)),
-                        at + ", " + route + " by the join");
             }
             compared++;
             found += want.hits().size();

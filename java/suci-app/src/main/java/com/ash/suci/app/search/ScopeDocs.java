@@ -38,24 +38,7 @@ final class ScopeDocs {
         try {
             return passages(c, cover(c, scope), most);                // by key, nothing denied opened
         } catch (TooFine e) {
-            // a Card too fine for keys: its documents one by one
-        }
-        List<Object> args = new ArrayList<>();
-        String sql = "SELECT d.passages FROM library_nodes n JOIN chunk_index_documents d ON d.volume_node_id = n.node_id WHERE n.node_type = 'VOLUME' AND "
-                + in(scope, args) + " AND d.passages > 0";
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bind(ps, 1, args);
-            ps.setFetchSize(1_000);                                   // read as needed, in a transaction: a wide scope stops early
-            long sum = 0;
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    sum += rs.getInt(1);
-                    if (sum > most) {
-                        return most + 1;
-                    }
-                }
-            }
-            return sum;
+            throw new Uncovered();
         }
     }
 
@@ -112,13 +95,26 @@ final class ScopeDocs {
         return out;
     }
 
-    /** A cover holds at most this many keys; a finer Card is searched by the old join, slowly (LIMITS). */
+    /** A cover holds at most this many keys; a finer Card is not searched (LIMITS): the reader is told to narrow it with under. */
     static final int MOST_KEYS = 20_000;
 
-    /** The scope has more than {@link #MOST_KEYS} keys: search it by testing each row's place in the tree. */
+    /** The cap a search uses: {@link #MOST_KEYS}; a test lowers it to reach the refusal on a small tree. */
+    static volatile int mostKeys = MOST_KEYS;
+
+    /** The scope has more than {@link #MOST_KEYS} keys. */
     static final class TooFine extends Exception {
         TooFine(int keys, int most) {
             super("The scope needs " + keys + " keys, more than " + most + ".");
+        }
+    }
+
+    /**
+     * A search's scope has no cover (more than {@link #MOST_KEYS} keys): the search is refused. The old join that tested each row's place in the
+     * tree took longer for what it denied, so it is not run. Decided by the reader's own rule and the visible nodes the cover reads.
+     */
+    static final class Uncovered extends RuntimeException {
+        Uncovered() {
+            super("The scope has more than " + MOST_KEYS + " keys.", null, false, false);
         }
     }
 
@@ -172,7 +168,7 @@ final class ScopeDocs {
      * @throws TooFine when the scope needs more than {@link #MOST_KEYS} keys
      */
     static Cover cover(Connection c, SubtreeScope scope) throws SQLException, TooFine {
-        return cover(c, scope, MOST_KEYS);
+        return cover(c, scope, mostKeys);
     }
 
     /** {@link #cover(Connection, SubtreeScope)} with at most {@code most} keys. */

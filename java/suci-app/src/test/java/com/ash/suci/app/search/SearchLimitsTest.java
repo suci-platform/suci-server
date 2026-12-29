@@ -3,17 +3,21 @@ package com.ash.suci.app.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.directory.NodeType;
+import java.sql.Connection;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
  * The stated R2 limits (S11 search speed; LIMITS): a carved scope up to 20,000 passages has the usual lane budget, a larger one 3 s; over
- * 400,000 its words lane is skipped; over 2,000,000 it is refused; a reader of every Library whole is neither, whatever the installation's size; the past has its own cap.
+ * 400,000 its words lane is skipped; over 2,000,000 it is refused, and so is a Card too fine for keys, now and as of; a reader of every Library whole is neither, whatever the installation's size; the past has its own cap.
  */
 class SearchLimitsTest {
 
@@ -65,5 +69,41 @@ class SearchLimitsTest {
         assertFalse(LibrarySearch.tooWide(past));
         assertEquals(500, LibrarySearch.budget(past, 500));
         assertEquals(MeaningLane.Route.AS_OF, MeaningLane.route(past));
+    }
+
+    @Test
+    void aCardTooFineForKeysIsRefusedNowAndAsOfNeverJoined() throws Exception {
+        assertEquals(1, LibrarySearch.TOO_FINE.split("[.!?] ").length, "one sentence");
+        assertTrue(LibrarySearch.TOO_FINE.endsWith("narrow it with under."));
+        SearchDb db = SearchDb.create();
+        try {
+            db.node("o=Bank", NodeType.LIBRARY);
+            db.node("ou=Risk,o=Bank", NodeType.WING);
+            db.node("ou=S,ou=Risk,o=Bank", NodeType.STACK);
+            try (Connection c = db.ds.getConnection()) {
+                for (String doc : List.of("cn=A", "cn=B", "cn=C")) {
+                    db.publish(c, db.node(doc + ",ou=S,ou=Risk,o=Bank", NodeType.VOLUME), "en", Collections.nCopies(2, List.of("word")));
+                }
+            }
+            // one document denied: the Stack is no key, so its two other documents are two keys
+            SubtreeScope fine = new SubtreeScope(List.of(CallNumber.parse("ou=S,ou=Risk,o=Bank")), List.of(CallNumber.parse("cn=B,ou=S,ou=Risk,o=Bank")));
+            Instant at = Instant.now();
+            try (Connection c = db.ds.getConnection()) {
+                c.setAutoCommit(false);
+                assertEquals(4, KeywordSearch.planned(c, new KeywordSearch.Scope(fine, null, null), LibrarySearch.MOST_COUNTED).passages());
+                ScopeDocs.mostKeys = 1;
+                try {
+                    assertThrows(ScopeDocs.Uncovered.class, () -> KeywordSearch.planned(c, new KeywordSearch.Scope(fine, null, null), LibrarySearch.MOST_COUNTED));
+                    assertThrows(ScopeDocs.Uncovered.class, () -> KeywordSearch.tooWideAsOf(c, new KeywordSearch.Scope(fine, at, at)));
+                    assertThrows(ScopeDocs.Uncovered.class, () -> KeywordSearch.editions(c, new KeywordSearch.Scope(fine, at, at)));
+                    assertThrows(ScopeDocs.Uncovered.class, () -> ScopeDocs.passages(c, fine, 100));
+                } finally {
+                    ScopeDocs.mostKeys = ScopeDocs.MOST_KEYS;
+                    c.rollback();
+                }
+            }
+        } finally {
+            db.close();
+        }
     }
 }
