@@ -53,7 +53,7 @@ public final class SuciMcp {
         this.server = McpServer.sync(transport).serverInfo("suci", version)
                 .instructions("Sūci is a bank's governed knowledge library. Every answer is what your Library Card may see, as of now. "
                         + "Search with search_catalog, then read an Edition with get_edition; cite Editions by their name (<Volume>@<n>).")
-                .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
+                .capabilities(McpSchema.ServerCapabilities.builder().tools(false).resources(false, false).build())
                 .tools(search(catalog), get(catalog)).build();
     }
 
@@ -69,6 +69,34 @@ public final class SuciMcp {
     /** Adds {@code query_graph}, answered by {@code graph}. */
     public void addGraph(McpGraph graph) {
         server.addTool(queryGraph(graph, json));
+    }
+
+    /** The change feed's base address: {@code suci://events} starts a feed, {@code suci://events/<cursor>} continues one. */
+    public static final String EVENTS = "suci://events";
+
+    /** Adds the {@code events} resource (Sprint 12), answered by {@code events}. */
+    public void addEvents(McpEvents events) {
+        McpSchema.Resource start = McpSchema.Resource.builder().uri(EVENTS).name("events").title("Change feed")
+                .description("What changed in what your Library Card may read, from now on: {events, cursor}. Read " + EVENTS + "/<cursor> for the next page.")
+                .mimeType("application/json").build();
+        server.addResource(new McpStatelessServerFeatures.SyncResourceSpecification(start, (ctx, req) -> readEvents(events, ctx, req)));
+        McpSchema.ResourceTemplate next = McpSchema.ResourceTemplate.builder().uriTemplate(EVENTS + "/{cursor}").name("events-after")
+                .title("Change feed, after a cursor").description("The next page of a change feed: {events, cursor}.").mimeType("application/json").build();
+        server.addResourceTemplate(new McpStatelessServerFeatures.SyncResourceTemplateSpecification(next, (ctx, req) -> readEvents(events, ctx, req)));
+    }
+
+    private McpSchema.ReadResourceResult readEvents(McpEvents events, McpTransportContext ctx, McpSchema.ReadResourceRequest req) {
+        String uri = req.uri();
+        String cursor = uri.equals(EVENTS) ? null : uri.startsWith(EVENTS + "/") ? uri.substring(EVENTS.length() + 1) : null;
+        if (cursor == null && !uri.equals(EVENTS)) {
+            throw new McpCatalog.Refused("There is no such feed.");
+        }
+        try {
+            String text = json.writeValueAsString(events.page(principal(ctx), cursor));
+            return new McpSchema.ReadResourceResult(List.of(new McpSchema.TextResourceContents(uri, "application/json", text)));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new McpCatalog.Refused("The page could not be written.");
+        }
     }
 
     static String principal(McpTransportContext ctx) {
