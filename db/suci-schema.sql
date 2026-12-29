@@ -940,9 +940,17 @@ CREATE TABLE chunk_index (
   shelf_node_id  UUID NOT NULL,
   -- the language whose terms the passage has (Analyzer.group): its own if it has a stemmer, else und
   lang_group     TEXT NOT NULL GENERATED ALWAYS AS (CASE WHEN lang IN ('en', 'fr', 'de') THEN lang ELSE 'und' END) STORED,
+  -- (S12) the terms without their positions, kept in the row (STORAGE MAIN: compressed, not moved out), so matching never reads the
+  -- out-of-line lex; lex, with positions, is read only for the passages being scored
+  lex_terms      TSVECTOR STORAGE MAIN NOT NULL GENERATED ALWAYS AS (strip(lex)) STORED,
+  -- (S12) the row's scope keys as one array, so the keyword index tests a carved scope in the same scan as the terms (GIN-first words):
+  -- the index intersects them itself and only rows in scope reach the table
+  scope_keys     UUID[] NOT NULL GENERATED ALWAYS AS (ARRAY[library_id, wing_node_id, shelf_node_id, volume_node_id]) STORED,
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
-CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex);
+-- fastupdate off (S12): no pending list, which every scan reads whole, so a carved reader's GIN-first scan would take longer for
+-- passages written lately anywhere in the partition, hidden ones included; each write updates the index at once instead
+CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex_terms, scope_keys) WITH (fastupdate = off);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);

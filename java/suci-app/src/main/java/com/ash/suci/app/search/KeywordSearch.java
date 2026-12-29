@@ -297,21 +297,26 @@ final class KeywordSearch {
         }
     }
 
-    /** Whether the scope holds more documents than an as-of search may ask about. */
+    /** Whether the scope holds more documents than an as-of search may ask about, at the default cap. */
     static boolean tooWideAsOf(Connection c, Scope scope) throws SQLException {
+        return tooWideAsOf(c, scope, MOST_VOLUMES_AS_OF);
+    }
+
+    /** Whether the scope holds more than {@code most} documents (the as-of cap, {@code suci.search.as-of-most-documents}). */
+    static boolean tooWideAsOf(Connection c, Scope scope, int most) throws SQLException {
         if (scope.nodes().allowed().isEmpty()) {
             return false;
         }
         List<Object> args = new ArrayList<>();
         ScopeDocs.Cover cover = pastCover(c, scope);
-        String sql = ScopeDocs.with(cover, args) + "SELECT count(*) FROM (SELECT 1 FROM docs LIMIT " + (MOST_VOLUMES_AS_OF + 1) + ") x";
+        String sql = ScopeDocs.with(cover, args) + "SELECT count(*) FROM (SELECT 1 FROM docs LIMIT " + (most + 1) + ") x";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < args.size(); i++) {
                 ps.setObject(i + 1, args.get(i));
             }
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                return rs.getInt(1) > MOST_VOLUMES_AS_OF;
+                return rs.getInt(1) > most;
             }
         }
     }

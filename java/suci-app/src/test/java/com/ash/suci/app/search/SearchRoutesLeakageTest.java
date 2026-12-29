@@ -28,7 +28,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Leakage v5 by route (S11 search speed, R2 routes): two worlds identical in the reader's scope, differing only in hidden plants, must give the
- * same, non-empty passages in the same order on every route a carved reader can reach (the cover, words "scope", meaning "exact"), and the
+ * same, non-empty passages in the same order on every route a carved reader can reach (the cover, words "scope", words "gin" (S12 GIN-first,
+ * whose index scan reads the hidden plants' entries but not their rows), meaning "exact"), and the
  * medians of their times must not move by more than {@link #MAX_SHIFT_MILLIS} or {@link #MAX_SHIFT_SHARE} of the median, whichever is more
  * (K-S D and its self-control printed beside). The index routes (words "stop", meaning "unfiltered") run only for a reader of every Library
  * whole, for whom nothing is hidden, and a test proves a carved reader never reaches them. Every probe runs under {@link PlanGuard}, and a
@@ -283,8 +284,10 @@ class SearchRoutesLeakageTest {
 
     /** Every route a carved reader can reach: Vera's (a denial) and Hal's (a whole Library, not every one). */
     static List<Probe> probes() {
-        return List.of(new Probe("cover", SearchRoutesLeakageTest::cover), new Probe("words scope, denied", c -> words(c, VERA, null)),
-                new Probe("words scope, one Library", c -> words(c, HAL, null)),
+        return List.of(new Probe("cover", SearchRoutesLeakageTest::cover), new Probe("words scope, denied", c -> words(c, VERA, WordsLane.Route.SCOPE)),
+                new Probe("words scope, one Library", c -> words(c, HAL, WordsLane.Route.SCOPE)),
+                new Probe("words gin, denied", c -> words(c, VERA, WordsLane.Route.GIN)),
+                new Probe("words gin, one Library", c -> words(c, HAL, WordsLane.Route.GIN)),
                 new Probe("meaning exact, denied", c -> MeaningLane.search(c, VERA, query, MODEL).ids()),
                 new Probe("meaning exact, one Library", c -> MeaningLane.search(c, HAL, query, MODEL).ids()));
     }
@@ -378,6 +381,7 @@ class SearchRoutesLeakageTest {
                     assertTrue(s.carved(), scope.nodes() + " is carved");
                     assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(s), scope.nodes().toString());
                     assertEquals(WordsLane.Route.SCOPE, WordsLane.route(s), scope.nodes().toString());
+                    assertEquals(WordsLane.Route.GIN, WordsLane.route(s, true), scope.nodes().toString());
                     try {
                         MeaningLane.nearest(c, s, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
                         throw new AssertionError("the meaning index is refused to " + scope.nodes());
@@ -456,6 +460,14 @@ class SearchRoutesLeakageTest {
                         findings.add(p.name() + ": " + plan);
                     }
                 }
+                if (p.name().startsWith("words gin")) {                    // one scan of the keyword index holds the terms and the scope
+                    String plan = String.join("\n", plans.stream().filter(x -> x.contains("scope_keys &&")).toList());
+                    if (!plan.matches("(?s).*Bitmap Index Scan on chunk_index_p\\d+_lang_group_lex_terms_scope_keys_idx.*")
+                            || !plan.matches("(?s).*Index Cond: \\(\\(lang_group = '[a-z]+'::text\\) AND \\(lex_terms @@ [^\\n]*\\) AND \\(scope_keys && [^\\n]*.*")
+                            || plan.matches("(?s).*Filter: [^\\n]*lex.*") || plan.contains("Index Scan using chunk_index_p")) {
+                        findings.add(p.name() + " is not one scan of the keyword index with the scope in it: " + plan);
+                    }
+                }
             }
             SearchDb.run(raw, "SET auto_explain.log_min_duration = -1");
             raw.commit();
@@ -487,6 +499,10 @@ class SearchRoutesLeakageTest {
         assertNotEquals(kept, leaked, "the planted leak changes the answer");
         assertTrue(leaked.contains(hiddenChunk), "the planted leak shows a hidden passage: " + leaked);
         assertFalse(kept.contains(hiddenChunk) || kept.contains(otherChunk), kept.toString());
+        // and GIN-first with the reader's denial left out (the whole Bank's keys) shows the hidden passage the reader's own keys keep out
+        List<Long> leakedWords = run(1, c -> words(c, BANK, WordsLane.Route.GIN)), keptWords = run(1, c -> words(c, VERA, WordsLane.Route.GIN));
+        assertTrue(leakedWords.contains(hiddenChunk), "the planted leak shows a hidden passage by words");
+        assertFalse(keptWords.contains(hiddenChunk) || keptWords.contains(otherChunk), keptWords.toString());
     }
 
     /** A connection whose statements hand the notices they got (auto_explain's plans) to a list as they close. */

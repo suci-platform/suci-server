@@ -60,6 +60,12 @@ final class MeaningLane {
         return search(c, scope, vector, model).ids();
     }
 
+    /** {@link #nearest(Connection, KeywordSearch.Scope, String, String)} with the server's {@code hnsw.ef_search} ({@code suci.search.ef-search}). */
+    static List<Long> nearest(Connection c, KeywordSearch.Scope scope, String vector, String model, int efSearch) throws SQLException {
+        KeywordSearch.Scope s = planned(c, scope);
+        return nearest(c, s, vector, model, route(s), RERANK, efSearch);
+    }
+
     /** The nearest passages by the route the scope takes; plans the scope first if the search has not. */
     static Near search(Connection c, KeywordSearch.Scope scope, String vector, String model) throws SQLException {
         KeywordSearch.Scope s = planned(c, scope);

@@ -158,13 +158,16 @@ class WordsLaneTest {
     /** Every Library whole, nothing denied: the only scope that may take the stop route. */
     static final SubtreeScope EVERYTHING = scope(List.of("o=Bank", "o=Other"), List.of());
 
-    /** The routes a scope may take: the scope route always; the stop route only when nothing in the index is hidden from the reader. */
+    /**
+     * The routes a scope may take: the scope route and GIN-first always (now); the stop route only when nothing in the index is hidden from
+     * the reader.
+     */
     static List<WordsLane.Route> routes(KeywordSearch.Scope scope) throws SQLException {
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
             WordsLane.Route route = WordsLane.route(c, scope);
             c.rollback();
-            return route == WordsLane.Route.STOP ? List.of(WordsLane.Route.values()) : List.of(WordsLane.Route.SCOPE);
+            return route == WordsLane.Route.STOP ? List.of(WordsLane.Route.values()) : List.of(WordsLane.Route.SCOPE, WordsLane.Route.GIN);
         }
     }
 
@@ -203,12 +206,13 @@ class WordsLaneTest {
         KeywordSearch.Ranked want = reference(scope, terms), byScope = by(scope, terms, WordsLane.Route.SCOPE);
         assertTrue(want.cut());
         assertEquals(want, byScope, "the scope route keeps the same passages: the lowest numbers within a term");
+        assertEquals(want, by(scope, terms, WordsLane.Route.GIN), "GIN-first keeps the same passages as the scope route");
         KeywordSearch.Ranked byTerm = by(new KeywordSearch.Scope(EVERYTHING, null, null), terms, WordsLane.Route.STOP);
         assertTrue(byTerm.cut());
         assertEquals(KeywordSearch.MOST, byTerm.hits().size());
         try (Connection c = db.ds.getConnection()) {
             Set<Long> kept = new HashSet<>(byTerm.hits().stream().map(Bm25.Hit::id).toList());
-            String visible = "SELECT i.chunk_id FROM chunk_index i WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.lang = 'en' AND i.lex @@ ";
+            String visible = "SELECT i.chunk_id FROM chunk_index i WHERE (i.window_to IS NULL OR i.window_to > now()) AND i.lang = 'en' AND i.lex_terms @@ ";
             List<Long> gamma = SearchDb.longs(c, visible + "'gamma'"), beta = SearchDb.longs(c, visible + "'beta'");
             assertTrue(kept.containsAll(gamma) && kept.containsAll(beta), "every passage of the rarer terms is kept");
             assertTrue(gamma.size() + beta.size() < KeywordSearch.MOST);
@@ -238,7 +242,8 @@ class WordsLaneTest {
             for (SubtreeScope carved : List.of(scope(List.of("o=Bank"), List.of()), scope(List.of(O2), List.of()), scope(List.of(OPEN), List.of(O3)),
                     scope(List.of("o=Bank", "o=Other"), List.of(SHUT)))) {
                 KeywordSearch.Scope s = new KeywordSearch.Scope(carved, null, null);
-                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, s), "a carved scope reads its own documents: " + carved);
+                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, s), "a carved scope reads its own documents (GIN-first off by default): " + carved);
+                assertEquals(WordsLane.Route.GIN, WordsLane.route(WordsLane.planned(c, s), true), "and GIN-first when it is on: " + carved);
                 try {
                     WordsLane.rank(c, s, terms(List.of("alpha")), STATS::get, WordsLane.Route.STOP, KeywordSearch.MOST);
                     throw new AssertionError("the stop route is refused to " + carved);
@@ -290,6 +295,22 @@ class WordsLaneTest {
             }
         }
         return (int) before.stream().filter(KeywordSearch.Ranked::cut).count();
+    }
+
+    /** Inline terms (S12 §4a item 2): the stripped copy has every term and no position, and stays in the row. */
+    @Test
+    void theInlineTermsAreTheTermsWithoutPositionsKeptInTheRow() throws SQLException {
+        try (Connection c = db.ds.getConnection()) {
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM suci.chunk_index WHERE lex_terms IS DISTINCT FROM strip(lex) OR array_length(tsvector_to_array(lex_terms), 1) "
+                    + "IS DISTINCT FROM array_length(tsvector_to_array(lex), 1)"));
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM suci.chunk_index WHERE lex_terms::text ~ ':[0-9]'"), "no positions");
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM pg_attribute a JOIN pg_class k ON k.oid = a.attrelid WHERE k.relname LIKE 'chunk_index%' "
+                    + "AND k.relkind IN ('r', 'p') AND a.attname = 'lex_terms' AND a.attstorage <> 'm'"), "kept in the row (STORAGE MAIN) in every partition");
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM suci.chunk_index WHERE scope_keys <> ARRAY[library_id, wing_node_id, shelf_node_id, volume_node_id]"));
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM pg_class k JOIN pg_index x ON x.indexrelid = k.oid JOIN pg_class t ON t.oid = x.indrelid "
+                    + "WHERE t.relname LIKE 'chunk_index_p%' AND k.relname LIKE '%lex_terms%' AND NOT coalesce(k.reloptions, '{}') @> '{fastupdate=off}'"),
+                    "no pending list in any partition's keyword index: a scan would read lately written hidden rows whole");
+        }
     }
 
     @Test

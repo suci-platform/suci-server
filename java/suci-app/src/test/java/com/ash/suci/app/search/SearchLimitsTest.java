@@ -59,6 +59,7 @@ class SearchLimitsTest {
         for (long passages : new long[] {0, 1_000, 80_001, 2_000_000}) {
             assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(planned(passages, false)), "carved, " + passages);
             assertEquals(WordsLane.Route.SCOPE, WordsLane.route(planned(passages, false)), "carved, " + passages);
+            assertEquals(WordsLane.Route.GIN, WordsLane.route(planned(passages, false), true), "carved, GIN-first on, " + passages);
         }
     }
 
@@ -69,6 +70,51 @@ class SearchLimitsTest {
         assertFalse(LibrarySearch.tooWide(past));
         assertEquals(500, LibrarySearch.budget(past, 500));
         assertEquals(MeaningLane.Route.AS_OF, MeaningLane.route(past));
+    }
+
+    /**
+     * The refusal over 2,000,000 passages at its threshold, on a database (S12 §4a item 3: the 1M bench cannot reach it): the scope's passages
+     * are summed from {@code chunk_index_documents} by the cover's keys, so two documents counted as a million each are exactly at the bound
+     * (answered, by meaning only), and one passage more is refused; the reader of every Library, counting nothing, is neither.
+     */
+    @Test
+    void aCarvedScopeIsRefusedOnePassagePastTwoMillionAndNotAtIt() throws Exception {
+        SearchDb db = SearchDb.create();
+        try {
+            db.node("o=Bank", NodeType.LIBRARY);
+            db.node("o=Other", NodeType.LIBRARY);
+            db.node("ou=Risk,o=Bank", NodeType.WING);
+            db.node("ou=S,ou=Risk,o=Bank", NodeType.STACK);
+            List<java.util.UUID> docs = new java.util.ArrayList<>();
+            try (Connection c = db.ds.getConnection()) {
+                for (String doc : List.of("cn=A", "cn=B")) {
+                    java.util.UUID v = db.node(doc + ",ou=S,ou=Risk,o=Bank", NodeType.VOLUME);
+                    db.publish(c, v, "en", Collections.nCopies(2, List.of("word")));
+                    docs.add(v);
+                }
+            }
+            SubtreeScope bank = new SubtreeScope(List.of(CallNumber.parse("o=Bank")), List.of());
+            SubtreeScope everything = new SubtreeScope(List.of(CallNumber.parse("o=Bank"), CallNumber.parse("o=Other")), List.of());
+            try (Connection c = db.ds.getConnection()) {
+                c.setAutoCommit(false);
+                SearchDb.run(c, "UPDATE suci.chunk_index_documents SET passages = 1000000 WHERE volume_node_id IN ('" + docs.get(0) + "', '" + docs.get(1) + "')");
+                KeywordSearch.Scope at = KeywordSearch.planned(c, new KeywordSearch.Scope(bank, null, null), LibrarySearch.MOST_COUNTED);
+                assertEquals(2_000_000, at.passages());
+                assertTrue(at.carved());
+                assertFalse(LibrarySearch.tooWide(at), "at the bound: answered");
+                assertTrue(LibrarySearch.wordsSkipped(at), "by meaning only");
+                SearchDb.run(c, "UPDATE suci.chunk_index_documents SET passages = 1000001 WHERE volume_node_id = '" + docs.get(1) + "'");
+                KeywordSearch.Scope past = KeywordSearch.planned(c, new KeywordSearch.Scope(bank, null, null), LibrarySearch.MOST_COUNTED);
+                assertEquals(2_000_001, past.passages(), "counting stops one past the bound");
+                assertTrue(LibrarySearch.tooWide(past), "one passage past the bound: refused");
+                KeywordSearch.Scope all = KeywordSearch.planned(c, new KeywordSearch.Scope(everything, null, null), LibrarySearch.MOST_COUNTED);
+                assertFalse(all.carved());
+                assertFalse(LibrarySearch.tooWide(all), "the reader of every Library counts nothing and is never refused");
+                c.rollback();
+            }
+        } finally {
+            db.close();
+        }
     }
 
     @Test

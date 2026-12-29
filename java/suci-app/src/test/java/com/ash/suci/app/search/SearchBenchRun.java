@@ -7,7 +7,9 @@ import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.core.keys.EditionKey;
 import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.embed.Embedder;
 import com.ash.suci.eval.bench.Guard;
 import com.ash.suci.eval.bench.Stats;
 import com.ash.suci.llm.store.Jdbc;
@@ -73,9 +75,17 @@ class SearchBenchRun {
 
     static final int EDITIONS = 100_000, VOLUMES = 80_000, WINGS = 100, STACKS = 10, CLUSTERS = 2_000, PER_WING = CLUSTERS / WINGS, DIM = 384;
     static final int VOCAB = 20_000, TOPIC = 40, LIMIT = 10, PER_EDITION = 3;
-    static final String MODEL = "multilingual-e5-small", KEY_ID = "bench-key";
+    static final String MODEL = "multilingual-e5-small";
+    /** A Tier 1 term, so every end-to-end search runs the concept lane too (the corpus's own words name no concept). */
+    static final String CONCEPT = " liquidity coverage ratio";
     static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    static final List<String> CLASSES = List.of("0.1%", "10%", "90%", "whole", "deny-heavy", "agent");
+    /**
+     * The scope classes (S12 §6 item 2 at 1M: a Wing is 8,000 passages, a Stack 800): the reader of every Library ("whole"); carved up to about
+     * 30,000 ("0.1%", one Stack; "30k", four Wings less four Stacks, 28,800); carved over 30,000 ("agent", 36,000; "10%", 80,000); over
+     * 400,000, by meaning only ("60%", 480,000; "deny-heavy", 680,000; "90%", 720,000). The refusal over 2,000,000 cannot be reached at 1M: a
+     * test shows it at its threshold ({@code SearchLimitsTest}).
+     */
+    static final List<String> CLASSES = List.of("0.1%", "30k", "agent", "10%", "60%", "90%", "whole", "deny-heavy");
     static final List<String> MODES = List.of("words", "meaning", "fused");
 
     private Map<String, String> a = Map.of();
@@ -84,7 +94,9 @@ class SearchBenchRun {
     private HikariDataSource ds;
     private final Map<String, Object> res = new LinkedHashMap<>();
     private final long started = System.nanoTime();
-    private final byte[] key = new byte[Envelope.KEY_BYTES];
+    private byte[] key = new byte[Envelope.KEY_BYTES];
+    /** The sealed passages' key: the server's own Edition key when the server runs in the bench, else a key of the bench's. */
+    private String keyId = "bench-key";
     private final String[][] vocab = new String[3][];
     private final int[][] topic = new int[CLUSTERS][TOPIC];
     private final float[][] centroid = new float[CLUSTERS][DIM];
@@ -97,6 +109,20 @@ class SearchBenchRun {
     private final Map<String, LongAdder> passages = new ConcurrentHashMap<>(), lengths = new ConcurrentHashMap<>();
     private Instant asOf;
     private PgVectors.Model model;
+    /** The real server, started on the bench's database when first needed ({@link #server}); closed while the leakage run copies it. */
+    private SearchBenchServer server;
+    private int serverEfSearch;
+    /** Vectors embedded in-server ({@code --vectors real}), else synthetic. */
+    private boolean realVectors;
+    private SearchBenchMachine machine;
+    /** Per cell, who else used the machine while it was measured (its last attempt). */
+    private final Map<String, Map<String, Object>> machineByCell = new ConcurrentHashMap<>();
+    /** Per class, the readers the end-to-end searches ask as: real principals with Library Cards. */
+    private final Map<String, List<Reader>> readers = new ConcurrentHashMap<>();
+
+    /** A reader of a class: a principal whose Card is the class's scope ({@code q}, whose Wing its queries' words are drawn from). */
+    record Reader(String id, Query q) {
+    }
 
     @Test
     void run() throws Exception {
@@ -130,6 +156,122 @@ class SearchBenchRun {
         System.err.println("search-bench " + Instant.now() + " " + s);
     }
 
+    /** End to end ({@code --e2e 1}, the default): searches go through the real server's {@link LibrarySearch}. */
+    private boolean e2e() {
+        return !opt("e2e", "1").equals("0");
+    }
+
+    private double maxForeign() {
+        return Double.parseDouble(opt("max-foreign-cores", "1.0"));
+    }
+
+    private Path scratch() {
+        return Path.of(opt("scratch", System.getProperty("user.home") + "/suci-bench-scratch/s11-bench"));
+    }
+
+    private Path serverHome() {
+        return scratch().resolve("server-home");
+    }
+
+    private com.ash.suci.embed.Embedder embedder;
+
+    /** The real server on the bench's database, started when first needed; its model loaded before it is used. */
+    private synchronized SearchBenchServer server() {
+        if (server == null) {
+            String dir = opt("models-dir", System.getenv().getOrDefault("SUCI_TEST_MODELS_DIR", ""));
+            if (dir.isBlank() || !Files.isDirectory(Path.of(dir).resolve(MODEL))) {
+                throw new IllegalStateException("The end-to-end bench needs the embedding model: pass --models-dir or set SUCI_TEST_MODELS_DIR to the suci-models folder.");
+            }
+            say("starting the server on " + dbName + (serverEfSearch > 0 ? ", ef_search " + serverEfSearch : ""));
+            server = new SearchBenchServer(url, opt("db-user", "postgres"), opt("db-password", "t"), serverHome(), Path.of(dir), num("server-pool", 48),
+                    num("embed-threads", 16), serverEfSearch, opt("gin-first", "0").equals("1"));
+            try {
+                embedder = server.embedder(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+        return server;
+    }
+
+    private synchronized void closeServer() {
+        if (server != null) {
+            server.close();
+            server = null;
+            embedder = null;
+        }
+    }
+
+    static void deleteTree(Path root) {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (var all = Files.walk(root)) {
+            for (Path f : all.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(f);
+            }
+        } catch (Exception e) {
+            System.err.println("search-bench: could not delete " + root + ": " + e);
+        }
+    }
+
+    /** The machine as the run starts: cores, memory, load, and the bench database's memory settings. */
+    private Map<String, Object> machineFacts() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("cores", Runtime.getRuntime().availableProcessors());
+        try {
+            m.put("memTotalGb", Math.round(Long.parseLong(Files.readAllLines(Path.of("/proc/meminfo")).getFirst().replaceAll("\\D+", "")) / 1048576.0));
+        } catch (Exception e) {
+            m.put("memTotalGb", "unknown");
+        }
+        m.put("loadAverage1m", load());
+        try (Connection c = DriverManager.getConnection(opt("db-url", "jdbc:postgresql://localhost:15499/postgres"), opt("db-user", "postgres"), opt("db-password", "t"));
+                Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT current_setting('shared_buffers'), current_setting('effective_cache_size'), "
+                        + "current_setting('work_mem'), current_setting('max_connections'), version()")) {
+            rs.next();
+            m.put("sharedBuffers", rs.getString(1));
+            m.put("effectiveCacheSize", rs.getString(2));
+            m.put("workMem", rs.getString(3));
+            m.put("maxConnections", rs.getString(4));
+            m.put("postgres", rs.getString(5));
+        } catch (Exception e) {
+            m.put("database", "unreachable: " + e.getMessage());
+        }
+        return m;
+    }
+
+    /** One text's vector from the in-server model, as halfvec text rounded as the synthetic ones are. */
+    private String realVector(String text, com.ash.suci.embed.Embedder.Kind kind) {
+        StringBuilder b = new StringBuilder();
+        format(realVectors(List.of(text), kind).getFirst(), b);
+        return b.toString();
+    }
+
+    /** Vectors from the in-server model; waits while every passage thread is taken. */
+    private List<float[]> realVectors(List<String> texts, com.ash.suci.embed.Embedder.Kind kind) {
+        server();
+        List<com.ash.suci.embed.Embedder.Text> in = new ArrayList<>();
+        for (int i = 0; i < texts.size(); i++) {
+            in.add(new com.ash.suci.embed.Embedder.Text(String.valueOf(i), texts.get(i)));
+        }
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return embedder.embed(in, kind, model.sha256(), model.dimensions()).vectors();
+            } catch (com.ash.suci.embed.Embedder.Unavailable e) {
+                if (attempt > 600) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException x) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
     // ----------------------------------------------------------------------------------------------------------------------------- driver
 
     private void go() throws Exception {
@@ -141,6 +283,10 @@ class SearchBenchRun {
         }
         res.put("startedAt", Instant.now().toString());
         res.put("freeGbAtStart", free);
+        res.put("machineAtStart", machineFacts());
+        realVectors = opt("vectors", "synthetic").equals("real");
+        res.put("vectors", realVectors ? "real: embedded in-server by " + MODEL : "synthetic: points near 2,000 cluster centroids");
+        machine = new SearchBenchMachine();
         Guard guard = new Guard(scratch, num("min-free-gb", 40), this::drop);
         try {
             setup();
@@ -182,8 +328,16 @@ class SearchBenchRun {
                 JSON.writeValue(out.toFile(), res);
             }
             res.put("finishedAt", Instant.now().toString());
+            List<String> shared = SearchBenchMachine.sharedOf(machineByCell);
+            res.put("sharedMachine", shared.isEmpty() ? "no: every cell ran with other processes under " + maxForeign() + " cores"
+                    : "yes, after repeats: " + shared + "; the run must be repeated on a quiet machine");
             JSON.writeValue(out.toFile(), res);
+            // the run script reads this: QUIET, or SHARED and the cells (S12 §4a item 3: a run that shared the machine is repeated)
+            Files.writeString(Path.of(out + ".verdict"), !machine.knows() ? "UNKNOWN: no /proc, so who else used the machine is not known\n"
+                    : shared.isEmpty() ? "QUIET\n" : "SHARED " + String.join(", ", shared) + "\n");
         } finally {
+            machine.close();
+            closeServer();
             guard.close();
             if (!a.containsKey("keep")) {
                 drop();
@@ -192,9 +346,11 @@ class SearchBenchRun {
     }
 
     private synchronized void drop() {
+        closeServer();
         if (ds != null) {
             ds.close();
         }
+        deleteTree(serverHome());
         try (Connection c = DriverManager.getConnection(opt("db-url", "jdbc:postgresql://localhost:15499/postgres"), opt("db-user", "postgres"), opt("db-password", "t"));
                 Statement st = c.createStatement()) {
             st.execute("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)");
@@ -216,9 +372,16 @@ class SearchBenchRun {
             SchemaFile.build(k);
         }
         ds = Database.open(new SuciConfig.Database(url, opt("db-user", "postgres"), opt("db-password", "t"), 40), "bench");
+        model = Jdbc.tx(ds, PgVectors::model);
         long t0 = System.nanoTime();
         PgDirectory dir = new PgDirectory(ds);
         library = dir.add(CallNumber.parse("o=Bank"), NodeType.LIBRARY, "Bank").id();
+        if (e2e() || realVectors) {
+            // the server first, so its key ring exists: sealed passages are sealed under one of its Edition keys, which a search then opens
+            EditionKey k = server().editionKey(CallNumber.parse("o=Bank"));
+            key = k.dataKey();
+            keyId = k.keyId();
+        }
         for (int w = 0; w < WINGS; w++) {
             dir.add(wing(w), NodeType.WING, "W" + w);
             for (int s = 0; s < STACKS; s++) {
@@ -260,9 +423,13 @@ class SearchBenchRun {
         say("cards");
         try (Connection k = ds.getConnection(); Statement st = k.createStatement()) {
             // as the S10 bench: card i is version i / VOLUMES + 1 of document i % VOLUMES, so documents 0..19,999 have a second version (20% superseded)
+            // the sealed Editions (sealed(i)) record the key their passages are sealed under, as a published sealed Edition does
+            String sealedCard = "(i * 7919) % 10 = 3";
+            String keyed = e2e() || realVectors ? "CASE WHEN " + sealedCard + " THEN 'ENVELOPE' ELSE 'NONE' END, CASE WHEN " + sealedCard + " THEN '" + keyId + "' END"
+                    : "'NONE', NULL";
             st.executeUpdate("INSERT INTO catalog_cards (card_id, volume_node_id, version_num, edition_dn, sha256, signature, signing_key_id, signed_manifest, protection, "
-                    + "lake_format, lake_snapshot_ref, edition_graph_uri) SELECT md5('bench-card-' || i)::uuid, bv.node_id, (i / " + VOLUMES + ") + 1, 'bench:' || i, "
-                    + "repeat('a', 64), '\\x00'::bytea, 'sk-test', '{}', 'NONE', 'delta', 's', 'urn:dn:bench:' || i FROM generate_series(0, " + (EDITIONS - 1) + ") i "
+                    + "key_id, lake_format, lake_snapshot_ref, edition_graph_uri) SELECT md5('bench-card-' || i)::uuid, bv.node_id, (i / " + VOLUMES + ") + 1, 'bench:' || i, "
+                    + "repeat('a', 64), '\\x00'::bytea, 'sk-test', '{}', " + keyed + ", 'delta', 's', 'urn:dn:bench:' || i FROM generate_series(0, " + (EDITIONS - 1) + ") i "
                     + "JOIN bench_volumes bv ON bv.idx = i % " + VOLUMES + " ORDER BY i");
             st.execute("ANALYZE");                                   // the publication trigger refreshes each document's search copy
             for (int lo = 1; lo <= EDITIONS; lo += 5_000) {
@@ -395,12 +562,20 @@ class SearchBenchRun {
             norm += x * x;
         }
         double n = Math.sqrt(norm);
-        out.append('[');
         for (int d = 0; d < DIM; d++) {
+            v[d] = (float) (v[d] / n);
+        }
+        format(v, out);
+    }
+
+    /** A unit vector as halfvec text, each component to four places (so {@link #bits} reads the sign as binary_quantize does). */
+    static void format(float[] v, StringBuilder out) {
+        out.append('[');
+        for (int d = 0; d < v.length; d++) {
             if (d > 0) {
                 out.append(',');
             }
-            int q = (int) Math.round(v[d] / n * 10000);
+            int q = Math.round(v[d] * 10000);
             if (q < 0) {
                 out.append('-');
                 q = -q;
@@ -421,9 +596,13 @@ class SearchBenchRun {
     // ------------------------------------------------------------------------------------------------------------------------------- load
 
     private void load(int fromOrdinal, int toOrdinal, Map<String, Object> st, boolean count) throws Exception {
-        say("load ordinals " + fromOrdinal + ".." + toOrdinal);
+        say("load ordinals " + fromOrdinal + ".." + toOrdinal + (realVectors ? ", vectors embedded in-server" : ""));
         long t0 = System.nanoTime();
         int threads = num("load-threads", 14);
+        VectorCache cache = realVectors ? new VectorCache(Path.of(opt("vector-cache", scratch().resolve("s12-vectors").toString())), fromOrdinal, toOrdinal) : null;
+        if (cache != null) {
+            st.put("vectorCache", cache.reading ? "read from " + cache.file : "embedded and written to " + cache.file);
+        }
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         AtomicInteger next = new AtomicInteger();
         List<Future<?>> fs = new ArrayList<>();
@@ -437,18 +616,18 @@ class SearchBenchRun {
                     int rows = 0;
                     for (int card; (card = next.getAndIncrement()) < EDITIONS;) {
                         boolean now = card >= EDITIONS - VOLUMES;              // cards 0..19,999 are superseded
-                        int l = lang(card), home = home(card), wing = card % VOLUMES % WINGS;
+                        int l = lang(card);
+                        Passage[] ps = new Passage[toOrdinal - fromOrdinal];
+                        for (int o = fromOrdinal; o < toOrdinal; o++) {
+                            ps[o - fromOrdinal] = passage(card, o);
+                        }
+                        String[] real = realVectors ? cache.vectors(card, ps) : null;
                         for (int o = fromOrdinal; o < toOrdinal; o++) {
                             long id = card * 100L + o + 1;
-                            SplittableRandom r = new SplittableRandom(id * 0x9E3779B97F4A7C15L);
-                            int x = r.nextInt(10), cluster = x < 7 ? home : x < 9 ? wing * PER_WING + r.nextInt(PER_WING) : r.nextInt(CLUSTERS);
-                            int n = 80 + r.nextInt(80);
-                            StringBuilder text = new StringBuilder(n * 9);
-                            for (int i = 0; i < n; i++) {
-                                int w = r.nextInt(4) == 0 ? topic[cluster][r.nextInt(TOPIC)] : zipfWord(r);
-                                text.append(vocab[l][w]).append(i % 15 == 14 ? ". " : " ");
-                            }
-                            String content = text.toString().strip();
+                            Passage g = ps[o - fromOrdinal];
+                            SplittableRandom r = g.random();
+                            int cluster = g.cluster(), n = g.words();
+                            String content = g.content();
                             List<String> terms = Analyzer.of(LANGS[l]).terms(content);
                             String lex = lex(terms);
                             if (count) {
@@ -464,14 +643,18 @@ class SearchBenchRun {
                                     .append(LANGS[l]).append("\t\tchar=").append(o * 2000).append(',').append(o * 2000 + content.length()).append('\t').append(n)
                                     .append('\t').append(hash).append("\tbench\t");
                             if (sealed(card)) {
-                                byte[] enc = Envelope.seal(key, plain, IndexStep.aad(cardId[card], o, KEY_ID));
+                                byte[] enc = Envelope.seal(key, plain, IndexStep.aad(cardId[card], o, keyId));
                                 chunks.append("\\N\t\\\\x").append(HexFormat.of().formatHex(enc));
                             } else {
                                 chunks.append(content).append("\t\\N");
                             }
                             chunks.append('\t').append(lex).append('\t').append(terms.size()).append('\n');
                             vec.setLength(0);
-                            vector(r, cluster, vec);
+                            if (real != null) {
+                                vec.append(real[o - fromOrdinal]);
+                            } else {
+                                vector(r, cluster, vec);
+                            }
                             vectors.append(id).append('\t').append(MODEL).append('\t').append(vec).append('\n');
                             if (now) {
                                 index.append(id).append('\t').append(library).append('\t').append(volumeNode[card % VOLUMES]).append('\t').append(cardNo[card])
@@ -497,11 +680,101 @@ class SearchBenchRun {
             f.get();
         }
         pool.shutdown();
+        if (cache != null) {
+            cache.finish();
+        }
         long ms = (System.nanoTime() - t0) / 1_000_000;
         st.put("loadMs", ms);
         st.put("loadPassagesPerSecond", Math.round((toOrdinal - fromOrdinal) * (double) EDITIONS * 1000 / ms));
         if (count) {
             stats();
+        }
+    }
+
+    /** One passage as generated: its text, its words, its topic cluster, and the random stream left after it (the synthetic vector reads on). */
+    record Passage(String content, int words, int cluster, SplittableRandom random) {
+    }
+
+    /** The passage {@code o} of Edition {@code card}: seeded by its id, so every stage and every run writes the same text. */
+    Passage passage(int card, int o) {
+        long id = card * 100L + o + 1;
+        SplittableRandom r = new SplittableRandom(id * 0x9E3779B97F4A7C15L);
+        int l = lang(card), home = home(card), wing = card % VOLUMES % WINGS;
+        int x = r.nextInt(10), cluster = x < 7 ? home : x < 9 ? wing * PER_WING + r.nextInt(PER_WING) : r.nextInt(CLUSTERS);
+        int n = 80 + r.nextInt(80);
+        StringBuilder text = new StringBuilder(n * 9);
+        for (int i = 0; i < n; i++) {
+            int w = r.nextInt(4) == 0 ? topic[cluster][r.nextInt(TOPIC)] : zipfWord(r);
+            text.append(vocab[l][w]).append(i % 15 == 14 ? ". " : " ");
+        }
+        return new Passage(text.toString().strip(), n, cluster, r);
+    }
+
+    /**
+     * The in-server vectors of a stage's passages, kept on disk ({@code --vector-cache}, default {@code <scratch>/s12-vectors}): embedding 1M
+     * passages takes hours, so a repeated run reads them back. One record of {@link #DIM} components to four places (as {@link #format} writes
+     * them) per passage, at a place fixed by its Edition and ordinal; positional reads and writes, so loader threads share the file without a
+     * lock. A {@code .done} file says it is whole; without it the stage is embedded again.
+     */
+    final class VectorCache {
+        final Path file;
+        final boolean reading;
+        private final java.nio.channels.FileChannel channel;
+        private final int from, per;
+
+        VectorCache(Path dir, int from, int to) throws java.io.IOException {
+            Files.createDirectories(dir);
+            this.from = from;
+            this.per = to - from;
+            this.file = dir.resolve("vectors-" + MODEL + "-" + model.sha256().substring(0, 12) + "-" + from + "-" + to + ".bin");
+            this.reading = Files.exists(Path.of(file + ".done"));
+            this.channel = reading ? java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.READ)
+                    : java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                            java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE);
+        }
+
+        /** The card's passages' vectors as halfvec text: read back, or embedded (passage kind) and written. */
+        String[] vectors(int card, Passage[] ps) throws java.io.IOException {
+            String[] out = new String[ps.length];
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(ps.length * DIM * 2);
+            long at = ((long) card * per) * DIM * 2;
+            if (reading) {
+                while (b.hasRemaining()) {
+                    if (channel.read(b, at + b.position()) < 0) {
+                        throw new IllegalStateException(file + " is shorter than its stage");
+                    }
+                }
+                b.flip();
+            } else {
+                List<float[]> vs = realVectors(java.util.Arrays.stream(ps).map(Passage::content).toList(), com.ash.suci.embed.Embedder.Kind.PASSAGE);
+                for (float[] v : vs) {
+                    for (float x : v) {
+                        b.putShort((short) Math.round(x * 10000));
+                    }
+                }
+                b.flip();
+                while (b.hasRemaining()) {
+                    channel.write(b, at + b.position());
+                }
+                b.rewind();
+            }
+            for (int i = 0; i < ps.length; i++) {
+                float[] v = new float[DIM];
+                for (int d = 0; d < DIM; d++) {
+                    v[d] = b.getShort() / 10000f;
+                }
+                StringBuilder t = new StringBuilder(DIM * 8);
+                format(v, t);
+                out[i] = t.toString();
+            }
+            return out;
+        }
+
+        void finish() throws java.io.IOException {
+            channel.close();
+            if (!reading) {
+                Files.writeString(Path.of(file + ".done"), Instant.now() + "\n");
+            }
         }
     }
 
@@ -612,10 +885,10 @@ class SearchBenchRun {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             c.setAutoCommit(true);
             s.execute("SET maintenance_work_mem = '" + opt("maintenance-mem", "14GB") + "'");
-            s.execute("SET max_parallel_maintenance_workers = 16");
+            s.execute("SET max_parallel_maintenance_workers = " + num("maintenance-workers", 16));   // 0 where the database has little shared memory
             s.execute("DROP INDEX IF EXISTS chunk_index_volume, chunk_index_lex, chunk_index_e5_small");
             String[][] ddl = {{"btreeVolumeMs", "CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id)"},
-                    {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex)"},
+                    {"ginLexMs", "CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex_terms, scope_keys) WITH (fastupdate = off)"},
                     {"hnswMs", "CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128) "
                             + "WHERE model_id = 'multilingual-e5-small'"},
                     // as chunk_index_refresh keeps it: each document's passage count (the routes' input); the bits are copied with the passages
@@ -650,6 +923,25 @@ class SearchBenchRun {
             }
         }
         st.put("index", m);
+        if (e2e() && readers.isEmpty()) {
+            // the readers' Cards before the as-of instant: an as-of search reads the Card as it was then, as recorded then
+            long t0 = System.nanoTime();
+            SplittableRandom r = new SplittableRandom(41);
+            List<String> all = new ArrayList<>(CLASSES);
+            all.addAll(AS_OF_CLASSES);
+            for (String cls : all) {
+                List<Reader> rs = new ArrayList<>();
+                for (int i = 0; i < num("readers", 32); i++) {
+                    Query q = query(cls, r);
+                    String id = "bench-" + cls.replaceAll("[^a-z0-9]", "") + "-" + i;
+                    server().reader(id, q.nodes().allowed(), q.nodes().denied());
+                    rs.add(new Reader(id, q));
+                }
+                readers.put(cls, rs);
+            }
+            m.put("readersMs", (System.nanoTime() - t0) / 1_000_000);
+            Thread.sleep(1_000);
+        }
         asOf = Instant.now();
         model = Jdbc.tx(ds, PgVectors::model);
     }
@@ -660,21 +952,40 @@ class SearchBenchRun {
 
     // ---------------------------------------------------------------------------------------------------------------------------- queries
 
-    record Query(String cls, SubtreeScope nodes, String text, String vector) {
+    record Query(String cls, SubtreeScope nodes, String text, String vector, int wing) {
     }
 
     private Query query(String cls, SplittableRandom r) {
         CallNumber bank = CallNumber.parse("o=Bank");
         List<CallNumber> allowed = new ArrayList<>(), denied = new ArrayList<>();
         int w = r.nextInt(WINGS);
+        if (cls.startsWith("asof-")) {                                // asof-N-docs: N / 80 Stacks of 80 documents, the first in Wing w
+            int stacks = Integer.parseInt(cls.split("-")[1]) / (VOLUMES / (WINGS * STACKS));
+            Set<Integer> ss = new TreeSet<>(List.of(w * STACKS + r.nextInt(STACKS)));
+            while (ss.size() < stacks) {
+                ss.add(r.nextInt(WINGS * STACKS));
+            }
+            ss.forEach(x -> allowed.add(stack(x / STACKS, x % STACKS)));
+            return query(cls, allowed, denied, w, r);
+        }
         switch (cls) {
-            case "0.1%", "asof-80-docs" -> allowed.add(stack(w, r.nextInt(STACKS)));
-            case "asof-480-docs", "asof-2000-docs" -> {               // 6 or 25 Stacks of 80 documents, from random Wings
-                Set<Integer> ss = new TreeSet<>();
-                while (ss.size() < (cls.equals("asof-480-docs") ? 6 : 25)) {
-                    ss.add(r.nextInt(WINGS * STACKS));
+            case "0.1%" -> allowed.add(stack(w, r.nextInt(STACKS)));
+            case "30k" -> {                                            // four Wings less a Stack of each: 28,800 passages at 1M
+                Set<Integer> ws = new TreeSet<>(List.of(w));
+                while (ws.size() < 4) {
+                    ws.add(r.nextInt(WINGS));
                 }
-                ss.forEach(x -> allowed.add(stack(x / STACKS, x % STACKS)));
+                ws.forEach(x -> allowed.add(wing(x)));
+                for (int x : ws) {
+                    denied.add(stack(x, r.nextInt(STACKS)));
+                }
+            }
+            case "60%" -> {                                            // sixty Wings: 480,000 passages at 1M, over the words bound
+                Set<Integer> ws = new TreeSet<>(List.of(w));
+                while (ws.size() < 60) {
+                    ws.add(r.nextInt(WINGS));
+                }
+                ws.forEach(x -> allowed.add(wing(x)));
             }
             case "10%" -> {
                 Set<Integer> ws = new TreeSet<>(List.of(w));
@@ -715,9 +1026,21 @@ class SearchBenchRun {
             }
             default -> throw new IllegalArgumentException(cls);
         }
+        return query(cls, allowed, denied, w, r);
+    }
+
+    /** The query's words: two of a topic of Wing {@code w} and one fairly common word, in one language. */
+    String text(int w, SplittableRandom r) {
         int cluster = w * PER_WING + r.nextInt(PER_WING), l = r.nextInt(3);
-        String text = vocab[l][topic[cluster][r.nextInt(TOPIC)]] + " " + vocab[l][topic[cluster][r.nextInt(TOPIC)]] + " " + vocab[l][100 + r.nextInt(2900)];
-        return new Query(cls, new SubtreeScope(allowed, denied), text, queryVector(r, cluster));
+        return vocab[l][topic[cluster][r.nextInt(TOPIC)]] + " " + vocab[l][topic[cluster][r.nextInt(TOPIC)]] + " " + vocab[l][100 + r.nextInt(2900)];
+    }
+
+    private Query query(String cls, List<CallNumber> allowed, List<CallNumber> denied, int w, SplittableRandom r) {
+        int cluster = w * PER_WING + r.nextInt(PER_WING);
+        String text = text(w, r);
+        // with real vectors (in-server), the query's own embedding, as a reader's search would have it; else a point near a cluster of Wing w
+        String vector = realVectors ? realVector(text, Embedder.Kind.QUERY) : queryVector(r, cluster);
+        return new Query(cls, new SubtreeScope(allowed, denied), text, vector, w);
     }
 
     static Map<String, Set<String>> terms(String query) {
@@ -753,7 +1076,7 @@ class SearchBenchRun {
         Map<String, Set<String>> terms = terms(q.text());
         Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
         KeywordSearch.Scope asked = new KeywordSearch.Scope(q.nodes(), past ? asOf : null, past ? asOf : null);
-        if (past && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
+        if (past && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked, 100_000))) {     // no cap while the cap is measured
             return new Outcome((System.nanoTime() - t0) / 1e6, -1, -1, -1, null, null, 0, 0, 0, 0, false, true, null);
         }
         // as LibrarySearch: the past mapped to Editions once; now, the scope planned once (cover and passages) for both lanes' routes
@@ -777,8 +1100,9 @@ class SearchBenchRun {
                     embedMs[0] = (System.nanoTime() - e) / 1e6;
                 }
                 return lane(c -> {
-                    MeaningLane.Near near = MeaningLane.search(c, scope, q.vector(), model.id());
-                    return new Lane<>(near.ids(), near.route().label, 0);
+                    MeaningLane.Route route = MeaningLane.route(scope);         // at the server's ef_search, as set from the recall run
+                    return new Lane<>(MeaningLane.nearest(c, scope, q.vector(), model.id(), route, MeaningLane.RERANK,
+                            serverEfSearch > 0 ? serverEfSearch : MeaningLane.EF_SEARCH), route.label, 0);
                 });
             });
             Thread.ofVirtual().start(meaning);
@@ -786,7 +1110,7 @@ class SearchBenchRun {
         java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
         if (!mode.equals("meaning") && !skipWords) {
             words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
-                WordsLane.Route route = WordsLane.route(scope);
+                WordsLane.Route route = WordsLane.route(scope, opt("gin-first", "0").equals("1"));
                 return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
             }));
             Thread.ofVirtual().start(words);
@@ -846,7 +1170,7 @@ class SearchBenchRun {
                 String text = k.content();
                 if (text == null) {
                     long t = System.nanoTime();
-                    text = new String(Envelope.open(key, k.sealed(), IndexStep.aad(k.cardId(), k.ordinal(), KEY_ID)), StandardCharsets.UTF_8);
+                    text = new String(Envelope.open(key, k.sealed(), IndexStep.aad(k.cardId(), k.ordinal(), keyId)), StandardCharsets.UTF_8);
                     dec[0] += System.nanoTime() - t;
                     dec[1]++;
                 }
@@ -899,6 +1223,7 @@ class SearchBenchRun {
         // 3% slower than a fresh copy at 1M with nothing hidden in between, which a 2% gate cannot tell from a leak
         String twin = dbName + "_planted", control = dbName + "_control";
         say("leakage: copying the database");
+        closeServer();                                                // its connections would keep the database from being copied
         long t0 = System.nanoTime();
         ds.close();
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement s = c.createStatement()) {
@@ -988,13 +1313,16 @@ class SearchBenchRun {
                 KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
                 return new ArrayList<>(List.of(p.passages(), (long) p.cover().keys()));
             }));
-            probes.add(new LeakProbe(cls + " words scope", c -> {
-                KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
-                if (WordsLane.route(p) != WordsLane.Route.SCOPE) {
-                    throw new IllegalStateException(cls + " reached the index route");
-                }
-                return WordsLane.rank(c, p, terms, stats::get).hits().stream().map(Bm25.Hit::id).toList();
-            }));
+            // both words routes a carved reader can take: GIN-first (the default, S12) and the scope route (GIN-first off); never the stop route
+            for (WordsLane.Route route : List.of(WordsLane.Route.GIN, WordsLane.Route.SCOPE)) {
+                probes.add(new LeakProbe(cls + " words " + route.name().toLowerCase(), c -> {
+                    KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
+                    if (WordsLane.route(p) == WordsLane.Route.STOP) {
+                        throw new IllegalStateException(cls + " reached the stop route");
+                    }
+                    return WordsLane.rank(c, p, terms, stats::get, route, KeywordSearch.MOST).hits().stream().map(Bm25.Hit::id).toList();
+                }));
+            }
             probes.add(new LeakProbe(cls + " meaning exact", c -> {
                 KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
                 if (MeaningLane.route(p) != MeaningLane.Route.EXACT) {
@@ -1312,8 +1640,38 @@ class SearchBenchRun {
         }
     }
 
-    /** The as-of classes, by documents in scope: 1, 6 and 25 Stacks of 80 documents (the cap is 2,000); the 10% class is refused. */
-    static final List<String> AS_OF_CLASSES = List.of("asof-80-docs", "asof-480-docs", "asof-2000-docs", "10%");
+    /**
+     * The as-of classes, by documents in scope (Stacks of 80 documents): the cap is set from them, the largest count whose fused p95 is under 3 s
+     * with every smaller count under it too ({@link #asOfCap}). The bench's server has no cap of its own while it measures.
+     */
+    static final List<String> AS_OF_CLASSES = List.of("asof-80-docs", "asof-240-docs", "asof-480-docs", "asof-960-docs", "asof-2000-docs", "asof-4000-docs",
+            "asof-8000-docs");
+
+    /** The bound the as-of cap is set against (S12 §4a item 6). */
+    static final double AS_OF_P95_MS = 3_000;
+
+    /**
+     * The as-of cap from measured p95s by document count: the largest count under {@link #AS_OF_P95_MS}, every smaller count under it too; 0 when
+     * the smallest is not.
+     */
+    static int asOfCap(Map<Integer, Double> p95ByDocuments) {
+        int cap = 0;
+        for (Map.Entry<Integer, Double> e : new java.util.TreeMap<>(p95ByDocuments).entrySet()) {
+            if (e.getValue() == null || e.getValue() >= AS_OF_P95_MS) {
+                break;
+            }
+            cap = e.getKey();
+        }
+        return cap;
+    }
+
+    /** The recall@10 the gate asks for (S12 §6 item 2). */
+    static final double RECALL_GATE = 0.9;
+
+    /** The server's {@code ef_search} from measured recall@10: the smallest that reaches {@link #RECALL_GATE}; -1 when none does. */
+    static int efSearch(Map<Integer, Double> recallByEf) {
+        return new java.util.TreeMap<>(recallByEf).entrySet().stream().filter(e -> e.getValue() >= RECALL_GATE).map(Map.Entry::getKey).findFirst().orElse(-1);
+    }
 
     /** {@code --classes a,b}: the now classes measured (default all); {@code --asof-classes a,b} or {@code none}: the as-of ones. */
     private List<String> classes() {
@@ -1334,12 +1692,8 @@ class SearchBenchRun {
 
     private void measure(Map<String, Object> st) throws Exception {
         int n = num("queries", 400), nPast = num("asof-queries", 60), nRecall = num("recall-queries", 50), nSweep = num("sweep-queries", 40);
-        int[] clientCounts = Arrays.stream(opt("clients", "8,24").split(",")).mapToInt(Integer::parseInt).toArray();
+        int[] clientCounts = Arrays.stream(opt("clients", "8").split(",")).mapToInt(Integer::parseInt).toArray();
         SplittableRandom r = new SplittableRandom(st.get("passages").hashCode());
-        String endpoint = opt("embed-endpoint", "");
-        if (!endpoint.isEmpty()) {
-            vectors = new QueryVectors(new EmbedSettings(endpoint, 4, java.time.Duration.ofSeconds(30), 1, java.time.Duration.ofMillis(200), 8));
-        }
         Map<String, Object> routes = new LinkedHashMap<>();
         for (String cls : classes()) {
             Query q = query(cls, r);
@@ -1352,7 +1706,8 @@ class SearchBenchRun {
                     m.put("wordsRoute", "refused");
                     m.put("meaningRoute", "refused");
                 } else {
-                    m.put("wordsRoute", LibrarySearch.wordsSkipped(p) ? "skipped (over " + LibrarySearch.MOST_WORDS + " passages)" : WordsLane.route(p).name().toLowerCase());
+                    m.put("wordsRoute", LibrarySearch.wordsSkipped(p) ? "skipped (over " + LibrarySearch.MOST_WORDS + " passages)"
+                            : WordsLane.route(p, opt("gin-first", "0").equals("1")).name().toLowerCase());
                     m.put("meaningRoute", MeaningLane.route(p).label);
                     m.put("laneBudgetMs", LibrarySearch.budget(p, BUDGET_MS));
                 }
@@ -1382,6 +1737,8 @@ class SearchBenchRun {
             ((Map<String, Object>) routes.get(cls)).put("coverAndCountMs", Stats.of(plan));
         }
         st.put("routes", routes);
+        // recall first (S12 §4a item 5): the server's ef_search is set from it before anything is timed
+        recall(st, r, nRecall);
         Map<String, Object> byClients = new LinkedHashMap<>();
         st.put("now", byClients);
         for (int clients : clientCounts) {
@@ -1396,45 +1753,68 @@ class SearchBenchRun {
             for (String cls : classes()) {
                 for (String mode : MODES) {
                     say("now " + cls + " " + mode + ", " + clients + " clients, at " + Math.round(minutes()) + " min");
-                    ((Map<String, Object>) now.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, false, n, false));
+                    Map<String, Object> cellOut = (Map<String, Object>) now.computeIfAbsent(cls, k -> new LinkedHashMap<>());
+                    // the lanes alone (their routes and split; the query embedding, Card, concepts and audit left out) ...
+                    cellOut.put(mode + " (lanes)", quiet("now " + cls + " " + mode + " lanes, " + clients + " clients", () -> cell(pool, r, cls, mode, false, n, false)));
+                    // ... and the search a reader makes, end to end through the server
+                    if (e2e()) {
+                        cellOut.put(mode, quiet("now " + cls + " " + mode + ", " + clients + " clients", () -> e2eCell(pool, r, cls, mode, null, n)));
+                    }
                     budget();
-                }
-                if (vectors != null && clients == clientCounts[0]) {
-                    ((Map<String, Object>) now.get(cls)).put("fused end to end", cell(pool, r, cls, "fused", false, n, true));
                 }
             }
             if (clients == clientCounts[0]) {
                 Map<String, Object> past = new LinkedHashMap<>();
+                Map<Integer, Double> p95 = new java.util.TreeMap<>();
                 for (String cls : asOfClasses()) {
                     for (String mode : MODES) {
                         say("as-of " + cls + " " + mode + " at " + Math.round(minutes()) + " min");
-                        ((Map<String, Object>) past.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, cell(pool, r, cls, mode, true, nPast, false));
+                        Map<String, Object> c = quiet("as-of " + cls + " " + mode, () -> e2e() ? e2eCell(pool, r, cls, mode, asOf, nPast) : cell(pool, r, cls, mode, true, nPast, false));
+                        ((Map<String, Object>) past.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, c);
+                        if (mode.equals("fused") && c.get("p95Ms") instanceof Number v) {
+                            p95.put(Integer.parseInt(cls.split("-")[1]), v.doubleValue());
+                        }
                         budget();
                     }
                 }
+                int cap = asOfCap(p95);
+                past.put("cap", Map.of("documents", cap, "rule", "the largest document count whose fused p95 is under 3 s, every smaller count under it too",
+                        "fusedP95ByDocuments", p95, "atLeast", !p95.isEmpty() && cap == ((java.util.TreeMap<Integer, Double>) p95).lastKey()));
+                settings.put("suci.search.as-of-most-documents", cap);
                 st.put("asOf", past);
                 st.put("routeSweep", sweep(pool, r, nSweep));
             }
             pool.shutdown();
         }
-        if (vectors != null) {
+        if (e2e() || realVectors) {                                   // the in-server model, apart (also inside every end-to-end search above)
             say("query embedding");
             List<Double> e = new ArrayList<>();
             for (int i = 0; i < num("embed-queries", 200); i++) {
+                String text = text(r.nextInt(WINGS), r) + CONCEPT;
                 long t = System.nanoTime();
-                vectors.of(query("whole", r).text(), model);
+                realVectors(List.of(text), com.ash.suci.embed.Embedder.Kind.QUERY);
                 e.add((System.nanoTime() - t) / 1e6);
             }
             st.put("queryEmbedding", Stats.of(e));
         } else {
-            st.put("queryEmbedding", "not measured: pass --embed-endpoint host:port of a running worker");
+            st.put("queryEmbedding", "not measured: the bench ran without the server (--e2e 0) and with synthetic vectors");
         }
+        st.put("settingsFromThisRun", settings);
+    }
+
+    /** The settings the run sets (S12 §4a items 5 and 6): written beside the figures, for the lead to put in the server's defaults. */
+    private final Map<String, Object> settings = new LinkedHashMap<>();
+
+    /**
+     * recall@10 against exact search: the exact route at re-rank 400 and 1,000, the index route at ef_search 200, 400 and 800, counted by ties
+     * ({@link #ties}). The server's ef_search is set from the reader of every Library's ({@link #efSearch}), and the server restarted with it.
+     */
+    private void recall(Map<String, Object> st, SplittableRandom r, int nRecall) {
         say("recall");
         Map<String, Object> recall = new LinkedHashMap<>();
+        Map<Integer, Double> whole = new java.util.TreeMap<>();
+        int[] efs = {200, 400, 800};
         for (String cls : classes()) {
-            // the exact route at re-rank 400 and 1,000; the index routes at ef_search 200, 400 and 800 (gate: recall@10 at least 0.9). A neighbour
-            // counts as found when it is in the exact ten or its distance ties the exact tenth: synthetic vectors have thousands of near-ties.
-            int[] efs = {200, 400, 800};
             double[] sum = new double[efs.length];
             String routeLabel = null;
             for (int i = 0; i < nRecall; i++) {
@@ -1462,21 +1842,126 @@ class SearchBenchRun {
             }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("route", routeLabel);
-            if ("refused".equals(routeLabel)) {
-                recall.put(cls, m);
-                continue;
-            }
             if ("exact".equals(routeLabel)) {
                 m.put("rerank400", Math.round(sum[0] / nRecall * 1000) / 1000.0);
                 m.put("rerank" + MeaningLane.RERANK, Math.round(sum[1] / nRecall * 1000) / 1000.0);
-            } else {
+            } else if (!"refused".equals(routeLabel)) {
                 for (int d = 0; d < efs.length; d++) {
-                    m.put("ef" + efs[d], Math.round(sum[d] / nRecall * 1000) / 1000.0);
+                    double v = Math.round(sum[d] / nRecall * 1000) / 1000.0;
+                    m.put("ef" + efs[d], v);
+                    whole.put(efs[d], v);
                 }
             }
             recall.put(cls, m);
         }
+        int ef = efSearch(whole);
+        recall.put("efSearch", whole.isEmpty() ? "no class took the index route" : ef > 0 ? ef + ": the smallest of 200, 400, 800 with recall@10 at least 0.9"
+                : "none of 200, 400, 800 reaches recall@10 0.9: the server keeps 800, and LIMITS names the figure");
+        recall.put("vectors", realVectors ? "real, in-server" : "synthetic");
         st.put("recallAt10", recall);
+        if (!whole.isEmpty()) {
+            int chosen = ef > 0 ? ef : 800;
+            settings.put("suci.search.ef-search", chosen);
+            if (chosen != serverEfSearch && e2e()) {
+                serverEfSearch = chosen;
+                closeServer();                                        // started again with it, before anything is timed
+                server();
+            } else {
+                serverEfSearch = chosen;
+            }
+        }
+    }
+
+    /**
+     * A cell measured on a machine nobody else is using: if other processes took more than {@code --max-foreign-cores} on average, it waits
+     * {@code --quiet-wait-seconds} and measures again, up to {@code --repeat-shared} times. The cell keeps who else used the machine during its
+     * last attempt, and the run's verdict names the cells that stayed shared.
+     */
+    private Map<String, Object> quiet(String name, java.util.concurrent.Callable<Map<String, Object>> measure) throws Exception {
+        int repeats = num("repeat-shared", 2);
+        List<Map<String, Object>> sharedBefore = new ArrayList<>();
+        for (int attempt = 0; ; attempt++) {
+            SearchBenchMachine.Mark mark = machine.mark();
+            Map<String, Object> out = new LinkedHashMap<>(measure.call());
+            Map<String, Object> m = machine.since(mark, maxForeign());
+            out.put("machine", m);
+            machineByCell.put(name, m);
+            if (!Boolean.TRUE.equals(m.get("shared")) || attempt >= repeats) {
+                if (!sharedBefore.isEmpty()) {
+                    out.put("repeatedBecauseShared", sharedBefore);
+                }
+                return out;
+            }
+            sharedBefore.add(m);
+            say(name + ": other processes took " + m.get("otherProcessesCores") + " cores " + m.get("busiestOthersCores") + "; measuring again after a wait");
+            Thread.sleep(num("quiet-wait-seconds", 300) * 1000L);
+        }
+    }
+
+    /**
+     * One end-to-end cell: {@code want} searches by the class's readers through the server's {@link LibrarySearch#search}, {@code clients} at a
+     * time, each with new words of its reader's Wing and a Tier 1 term (so the concept lane runs). Its time is the whole call: the Card
+     * lookup, the query's embedding by the in-server model, the lanes, confirm and the audit line.
+     */
+    private Map<String, Object> e2eCell(ExecutorService pool, SplittableRandom r, String cls, String mode, Instant at, int want) throws Exception {
+        List<Reader> rs = readers.get(cls);
+        List<String> modes = switch (mode) {
+            case "words" -> List.of(LibrarySearch.WORDS);
+            case "meaning" -> List.of(LibrarySearch.MEANING);
+            default -> List.of();
+        };
+        SearchBenchServer srv = server();
+        List<Future<double[]>> fs = new ArrayList<>();
+        List<SearchBenchServer.Answer> answers = java.util.Collections.synchronizedList(new ArrayList<>());
+        for (int i = 0; i < want; i++) {
+            Reader who = rs.get(i % rs.size());
+            String text = text(who.q().wing(), r) + CONCEPT;
+            fs.add(pool.submit(() -> {
+                long t = System.nanoTime();
+                SearchBenchServer.Answer a;
+                try {
+                    a = srv.search(who.id(), text, modes, at);
+                } catch (RuntimeException e) {
+                    a = new SearchBenchServer.Answer(-1, List.of(), false, "failed: " + e);
+                }
+                answers.add(a);
+                // a failed search (a statement past its timeout) counts with the time it took; a refused one (one sentence) is not timed
+                return new double[] {(System.nanoTime() - t) / 1e6, a.refused() == null || a.hits() < 0 ? 1 : 0};
+            }));
+        }
+        List<Double> ms = new ArrayList<>();
+        for (Future<double[]> f : fs) {
+            double[] x = f.get();
+            if (x[1] == 1) {
+                ms.add(x[0]);
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", "end to end: LibrarySearch.search (Card lookup, in-server query embedding, lanes, concepts, confirm, audit)");
+        if (ms.isEmpty()) {
+            m.put("refused", answers.size());
+            m.put("why", answers.stream().map(SearchBenchServer.Answer::refused).filter(java.util.Objects::nonNull).findFirst().orElse(""));
+            return m;
+        }
+        m.putAll(Stats.of(ms));
+        m.put("searchesWithALateLane", answers.stream().filter(a -> !a.late().isEmpty()).count());
+        m.put("lateLanes", counts(answers.stream().flatMap(a -> a.late().stream()).toList()));
+        long skipped = answers.stream().filter(SearchBenchServer.Answer::wordsSkipped).count();
+        if (skipped > 0) {
+            m.put("wordsSkipped", skipped + " of " + answers.size());
+        }
+        long failed = answers.stream().filter(a -> a.hits() < 0).count(), refused = answers.stream().filter(a -> a.refused() != null && a.hits() >= 0).count();
+        if (failed > 0) {
+            m.put("failed (timed, counted)", failed);
+            m.put("failedExample", answers.stream().filter(a -> a.hits() < 0).map(SearchBenchServer.Answer::refused).findFirst().get());
+        }
+        if (refused > 0) {
+            m.put("refused", refused);
+            m.put("refusedExample", answers.stream().filter(a -> a.refused() != null && a.hits() >= 0).map(SearchBenchServer.Answer::refused).findFirst().get());
+        }
+        m.put("meanHits", round(answers.stream().filter(a -> a.hits() >= 0).mapToInt(SearchBenchServer.Answer::hits).average().orElse(0)));
+        m.put("conceptLane", srv.concepts.in(CONCEPT).isEmpty() ? "no Tier 1 term named: the concept lane did not run" : "ran: " + srv.concepts.in(CONCEPT));
+        return m;
     }
 
     private void budget() {
@@ -1560,7 +2045,7 @@ class SearchBenchRun {
                 out.put(cls, m);
                 continue;
             }
-            List<String> forced = planned.everything() ? List.of("words stop", "meaning unfiltered") : List.of("words scope", "meaning exact");
+            List<String> forced = planned.everything() ? List.of("words stop", "meaning unfiltered") : List.of("words gin", "words scope", "meaning exact");
             for (String route : forced) {
                 say("sweep " + cls + " " + route);
                 List<Future<Double>> fs = new ArrayList<>();
@@ -1574,6 +2059,7 @@ class SearchBenchRun {
                         read(c -> switch (route) {
                             case "words stop" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST);
                             case "words scope" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.SCOPE, KeywordSearch.MOST);
+                            case "words gin" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.GIN, KeywordSearch.MOST);
                             case "meaning exact" -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.EXACT, MeaningLane.RERANK);
                             default -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
                         });

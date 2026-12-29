@@ -96,10 +96,29 @@ public class LibrarySearch {
      * (S11 speed §7), not the way to be fast. A lane past it is left out of the answer and named in {@code late}.
      */
     private final int laneBudget;
+    /**
+     * Whether a carved scope of now takes the GIN-first words route ({@code suci.search.words-gin-first}, S12 contract §4a item 1). Off by
+     * default: in the bench's smoke run its time followed 10,000 hidden matching passages (paired shift 3.7 ms against a 0.5 ms gate), so it
+     * does not ship until a leakage run passes; the answers are the same either way.
+     */
+    private final boolean ginFirst;
+    /** {@code hnsw.ef_search} for the reader of every Library ({@code suci.search.ef-search}), set from the bench's recall on real embeddings. */
+    private final int efSearch;
+    /** The most documents a search as of a time may cover ({@code suci.search.as-of-most-documents}), set from the bench (p95 under 3 s). */
+    private final int asOfMost;
 
     public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
             SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait,
-            @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget) {
+            @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget,
+            @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:false}") boolean ginFirst,
+            @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
+            @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost) {
+        if (efSearch < 40 || efSearch > 1_000) {
+            throw new IllegalArgumentException("suci.search.ef-search must be between 40 and 1000: " + efSearch);
+        }
+        if (asOfMost < 1 || asOfMost > 100_000) {
+            throw new IllegalArgumentException("suci.search.as-of-most-documents must be between 1 and 100000: " + asOfMost);
+        }
         if (conceptWait < 10 || conceptWait > 5_000) {
             throw new IllegalArgumentException("suci.search.concept-wait-millis must be between 10 and 5000: " + conceptWait);
         }
@@ -108,6 +127,9 @@ public class LibrarySearch {
         }
         this.conceptWait = conceptWait;
         this.laneBudget = laneBudget;
+        this.ginFirst = ginFirst;
+        this.efSearch = efSearch;
+        this.asOfMost = asOfMost;
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
@@ -192,8 +214,8 @@ public class LibrarySearch {
             // A scope with no cover (a Card too fine for keys) is refused, now and as of.
             KeywordSearch.Scope scope;
             try {
-                if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked))) {
-                    throw bad("A search as of another time covers at most " + KeywordSearch.MOST_VOLUMES_AS_OF + " documents: narrow it with under.");
+                if (asOf && Jdbc.tx(ds, c -> KeywordSearch.tooWideAsOf(c, asked, asOfMost))) {
+                    throw bad("A search as of another time covers at most " + String.format(java.util.Locale.ROOT, "%,d", asOfMost) + " documents: narrow it with under.");
                 }
                 scope = asOf ? asked.withEditions(read(c -> KeywordSearch.editions(c, asked))) : read(c -> KeywordSearch.planned(c, asked, MOST_COUNTED));
             } catch (ScopeDocs.Uncovered e) {
@@ -208,14 +230,15 @@ public class LibrarySearch {
             Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, budget, lane -> {
                 PgVectors.Model m = Jdbc.tx(ds, PgVectors::model);
                 Optional<String> vector = vectors.of(query, m);
-                return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id())), m.id());
+                return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id(), efSearch)), m.id());
             }) : null;
             boolean skipWords = modes.contains(WORDS) && wordsSkipped(scope);
             if (skipWords) {
                 detail.put("wordsSkipped", true);
                 wordsSkipped = WORDS_SKIPPED;
             }
-            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
+            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get,
+                    WordsLane.route(scope, ginFirst), KeywordSearch.MOST)))
                     : null;
             Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             AtomicBoolean conceptsCut = new AtomicBoolean();
