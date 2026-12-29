@@ -31,7 +31,9 @@ import java.util.regex.Pattern;
  * a transaction has its own id from before the gap, so it takes its next transaction's.
  *
  * <p>One cursor belongs to one reader; it is not shared between threads that read different positions. Its state is only the gap being
- * waited out: {@link #reset} forgets it (a reader that lost its lease starts afresh).
+ * waited out: {@link #reset} forgets it (a reader that lost its lease starts afresh). A reader that keeps no state between calls (the change
+ * feed, Sprint 12) holds the gap itself as a {@link Pending} and uses {@link #next(Connection, long, int, Pending)} or {@link #horizon}: one
+ * rule ({@code settle}) serves every reader of either log, so the relay, VisibleNow, the Graph Lens and the feed wait for the same horizon.
  *
  * @param <R> what a row is read as
  */
@@ -47,13 +49,30 @@ public final class OutboxCursor<R> {
     public record Entry<R>(long position, R row) {
     }
 
+    /**
+     * The gap being waited out, as a value (Sprint 12): {@code position} is the first missing one, {@code seenBy} the reader's transaction when
+     * it was first seen, {@code barrier} the transaction id that settles it (null: not taken yet). A reader that keeps no state between calls
+     * (the change feed, which seals it into its cursor) passes it back on its next call; the barrier stays tied to its gap.
+     */
+    public record Pending(long position, long seenBy, Long barrier) {
+    }
+
+    /** What one read may pass: the rows (contiguous from {@code after + 1}, except across a gap proven empty) and the gap still waited out. */
+    public record Step<R>(List<Entry<R>> rows, Pending pending) {
+        public Step {
+            rows = List.copyOf(rows);
+        }
+    }
+
+    /** How far a log is settled from a position: every position in {@code (after, upTo]} may be read now; {@code upTo == after} when none. */
+    public record Horizon(long upTo, Pending pending) {
+    }
+
     private static final Pattern NAME = Pattern.compile("^[a-z_][a-z0-9_]*$");
 
     private final String sql;
     private final RowReader<R> reader;
-    private Long gapPosition;
-    private Long gapSeenBy;       // the reader's transaction when the gap was first seen
-    private Long gapBarrier;      // null: not taken yet
+    private Pending pending;
 
     /**
      * @param table   the log ({@code graph_outbox}, {@code publication_log})
@@ -61,11 +80,8 @@ public final class OutboxCursor<R> {
      * @param reader  reads a row: column 1 is {@code position}, then {@code columns}
      */
     public OutboxCursor(String table, String columns, RowReader<R> reader) {
-        if (!NAME.matcher(table).matches()) {
-            throw new IllegalArgumentException("not a table name: " + table);
-        }
         this.reader = Objects.requireNonNull(reader, "reader");
-        this.sql = "SELECT position" + (columns == null || columns.isBlank() ? "" : ", " + columns) + " FROM " + table
+        this.sql = "SELECT position" + (columns == null || columns.isBlank() ? "" : ", " + columns) + " FROM " + table(table)
                 + " WHERE position > ? AND tx_id < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY position LIMIT ?";
     }
 
@@ -74,50 +90,99 @@ public final class OutboxCursor<R> {
      * contiguous from {@code after + 1}, except across a gap proven to be a rolled-back transaction's. Empty while a gap is waited out.
      */
     public synchronized List<Entry<R>> next(Connection c, long after, int limit) throws SQLException {
+        Step<R> step = next(c, after, limit, pending);
+        pending = step.pending();
+        return step.rows();
+    }
+
+    /** {@link #next(Connection, long, int)} for a reader that keeps the gap itself: {@code pending} is what its last call returned (null at first). */
+    public Step<R> next(Connection c, long after, int limit, Pending pending) throws SQLException {
         long before = oldestRunning(c);
         List<Entry<R>> rows = read(c, after, limit);
-        List<Entry<R>> out = new ArrayList<>();
-        long expected = after + 1;
-        boolean gapSeen = false;
-        for (Entry<R> r : rows) {
-            if (r.position() != expected) {
-                gapSeen = true;
-                if (gapPosition == null || gapPosition != expected) {
-                    gapPosition = expected;
-                    gapSeenBy = transactionId(c);
-                    gapBarrier = c.getAutoCommit() ? gapSeenBy : null;
-                    break;
+        long[] positions = rows.stream().mapToLong(Entry::position).toArray();
+        Settled s = settle(c, after, positions, pending, before);
+        return new Step<>(rows.subList(0, s.passed), s.pending);
+    }
+
+    /**
+     * How far {@code table} is settled after {@code after}, looking at no more than {@code window} positions ahead: the shared horizon the
+     * change feed serves below (Sprint 12). It reads positions only, never rows, so its cost follows the log's global volume and nothing a
+     * reader may or may not see. {@code pending} as for {@link #next(Connection, long, int, Pending)}.
+     */
+    public static Horizon horizon(Connection c, String table, long after, int window, Pending pending) throws SQLException {
+        if (window < 1) {
+            throw new IllegalArgumentException("window must be at least 1");
+        }
+        long before = oldestRunning(c);
+        List<Long> found = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT position FROM " + table(table) + " WHERE position > ? AND position <= ? "
+                + "AND tx_id < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY position")) {
+            ps.setLong(1, after);
+            ps.setLong(2, after + window);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    found.add(rs.getLong(1));
                 }
-                if (gapBarrier == null) {
-                    long own = transactionId(c);
-                    gapBarrier = c.getAutoCommit() || own != gapSeenBy ? Long.valueOf(own) : null;
-                    break;
-                }
-                if (before < gapBarrier) {
-                    break;
-                }
-                reset();
-                gapSeen = false;
             }
-            out.add(r);
-            expected = r.position() + 1;
         }
-        if (!gapSeen) {
-            reset();
-        }
-        return out;
+        long[] positions = found.stream().mapToLong(Long::longValue).toArray();
+        Settled s = settle(c, after, positions, pending, before);
+        return new Horizon(s.passed == 0 ? after : positions[s.passed - 1], s.pending);
     }
 
     /** The position of the gap being waited out, or null. */
     public synchronized Long waitingAt() {
-        return gapPosition;
+        return pending == null ? null : pending.position();
     }
 
     /** Forgets the gap being waited out. */
     public synchronized void reset() {
-        gapPosition = null;
-        gapSeenBy = null;
-        gapBarrier = null;
+        pending = null;
+    }
+
+    private record Settled(int passed, Pending pending) {
+    }
+
+    /**
+     * The one rule, for every reader: how many of the settled {@code positions} (ascending, all above {@code after}) may be passed, and the gap
+     * left. {@code before} is the xmin of a snapshot taken before the positions were read.
+     */
+    private static Settled settle(Connection c, long after, long[] positions, Pending pending, long before) throws SQLException {
+        long expected = after + 1;
+        boolean gapSeen = false;
+        int passed = 0;
+        for (long p : positions) {
+            if (p != expected) {
+                gapSeen = true;
+                if (pending == null || pending.position() != expected) {
+                    long seenBy = transactionId(c);
+                    pending = new Pending(expected, seenBy, c.getAutoCommit() ? Long.valueOf(seenBy) : null);
+                    break;
+                }
+                if (pending.barrier() == null) {
+                    long own = transactionId(c);
+                    if (c.getAutoCommit() || own != pending.seenBy()) {
+                        pending = new Pending(pending.position(), pending.seenBy(), own);
+                    }
+                    break;
+                }
+                if (before < pending.barrier()) {
+                    break;
+                }
+                pending = null;
+                gapSeen = false;
+            }
+            passed++;
+            expected = p + 1;
+        }
+        return new Settled(passed, gapSeen ? pending : null);
+    }
+
+    private static String table(String table) {
+        if (table == null || !NAME.matcher(table).matches()) {
+            throw new IllegalArgumentException("not a table name: " + table);
+        }
+        return table;
     }
 
     private List<Entry<R>> read(Connection c, long after, int limit) throws SQLException {
@@ -153,10 +218,7 @@ public final class OutboxCursor<R> {
 
     /** The highest position of {@code table} this connection's snapshot sees (0 when none): the head a reader's applied position is compared with. */
     public static long head(Connection c, String table) throws SQLException {
-        if (!NAME.matcher(table).matches()) {
-            throw new IllegalArgumentException("not a table name: " + table);
-        }
-        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT COALESCE(max(position), 0) FROM " + table)) {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT COALESCE(max(position), 0) FROM " + table(table))) {
             rs.next();
             return rs.getLong(1);
         }

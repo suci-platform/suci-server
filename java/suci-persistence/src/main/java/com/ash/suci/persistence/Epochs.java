@@ -28,6 +28,8 @@ public final class Epochs {
     public static final String GRAPH_BULK = "graph-bulk";
     public static final String LLM_POLICY = "llm-policy";
     public static final String KG_ROUTES = "kg-routes";
+    /** A model card was written or changed state (Sprint 12): the model gate's cache of APPROVED hashes. */
+    public static final String MODELS = "models";
 
     /** The statements a trigger follows. */
     public enum Event {
@@ -70,7 +72,7 @@ public final class Epochs {
     static {
         Map<String, Watch> w = new LinkedHashMap<>();
         for (String t : List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "domain_kgs", "domain_routes",
-                "llm_policies", "ontology_bindings")) {
+                "llm_policies", "ontology_bindings", "model_cards")) {
             w.put(t, new Watch(ALL, List.of()));
         }
         w.put("access_keys", new Watch(ALL, List.of("principal_id", "expires_at", "revoked_at", "revoked_by")));
@@ -88,6 +90,7 @@ public final class Epochs {
         d.put(GRAPH_BULK, set(List.of("library_nodes")));
         d.put(LLM_POLICY, set(List.of("llm_policies")));
         d.put(KG_ROUTES, set(List.of("domain_kgs", "domain_routes")));
+        d.put(MODELS, set(List.of("model_cards")));
         DEPENDS_ON = Collections.unmodifiableMap(d);
     }
 

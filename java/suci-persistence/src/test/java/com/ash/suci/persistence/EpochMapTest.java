@@ -162,6 +162,9 @@ class EpochMapTest {
                 + "'http://ex.org/b', '1', 'B', '', '', '', repeat('a', 64), repeat('a', 64), repeat('a', 64), repeat('a', 64), '\\x00', 'sk-test', '{}', 'u1'); "
                 + "INSERT INTO ontology_bindings (node_id, ontology_iri, version_iri, bound_by) SELECT node_id, 'http://ex.org/b', 'http://ex.org/b/1', 'u1' "
                 + "FROM library_nodes");
+        change.put("model_cards", "INSERT INTO model_cards (model, version, kind, lock_entry, lock_entry_sha256, intended_use, out_of_scope_use, "
+                + "limits, training_data, risk_tier, owner, monitoring, human_oversight, card, card_sha256, created_by) VALUES ('m', 1, 'EMBED', '{}', "
+                + "repeat('a', 64), 'i', 'o', 'l', 't', 'LOW', 'u1', 'm', 'h', '{}', repeat('b', 64), 'u1')");
         assertEquals(Epochs.WATCH.keySet(), change.keySet(), "a change for every watched table");
         for (Map.Entry<String, String> e : change.entrySet()) {
             try (Connection c = db.ds.getConnection()) {

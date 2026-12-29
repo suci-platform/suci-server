@@ -120,9 +120,9 @@ class PublicationLogTest {
                 c.setAutoCommit(false);
                 event(c, version - 2, "PUBLISHED");
                 event(c, version - 1, "PUBLISHED");
-                event(c, version - 1, "HELD");                        // a legal hold changes nothing a reader sees
+                event(c, version - 1, "HELD");                        // logged for curators (S12); a reader sees no change
                 event(c, version - 1, "QUARANTINED");
-                assertEquals(head + 3, head(c), "written by the changing transaction");
+                assertEquals(head + 4, head(c), "written by the changing transaction");
                 c.commit();
             }
             exec("INSERT INTO volume_windows (volume_node_id, expires_at, set_by) VALUES ('" + other + "', now() + interval '1 day', 'u')");
@@ -134,7 +134,8 @@ class PublicationLogTest {
                     rows.add(rs.getString(1) + " " + (rs.getString(2).equals(volume) ? "A" : "B") + " " + rs.getBoolean(3) + " " + rs.getBoolean(4));
                 }
             }
-            assertEquals(List.of("PUBLISHED A true true", "PUBLISHED A true true", "QUARANTINED A true true", "WINDOW B false true", "WINDOW B false true"), rows);
+            assertEquals(List.of("PUBLISHED A true true", "PUBLISHED A true true", "HELD A true true", "QUARANTINED A true true", "WINDOW B false true",
+                    "WINDOW B false true"), rows);
             Set<String> heard = new TreeSet<>();
             long until = System.currentTimeMillis() + 5_000;
             while (heard.size() < 2 && System.currentTimeMillis() < until) {

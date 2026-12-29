@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.23.0');
+INSERT INTO schema_info (version) VALUES ('0.24.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -254,6 +254,17 @@ INSERT INTO role_permissions VALUES ('admin','search.manage');
 -- Access Explorer (Sprint 11): who can reach a node and why. Content roles do not carry it: it names people, their groups and who granted what.
 INSERT INTO permissions VALUES ('access.explain','AUDIT','Ask who has access to a part of the Library, and why');
 INSERT INTO role_permissions VALUES ('admin','access.explain'),('auditor','access.explain'),('compliance-officer','access.explain');
+-- Model cards, the Library Exam and the change feed (Sprint 12). model.approve approves a model card (a maker-checker kind, model.card.approve,
+-- and model.card.retire); exam.run starts a Library Exam run; feed.manage registers webhooks (feed.webhook.create, maker-checker for people and
+-- agents alike). model-validator approves cards and runs exams and reads no content: an exam reads its own exam Library as a SERVICE principal.
+INSERT INTO permissions VALUES
+  ('model.approve','AUDIT','Approve and retire model cards'),
+  ('exam.run','AUDIT','Run a Library Exam'),
+  ('feed.manage','ADMIN','Register and manage change feed webhooks');
+INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES
+  ('model-validator','Model Validator','PLATFORM',TRUE,'Approves model cards and runs Library Exams; reads no content');
+INSERT INTO role_permissions VALUES ('model-validator','model.approve'),('model-validator','exam.run'),('compliance-officer','exam.run'),
+  ('admin','feed.manage');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -317,7 +328,7 @@ CREATE TRIGGER role_assignments_scim_alone BEFORE INSERT OR UPDATE ON role_assig
 -- (decision_note says which). FAILED: approved, but applying it failed (failure says why, in one sentence).
 CREATE TABLE admin_changes (
   change_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind              TEXT NOT NULL,                    -- role.assign, acl.change, wall.change, retention.change, key.shred, ...
+  kind              TEXT NOT NULL,                    -- role.assign, acl.change, key.shred, ...; S12: model.card.approve, model.card.retire, feed.webhook.create
   payload           JSONB NOT NULL,
   proposed_by       TEXT NOT NULL REFERENCES principals(principal_id),
   proposed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -728,20 +739,35 @@ $$;
 -- The publication log (Sprint 10): every change to what readers may see of a document, in position order, written by the change's own
 -- transaction (the triggers below). VisibleNow (Sprint 10), search (S11) and the change feed (S12) read this one log, each with OutboxCursor:
 -- only rows whose transaction is older than every one still running, and positions without a gap (a lower position may commit later).
---   PUBLISHED, RELEASED, QUARANTINED, SUPERSEDED, SHREDDED: an Edition event (card_id set; legal holds, HELD and UNHELD, change nothing);
---   WINDOW: the document's own window changed (card_id null).
--- A row names the document; which Edition a reader then sees is still answered by reader_edition. Append-only. Sprint 12 adds a subject and
--- kinds that are not about a document, so volume_node_id is required only of the kinds above.
+--   PUBLISHED, RELEASED, QUARANTINED, SUPERSEDED, SHREDDED: an Edition event (card_id set);
+--   HELD, UNHELD (Sprint 12): a legal hold placed or lifted (card_id set). It changes nothing a reader sees; only curators hear of it;
+--   WINDOW: the document's own window changed (card_id null);
+--   WINDOW_OPENED, WINDOW_CLOSED (Sprint 12): a window boundary passed. No transaction changes anything then, so the feed's sweeper writes the
+--     row under a lease, with at set to the boundary rather than the sweep;
+--   ONTOLOGY_PUBLISHED (subject: the ontology IRI), MODEL_CARD_APPROVED (subject: the model card id), EXAM_COMPLETED (subject: the exam run
+--     id): not about a document;
+--   ACL_CHANGED, ROLE_CHANGED: who may read changed at node_id (null: the whole installation).
+-- A row names the document; which Edition a reader then sees is still answered by reader_edition. Append-only, except that rows older than the
+-- feed's retention are pruned by publication_log_prune and nothing else (below).
 CREATE TABLE publication_log (
   position       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind           TEXT NOT NULL CONSTRAINT publication_log_kind CHECK (kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED','WINDOW')),
+  kind           TEXT NOT NULL CONSTRAINT publication_log_kind CHECK (kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED',
+                   'HELD','UNHELD','WINDOW','WINDOW_OPENED','WINDOW_CLOSED','ONTOLOGY_PUBLISHED','MODEL_CARD_APPROVED','EXAM_COMPLETED',
+                   'ACL_CHANGED','ROLE_CHANGED')),
   volume_node_id UUID REFERENCES library_nodes(node_id),
   card_id        UUID REFERENCES catalog_cards(card_id),
+  node_id        UUID REFERENCES library_nodes(node_id),
+  subject        TEXT,
   tx_id          xid8 NOT NULL DEFAULT pg_current_xact_id(),
   at             TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT publication_log_document CHECK (volume_node_id IS NOT NULL),
-  CONSTRAINT publication_log_card CHECK ((kind = 'WINDOW') = (card_id IS NULL)));
+  CONSTRAINT publication_log_document CHECK ((kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED','HELD','UNHELD','WINDOW',
+                   'WINDOW_OPENED','WINDOW_CLOSED')) = (volume_node_id IS NOT NULL)),
+  CONSTRAINT publication_log_card CHECK ((kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED','HELD','UNHELD')) = (card_id IS NOT NULL)),
+  CONSTRAINT publication_log_node CHECK (node_id IS NULL OR kind IN ('ACL_CHANGED','ROLE_CHANGED')),
+  CONSTRAINT publication_log_subject CHECK ((kind IN ('ONTOLOGY_PUBLISHED','MODEL_CARD_APPROVED','EXAM_COMPLETED')) = (subject IS NOT NULL)));
 CREATE INDEX publication_log_volume ON publication_log (volume_node_id, position);
+-- the feed's retention prune walks the oldest rows
+CREATE INDEX publication_log_at ON publication_log (at);
 
 -- A log's writer has its transaction id before it takes a position: a gap in the positions is then always held by a transaction a reader can
 -- wait for (OutboxCursor). Column defaults alone would take the position first.
@@ -753,13 +779,14 @@ END $$;
 CREATE TRIGGER publication_log_writer_id BEFORE INSERT ON publication_log FOR EACH STATEMENT EXECUTE FUNCTION log_writer_id();
 
 -- Each statement's rows are logged in one INSERT, and each document they touch is announced once on suci_visibility (a hint for VisibleNow on
--- every node: it still reads the log itself, so a lost notification only delays it).
+-- every node: it still reads the log itself, so a lost notification only delays it). Legal holds are logged for curators but change nothing a
+-- reader sees, so they neither refresh search's copy nor announce.
 CREATE FUNCTION publication_log_editions() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE v UUID;
 BEGIN
   INSERT INTO publication_log (kind, volume_node_id, card_id)
     SELECT e.kind, cc.volume_node_id, e.card_id FROM written e JOIN catalog_cards cc ON cc.card_id = e.card_id
-     WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY e.at, e.event_id;
+     ORDER BY e.at, e.event_id;
   FOR v IN SELECT DISTINCT cc.volume_node_id FROM written e JOIN catalog_cards cc ON cc.card_id = e.card_id
             WHERE e.kind IN ('PUBLISHED','RELEASED','QUARANTINED','SUPERSEDED','SHREDDED') ORDER BY 1 LOOP
     PERFORM chunk_index_refresh(v);                    -- search's copy, in the same transaction
@@ -1057,13 +1084,87 @@ CREATE TABLE lex_stats_used (
   stats_version  TEXT NOT NULL REFERENCES lex_stats_versions(stats_version),
   used_from      TIMESTAMPTZ NOT NULL DEFAULT now(),
   change_id      UUID NOT NULL REFERENCES admin_changes(change_id));
+-- Model cards (Sprint 12, F-AI-04): one row per (model, version), never deleted. What a model is for and not for, its limits, its training
+-- data, its risk tier, its owner, how it is monitored and who oversees it (SR 11-7, OSFI E-23, EU AI Act). lock_entry is the model's models.lock
+-- v2 entry as it stood, and model_sha256 the hash a gate compares with what runs (the model file's SHA-256, a GGUF's, or for Tier 1 the rule
+-- pack's; null for a hosted model, which has no files). card is the canonical JSON of the whole card and card_sha256 its SHA-256: an approval
+-- names that hash. A card's content never changes; only its state moves, DRAFT -> PROPOSED -> APPROVED -> RETIRED (a draft or proposed card
+-- may also be retired), each step once, with who and when. Approving and retiring are maker-checker kinds (model.card.approve,
+-- model.card.retire) and need a passing exam run on the same card_sha256 (exam_runs).
+CREATE TABLE model_cards (
+  model_card_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  model             TEXT NOT NULL,                      -- the entry's name in models.lock
+  version           INT NOT NULL CHECK (version > 0),
+  kind              TEXT NOT NULL CHECK (kind IN ('EXTRACT_T1','EXTRACT_T2','EMBED','LLM')),
+  lock_entry        JSONB NOT NULL,
+  lock_entry_sha256 TEXT NOT NULL CHECK (lock_entry_sha256 ~ '^[0-9a-f]{64}$'),
+  model_sha256      TEXT CHECK (model_sha256 ~ '^[0-9a-f]{64}$'),
+  intended_use      TEXT NOT NULL,
+  out_of_scope_use  TEXT NOT NULL,
+  limits            TEXT NOT NULL,
+  training_data     TEXT NOT NULL,
+  risk_tier         TEXT NOT NULL CHECK (risk_tier IN ('LOW','MEDIUM','HIGH')),
+  owner             TEXT NOT NULL,
+  monitoring        TEXT NOT NULL,
+  human_oversight   TEXT NOT NULL,
+  card              JSONB NOT NULL,
+  card_sha256       TEXT NOT NULL CHECK (card_sha256 ~ '^[0-9a-f]{64}$'),
+  state             TEXT NOT NULL DEFAULT 'DRAFT' CHECK (state IN ('DRAFT','PROPOSED','APPROVED','RETIRED')),
+  created_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  proposed_by       TEXT REFERENCES principals(principal_id),
+  proposed_at       TIMESTAMPTZ,
+  approved_by       TEXT REFERENCES principals(principal_id),
+  approved_at       TIMESTAMPTZ,
+  approve_change_id UUID REFERENCES admin_changes(change_id),
+  retired_by        TEXT REFERENCES principals(principal_id),
+  retired_at        TIMESTAMPTZ,
+  retire_change_id  UUID REFERENCES admin_changes(change_id),
+  UNIQUE (model, version),
+  CHECK ((state IN ('PROPOSED','APPROVED')) <= (proposed_at IS NOT NULL AND proposed_by IS NOT NULL)),
+  CHECK ((state = 'APPROVED') <= (approved_at IS NOT NULL AND approved_by IS NOT NULL AND approve_change_id IS NOT NULL)),
+  CHECK ((state = 'RETIRED') = (retired_at IS NOT NULL)),
+  CHECK (approved_by IS NULL OR approved_by <> proposed_by));   -- four eyes (admin_changes also counts an agent and its sponsor as one)
+-- the gate's question: is there an APPROVED card for this hash
+CREATE INDEX model_cards_approved ON model_cards (model_sha256) WHERE state = 'APPROVED';
+CREATE UNIQUE INDEX model_cards_sha ON model_cards (card_sha256);
+
+-- What may change of a card: its state, forward once per step, and the who and when of that step; nothing else, and never a delete.
+CREATE FUNCTION model_cards_only_move() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE o JSONB; n JSONB;
+  steps CONSTANT JSONB := '{"DRAFT":["PROPOSED","RETIRED"],"PROPOSED":["APPROVED","RETIRED"],"APPROVED":["RETIRED"],"RETIRED":[]}';
+  decided CONSTANT TEXT[] := ARRAY['state','proposed_by','proposed_at','approved_by','approved_at','approve_change_id','retired_by','retired_at',
+                                   'retire_change_id'];
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: model cards are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  o := to_jsonb(OLD); n := to_jsonb(NEW);
+  IF (n - decided) <> (o - decided) THEN
+    RAISE EXCEPTION 'suci: a model card is never altered; write a new version' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.state <> OLD.state AND NOT (steps -> OLD.state) ? NEW.state THEN
+    RAISE EXCEPTION 'suci: a model card that is % cannot become %', OLD.state, NEW.state USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (OLD.proposed_at IS NOT NULL AND (NEW.proposed_at, NEW.proposed_by) IS DISTINCT FROM (OLD.proposed_at, OLD.proposed_by))
+     OR (OLD.approved_at IS NOT NULL AND (NEW.approved_at, NEW.approved_by, NEW.approve_change_id)
+                                         IS DISTINCT FROM (OLD.approved_at, OLD.approved_by, OLD.approve_change_id))
+     OR (OLD.retired_at IS NOT NULL AND (NEW.retired_at, NEW.retired_by, NEW.retire_change_id)
+                                        IS DISTINCT FROM (OLD.retired_at, OLD.retired_by, OLD.retire_change_id)) THEN
+    RAISE EXCEPTION 'suci: each step of a model card is recorded once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER model_cards_only_move BEFORE UPDATE OR DELETE ON model_cards FOR EACH ROW EXECUTE FUNCTION model_cards_only_move();
+
 CREATE TABLE embed_models (
   model_id       TEXT PRIMARY KEY,
   sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- of the model file the worker loads
   dimensions     INT NOT NULL CHECK (dimensions BETWEEN 1 AND 4000),
   licence        TEXT NOT NULL,
   added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  added_by       TEXT NOT NULL);
+  added_by       TEXT NOT NULL,
+  model_card_id  UUID REFERENCES model_cards(model_card_id));   -- Sprint 12: the APPROVED card the model embeds under in production
 -- The model the owner approved for Release 1 (2026-12-21; its card and hashes are in suci-ml). The worker is asked for exactly this file.
 INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by)
   VALUES ('multilingual-e5-small', 'ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665', 384, 'MIT', 'owner');
@@ -1250,11 +1351,75 @@ CREATE TABLE llm_calls (
   prompt_enc      BYTEA,
   response_enc    BYTEA,
   at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  model_card_id   UUID REFERENCES model_cards(model_card_id),   -- Sprint 12: the card the model ran under
   FOREIGN KEY (prompt_id, prompt_version) REFERENCES llm_prompts(prompt_id, version),
   CHECK (prompt_text IS NULL OR prompt_enc IS NULL),
   CHECK (response_text IS NULL OR response_enc IS NULL));
 CREATE INDEX llm_calls_replay ON llm_calls (card_id, cache_key) WHERE status = 'OK';
 CREATE INDEX llm_calls_card ON llm_calls (card_id, at);
+
+-- Which model produced an Edition's extraction (Sprint 12): one row per Edition and tier each time the tier runs on it, never per mention. A
+-- re-extraction adds a row; the newest says which card the Edition's current output came from, and older output keeps its older card.
+-- models_lock_sha256 is the lock the worker reported (Tier 2), or the server's own (Tier 1's rule pack, in-server embedding).
+CREATE TABLE extraction_runs (
+  run_no             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  card_id            UUID NOT NULL REFERENCES catalog_cards(card_id),
+  tier               TEXT NOT NULL CHECK (tier IN ('T1','T2','T3','EMBED')),
+  model_card_id      UUID REFERENCES model_cards(model_card_id),
+  models_lock_sha256 TEXT CHECK (models_lock_sha256 ~ '^[0-9a-f]{64}$'),
+  at                 TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX extraction_runs_card ON extraction_runs (card_id, tier, at DESC);
+CREATE INDEX extraction_runs_model ON extraction_runs (model_card_id);
+
+-- Library Exam runs (Sprint 12, suci-eval): one row per run of one exam version over one corpus. The report is canonical JSON (and its
+-- markdown), signed with the Edition signer (ML-DSA-65 + Ed25519); report_sha256 is over the canonical JSON. model_card_id and
+-- model_card_sha256 name the card under test (none for a leakage exam); an approval needs a passing run on that exact card_sha256. A run is
+-- QUEUED (work kind exam.run), then RUNNING, then PASSED, FAILED (a threshold or leakage miss) or ERROR (it could not finish); a finished run
+-- never changes again. A report is all-or-nothing: a caller without READ on the whole exam Library sees no report.
+CREATE TABLE exam_runs (
+  run_id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  exam_id            TEXT NOT NULL,
+  exam_version       TEXT NOT NULL,
+  exam_kind          TEXT NOT NULL CHECK (exam_kind IN ('T1_EXTRACT','T2_EXTRACT','SEARCH','LEAKAGE')),
+  exam_sha256        TEXT NOT NULL CHECK (exam_sha256 ~ '^[0-9a-f]{64}$'),
+  corpus_sha256      TEXT NOT NULL CHECK (corpus_sha256 ~ '^[0-9a-f]{64}$'),
+  exam_library_id    UUID REFERENCES library_nodes(node_id),
+  model_card_id      UUID REFERENCES model_cards(model_card_id),
+  model_card_sha256  TEXT CHECK (model_card_sha256 ~ '^[0-9a-f]{64}$'),
+  state              TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','RUNNING','PASSED','FAILED','ERROR')),
+  started_by         TEXT NOT NULL REFERENCES principals(principal_id),
+  queued_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at         TIMESTAMPTZ,
+  finished_at        TIMESTAMPTZ,
+  work_id            BIGINT,
+  report             JSONB,
+  report_markdown    TEXT,
+  report_sha256      TEXT CHECK (report_sha256 ~ '^[0-9a-f]{64}$'),
+  signature          BYTEA,
+  signing_key_id     TEXT REFERENCES signing_keys(key_id),
+  error              TEXT,
+  CHECK ((model_card_id IS NULL) = (model_card_sha256 IS NULL)),
+  CHECK ((state IN ('PASSED','FAILED','ERROR')) = (finished_at IS NOT NULL)),
+  CHECK ((state IN ('PASSED','FAILED')) <= (report IS NOT NULL AND report_sha256 IS NOT NULL AND signature IS NOT NULL AND signing_key_id IS NOT NULL)),
+  CHECK (error IS NULL OR state = 'ERROR'));
+CREATE INDEX exam_runs_card ON exam_runs (model_card_sha256, state);
+CREATE INDEX exam_runs_exam ON exam_runs (exam_id, queued_at DESC);
+
+CREATE FUNCTION exam_runs_finish_once() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: exam runs are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.finished_at IS NOT NULL THEN
+    RAISE EXCEPTION 'suci: a finished exam run never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (to_jsonb(NEW) - ARRAY['state','started_at','finished_at','work_id','report','report_markdown','report_sha256','signature','signing_key_id','error'])
+     <> (to_jsonb(OLD) - ARRAY['state','started_at','finished_at','work_id','report','report_markdown','report_sha256','signature','signing_key_id','error']) THEN
+    RAISE EXCEPTION 'suci: what an exam run tests never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER exam_runs_finish_once BEFORE UPDATE OR DELETE ON exam_runs FOR EACH ROW EXECUTE FUNCTION exam_runs_finish_once();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Shelves, Shelf members, ontology bindings: bitemporal, for the Time Machine
@@ -1580,7 +1745,7 @@ CREATE TRIGGER catalog_cards_append_only BEFORE UPDATE OR DELETE ON catalog_card
 CREATE TRIGGER catalog_cards_chain BEFORE INSERT ON catalog_cards FOR EACH ROW EXECUTE FUNCTION catalog_cards_chain();
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER edition_events_append_only BEFORE UPDATE OR DELETE ON edition_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
-CREATE TRIGGER publication_log_append_only BEFORE UPDATE OR DELETE ON publication_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER publication_log_append_only BEFORE UPDATE ON publication_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER publication_log_no_truncate BEFORE TRUNCATE ON publication_log FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER llm_ledger_append_only BEFORE UPDATE OR DELETE ON llm_ledger FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER llm_prompts_append_only BEFORE UPDATE OR DELETE ON llm_prompts FOR EACH ROW EXECUTE FUNCTION refuse_change();
@@ -1598,6 +1763,141 @@ END $$;
 CREATE TRIGGER ontology_bindings_close_only BEFORE UPDATE OR DELETE ON ontology_bindings FOR EACH ROW EXECUTE FUNCTION ontology_bindings_only_close();
 CREATE TRIGGER ontology_bindings_no_truncate BEFORE TRUNCATE ON ontology_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER hold_shelf_no_truncate BEFORE TRUNCATE ON hold_shelf FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- The change feed (Sprint 12, F-EVT-01): what the feed needs beside publication_log. The scope rule, the cursor and the event ids are the
+-- server's (app/feed); these tables hold no event text, no title and no hash of content.
+
+-- Retention (35 days by default, configurable): the log's oldest rows are pruned through this one function and no other way; a DELETE that does
+-- not come through it is refused (publication_log_only_prune). It removes a prefix of positions only, up to the first row still inside the
+-- retention, so what remains has no new gap a cursor would have to wait out. It keeps at least a day whatever it is asked.
+CREATE FUNCTION publication_log_prune(keep INTERVAL, most INT) RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = suci AS $$
+DECLARE n INT; first_kept BIGINT;
+BEGIN
+  IF keep IS NULL OR keep < interval '1 day' THEN
+    RAISE EXCEPTION 'suci: the change feed keeps at least one day' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT min(position) INTO first_kept FROM publication_log WHERE at >= now() - keep;
+  PERFORM set_config('suci.log_prune', pg_current_xact_id()::text, true);
+  DELETE FROM publication_log WHERE position IN (SELECT position FROM publication_log
+     WHERE at < now() - keep AND (first_kept IS NULL OR position < first_kept) ORDER BY position LIMIT greatest(most, 0));
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM set_config('suci.log_prune', '', true);
+  RETURN n;
+END $$;
+CREATE FUNCTION publication_log_only_prune() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('suci.log_prune', true) = pg_current_xact_id()::text AND OLD.at < now() - interval '1 day' THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'suci: the publication log is append-only; only publication_log_prune removes old rows' USING ERRCODE = 'insufficient_privilege';
+END $$;
+CREATE TRIGGER publication_log_only_prune BEFORE DELETE ON publication_log FOR EACH ROW EXECUTE FUNCTION publication_log_only_prune();
+
+-- A subscription: whose it is (every call is still judged against what that principal may read now), where it looks (under_node_id, null:
+-- everywhere they may read) and which kinds (null: all their audience's). key_enc is the subscription's own key, sealed by the server: event ids
+-- are HMACs of positions under it, and cursors are sealed with it, so neither means anything outside this subscription. A webhook subscription
+-- pushes to webhook_url; registering one is maker-checker (feed.webhook.create, change_id), for people and agents alike. delivered_position and
+-- fencing_token are the webhook sender's progress, advanced only with a fencing token no older than the newest recorded.
+CREATE TABLE feed_subscriptions (
+  subscription_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  principal_id       TEXT NOT NULL REFERENCES principals(principal_id),
+  under_node_id      UUID REFERENCES library_nodes(node_id),
+  kinds              TEXT[],
+  key_enc            BYTEA NOT NULL,
+  mode               TEXT NOT NULL DEFAULT 'PULL' CHECK (mode IN ('PULL','WEBHOOK')),
+  webhook_url        TEXT,
+  webhook_secret_enc BYTEA,
+  change_id          UUID REFERENCES admin_changes(change_id),
+  state              TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (state IN ('ACTIVE','PAUSED','CLOSED')),
+  delivered_position BIGINT NOT NULL DEFAULT 0 CHECK (delivered_position >= 0),
+  fencing_token      BIGINT NOT NULL DEFAULT 0,
+  created_by         TEXT NOT NULL REFERENCES principals(principal_id),
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at          TIMESTAMPTZ,
+  CHECK (kinds IS NULL OR cardinality(kinds) > 0),
+  CHECK ((mode = 'WEBHOOK') = (webhook_url IS NOT NULL)),
+  CHECK ((mode = 'WEBHOOK') = (webhook_secret_enc IS NOT NULL)),
+  CHECK ((mode = 'WEBHOOK') <= (change_id IS NOT NULL)),
+  CHECK ((state = 'CLOSED') = (closed_at IS NOT NULL)));
+CREATE INDEX feed_subscriptions_principal ON feed_subscriptions (principal_id) WHERE state <> 'CLOSED';
+CREATE INDEX feed_subscriptions_webhooks ON feed_subscriptions (subscription_id) WHERE mode = 'WEBHOOK' AND state = 'ACTIVE';
+
+-- Webhook deliveries in flight or dead, and nothing else: a delivered event leaves no row (the log and delivered_position say enough). A
+-- delivery is retried for 24 hours, then DEAD until someone asks for it again.
+CREATE TABLE feed_deliveries (
+  subscription_id    UUID NOT NULL REFERENCES feed_subscriptions(subscription_id),
+  position           BIGINT NOT NULL,
+  state              TEXT NOT NULL DEFAULT 'IN_FLIGHT' CHECK (state IN ('IN_FLIGHT','DEAD')),
+  attempts           INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  first_attempt_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  next_attempt_at    TIMESTAMPTZ,
+  last_status        INT,
+  last_error         TEXT,
+  PRIMARY KEY (subscription_id, position),
+  CHECK ((state = 'IN_FLIGHT') = (next_attempt_at IS NOT NULL)));
+CREATE INDEX feed_deliveries_due ON feed_deliveries (next_attempt_at) WHERE state = 'IN_FLIGHT';
+
+-- The kinds that are not an Edition's or a window's, logged by the changing transaction (as publication_log_editions does): an ACL row, a
+-- role assignment, a published ontology Edition, a model card approved, an exam run finished. One row per node, ontology, card or run a
+-- statement touches.
+CREATE FUNCTION publication_log_acl() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  INSERT INTO publication_log (kind, node_id) SELECT DISTINCT 'ACL_CHANGED', w.node_id FROM written w ORDER BY 2;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER library_acl_history_publication_log_ins AFTER INSERT ON library_acl_history REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_acl();
+CREATE TRIGGER library_acl_history_publication_log_upd AFTER UPDATE ON library_acl_history REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_acl();
+
+-- a role held at the empty path covers the whole installation: its row has no node
+CREATE FUNCTION publication_log_roles() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  INSERT INTO publication_log (kind, node_id)
+    SELECT DISTINCT 'ROLE_CHANGED', n.node_id FROM written w LEFT JOIN library_nodes n ON n.ltree_path = w.scope_path ORDER BY 2;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER role_assignments_publication_log_ins AFTER INSERT ON role_assignments REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_roles();
+CREATE TRIGGER role_assignments_publication_log_upd AFTER UPDATE ON role_assignments REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_roles();
+
+CREATE FUNCTION publication_log_ontologies() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  INSERT INTO publication_log (kind, subject) SELECT DISTINCT 'ONTOLOGY_PUBLISHED', w.ontology_iri FROM written w ORDER BY 2;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER ontology_editions_publication_log AFTER INSERT ON ontology_editions REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_ontologies();
+
+CREATE FUNCTION publication_log_model_cards() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  INSERT INTO publication_log (kind, subject)
+    SELECT 'MODEL_CARD_APPROVED', a.model_card_id::text FROM after_rows a JOIN before_rows b ON b.model_card_id = a.model_card_id
+     WHERE a.state = 'APPROVED' AND b.state <> 'APPROVED' ORDER BY 2;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER model_cards_publication_log AFTER UPDATE ON model_cards REFERENCING OLD TABLE AS before_rows NEW TABLE AS after_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_model_cards();
+
+CREATE FUNCTION publication_log_exams() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO publication_log (kind, subject) SELECT 'EXAM_COMPLETED', w.run_id::text FROM written w WHERE w.finished_at IS NOT NULL ORDER BY 2;
+  ELSE
+    INSERT INTO publication_log (kind, subject) SELECT 'EXAM_COMPLETED', w.run_id::text FROM written w JOIN before_rows b ON b.run_id = w.run_id
+       WHERE w.finished_at IS NOT NULL AND b.finished_at IS NULL ORDER BY 2;
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER exam_runs_publication_log_ins AFTER INSERT ON exam_runs REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_exams();
+CREATE TRIGGER exam_runs_publication_log_upd AFTER UPDATE ON exam_runs REFERENCING OLD TABLE AS before_rows NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION publication_log_exams();
+
+CREATE TRIGGER model_cards_no_truncate BEFORE TRUNCATE ON model_cards FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER exam_runs_no_truncate BEFORE TRUNCATE ON exam_runs FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Cluster (F-OPS-04, §8.16): coordination through PostgreSQL alone
@@ -1621,7 +1921,7 @@ CREATE TABLE cluster_leases (
 -- Shared work: claimed with SELECT ... FOR UPDATE SKIP LOCKED; a dead node's claims expire and return to the queue
 CREATE TABLE work_queue (
   work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, stale-answer-recall
+  kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),
@@ -1655,7 +1955,7 @@ CREATE TABLE idempotency_keys (
 CREATE TABLE cache_epochs (
   cache_name     TEXT PRIMARY KEY,                   -- see Epochs.java: one map of every epoch and the tables it follows
   epoch          BIGINT NOT NULL DEFAULT 1);
-INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes');
+INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models');
 
 -- Bumps an epoch once per transaction (a SCIM bulk change of a thousand statements updates the row once) and announces it on suci_epoch at
 -- commit. The row lock is held until the transaction ends, so changes that bump the same epoch commit one after another (LIMITS.md).
@@ -1705,7 +2005,8 @@ BEGIN
       ('domain_routes',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''kg-routes'', ''library-card-scope'''),
       ('llm_policies',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''llm-policy'''),
       ('ontology_bindings',   'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''ontology'''),
-      ('ontology_editions',   'INSERT', '''ontology''')) AS x(tbl, events, epochs) LOOP
+      ('ontology_editions',   'INSERT', '''ontology'''),
+      ('model_cards',         'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''models''')) AS x(tbl, events, epochs) LOOP
     EXECUTE format('CREATE TRIGGER %I AFTER %s ON %I FOR EACH STATEMENT EXECUTE FUNCTION epochs_bump(%s)',
                    t.tbl || '_epochs', t.events, t.tbl, t.epochs);
   END LOOP;
