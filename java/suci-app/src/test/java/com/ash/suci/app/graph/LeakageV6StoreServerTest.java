@@ -22,11 +22,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.test.context.TestPropertySource;
 
 /**
  * Leakage v6 on the external store (S12 contract §4 "Proof" and §6 items 1 and 5): {@link GraphLeakageSparqlServerTest} whole, with the graph in
@@ -38,7 +41,32 @@ import org.junit.jupiter.api.extension.ExtendWith;
 @ExtendWith(LeakageV6Recorder.class)
 @V6(family = "store")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+// a context of its own, so its own SPARQL endpoint, database and relay: the parent's cached context points at what the parent closed
+@TestPropertySource(properties = "suci.test.context=leakage-v6-store")
 class LeakageV6StoreServerTest extends GraphLeakageSparqlServerTest {
+
+    /**
+     * The world the parent keeps in statics belongs to whichever class ran it: forgotten before this class builds its own (before the context,
+     * whose property source makes a new endpoint and database), and after, so the parent run later builds its own again. The endpoint is
+     * closed by the inherited clean-up.
+     */
+    @BeforeAll
+    static void forgetTheParentsWorld() {
+        forget();
+    }
+
+    @AfterAll
+    static void forgetThisWorld() {
+        forget();
+    }
+
+    static synchronized void forget() {
+        world = null;
+        editions = null;
+        published = null;
+        NODES.clear();
+        sliced.clear();
+    }
 
     static final int SAMPLES = 200, WARM_UP = 20;
 
