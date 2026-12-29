@@ -5,6 +5,7 @@ import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.graph.pg.PgGraphScopes;
 import com.ash.suci.graph.pg.write.OutboxOnlyWriter;
 import com.ash.suci.graph.spi.GraphCapabilities;
+import com.ash.suci.graph.spi.GraphPosition;
 import com.ash.suci.graph.spi.GraphProvider;
 import com.ash.suci.graph.spi.GraphProviders;
 import com.ash.suci.graph.spi.GraphReader;
@@ -89,6 +90,24 @@ public final class GraphStores implements AutoCloseable {
     public synchronized GraphWriter relayWriter() {
         GraphStore s = store();
         return s.capabilities().sameTransactionAsCatalog() ? null : s.writer();
+    }
+
+    /**
+     * The external store's own record of the outbox position it has applied (the relay cuts a batch at it, and a shred is confirmed against
+     * it); null when the store is in the catalogue's transaction.
+     */
+    public synchronized GraphPosition relayPosition() {
+        GraphStore s = store();
+        return s.capabilities().sameTransactionAsCatalog() ? null : s.position();
+    }
+
+    /** Whether the store answers, and (an external store) keeps to the graphs a query names; a store that does not refuses every read. */
+    public boolean healthy() {
+        try {
+            return store().healthy();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** The configured provider's name. */

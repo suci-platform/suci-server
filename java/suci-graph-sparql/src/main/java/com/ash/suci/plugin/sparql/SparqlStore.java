@@ -57,7 +57,12 @@ final class SparqlStore implements GraphStore {
         return new GraphPosition(writer.state().position());
     }
 
-    /** {@code DROP ALL}: every graph, the bookkeeping graph included, so a rebuild starts from position zero. */
+    /**
+     * {@code DROP ALL}: every graph, the bookkeeping graph included, so a rebuild starts from position zero. <b>Offline only</b>: it is not
+     * fenced (it carries no fencing token, and a SPARQL {@code DROP} cannot be made conditional), so a relay still running would go on
+     * writing into the emptied store from its own position. Stop every node, or take the {@code graph-writer} lease away, before clearing,
+     * then reset {@code graph_positions} for the provider (CONFIGURATION, "An external graph store").
+     */
     @Override
     public void clear(String confirm) {
         if (!SparqlProvider.NAME.equals(confirm)) {
@@ -70,11 +75,12 @@ final class SparqlStore implements GraphStore {
         }
     }
 
+    /** Reachable, and keeping to a query's dataset (the reader's probe, run again here: a store found ignoring it refuses every read). */
     @Override
     public boolean healthy() {
         try {
             Duration t = settings.connectTimeout().compareTo(Duration.ofSeconds(5)) < 0 ? Duration.ofSeconds(5) : settings.connectTimeout();
-            return ResultsJson.ask(http.query("ASK { }", t));
+            return ResultsJson.ask(http.query("ASK { }", t)) && reader.probe(t);
         } catch (RuntimeException e) {
             return false;
         }

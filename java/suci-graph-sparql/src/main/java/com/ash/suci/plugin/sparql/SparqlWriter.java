@@ -23,8 +23,9 @@ import java.util.Map;
  * {@code graph-writer} lease changes nothing, and is told so ({@code FENCED}) when it reads the state back.
  *
  * <p><b>Once.</b> A batch the store's position already covers is skipped. A batch that overlaps it (a successor resuming from the
- * catalogue's position) is applied again in order: adding, retiring and dropping are idempotent, and replaying a suffix in order ends in
- * the same state. A shred's DropGraph is an update the store's position then covers, so a shred is confirmed when the position is at or past
+ * catalogue's position, behind the store's) is cut by the relay at the store's position before it is sent (GraphOutboxRelay asks
+ * {@link SparqlStore#position()}), so no change is applied twice: inserting a blank node twice would make two, and a shredded Edition's
+ * statements would come back until the DropGraph ran again. A shred's DropGraph is an update the store's position then covers, so a shred is confirmed when the position is at or past
  * it.
  *
  * <p><b>Blank nodes.</b> A SPARQL update cannot name a blank node the store holds. A change inserts its blank nodes fresh (one label, one
@@ -63,7 +64,13 @@ final class SparqlWriter implements GraphWriter {
         if (upTo.value() <= before.position()) {
             return new GraphPosition(before.position());       // already applied: the store's position covers it
         }
-        http.update(update(changes, upTo.value(), fencingToken), settings.writeTimeout());
+        String request = update(changes, upTo.value(), fencingToken);
+        try {
+            http.update(request, settings.writeTimeout());
+        } catch (SparqlHttp.OutOfTime e) {
+            // the store may still apply it: the next batch reads the position first and skips what it covers
+            throw new GraphException(GraphException.Kind.UNAVAILABLE, "The graph store did not apply the changes in time.");
+        }
         State after = state();
         if (after.fence() != fencingToken) {
             throw fenced();
@@ -123,8 +130,11 @@ final class SparqlWriter implements GraphWriter {
                 case GraphChange.CreateGraph g -> insert(u, g.quads(), held);
                 case GraphChange.AddQuads a -> insert(u, a.quads(), held);
                 case GraphChange.RemoveQuads r -> remove(u, r.quads(), held);
-                case GraphChange.DropGraph d -> u.append(" ;\nDELETE { GRAPH ").append(PlanToSparql.iri(d.graph().value())).append(" { ?s ?p ?o } }\nWHERE { ")
-                        .append(held).append(" GRAPH ").append(PlanToSparql.iri(d.graph().value())).append(" { ?s ?p ?o } }");
+                case GraphChange.DropGraph d -> {
+                    checkNotState(d.graph());
+                    u.append(" ;\nDELETE { GRAPH ").append(PlanToSparql.iri(d.graph().value())).append(" { ?s ?p ?o } }\nWHERE { ")
+                            .append(held).append(" GRAPH ").append(PlanToSparql.iri(d.graph().value())).append(" { ?s ?p ?o } }");
+                }
             }
         }
         u.append(" ;\nDELETE { GRAPH ").append(state).append(" { ").append(self).append(" <").append(POSITION).append("> ?p } }\n")
@@ -204,7 +214,7 @@ final class SparqlWriter implements GraphWriter {
     }
 
     private static void checkNotState(Term.Iri g) {
-        if (STATE.equals(g.value())) {
+        if (g == null || STATE.equals(g.value())) {
             throw new GraphException(GraphException.Kind.INVALID, "A change may not write the graph store's own bookkeeping graph.");
         }
     }

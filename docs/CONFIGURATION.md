@@ -352,9 +352,16 @@ graph:
 | `timeout-hint` | fuseki | `fuseki` also tells the store the limit (`timeout`, seconds); `none` leaves it to the store's own setting |
 | `truststore`, `truststore-password` | the JVM's | A PKCS#12 trust store for the store's certificate |
 | `log-retention-days` | (required) | 0 to 30 |
+| `allow-plain-http` | false | Plain http to another machine, never with credentials (LIMITS) |
 
 The Dock writes the graph outbox only; the relay (lease `graph-writer`) applies it to the store, one update request per batch, fenced by the
-lease's token inside the store. Reads go through the server's scoped reader. The limits are in [LIMITS.md](LIMITS.md).
+lease's token inside the store. Reads go through the server's scoped reader. The endpoints are https unless they are on this machine, or
+`allow-plain-http` is true. Before the first read and at every health check the plugin checks that the store keeps to the graphs a query
+names, and refuses every read if it does not. A shred is confirmed only when the store's own position reaches its DropGraphs (`graphStore`
+in an Edition's `verify`); after that, compact the store's data files (Fuseki: `tdb2.tdbcompact --deleteOld`).
+
+Clearing the store (`clear`, confirmation `sparql`) is for an offline rebuild only: it is not fenced. Stop every node, clear, delete the
+`sparql` row of `graph_positions`, then start: the relay sends the whole outbox again. The limits are in [LIMITS.md](LIMITS.md).
 
 ## The Stacks API
 

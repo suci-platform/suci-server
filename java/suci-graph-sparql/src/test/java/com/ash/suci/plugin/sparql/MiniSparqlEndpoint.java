@@ -51,6 +51,10 @@ final class MiniSparqlEndpoint implements Endpoint {
     volatile String requiredAuthorization;
     /** Milliseconds to wait before answering a query, ignoring the timeout it is given (a store that does not honour the hint). */
     volatile long delayMs;
+    /** Milliseconds to wait before applying an update (a slow store). */
+    volatile long updateDelayMs;
+    /** The planted leak: a store that drops a query's FROM and FROM NAMED and answers from every graph it holds. */
+    volatile boolean ignoresFrom;
     /** The last query text received. */
     volatile String lastQuery;
 
@@ -107,7 +111,7 @@ final class MiniSparqlEndpoint implements Endpoint {
             DatasetGraph dsg = dataset;
             if (q.hasDatasetDescription()) {
                 DatasetDescription d = DatasetDescription.create(q);
-                dsg = DynamicDatasets.dynamicDataset(d, dataset, false);
+                dsg = ignoresFrom ? dataset : DynamicDatasets.dynamicDataset(d, dataset, false);
                 q = q.cloneQuery();
                 q.getGraphURIs().clear();
                 q.getNamedGraphURIs().clear();
@@ -146,6 +150,14 @@ final class MiniSparqlEndpoint implements Endpoint {
             updates.incrementAndGet();
             if (!authorised(x)) {
                 return;
+            }
+            if (updateDelayMs > 0) {
+                try {
+                    Thread.sleep(updateDelayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
             try {
                 Txn.executeWrite(dataset, () -> UpdateExec.dataset(dataset).update(text).execute());

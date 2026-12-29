@@ -31,7 +31,14 @@ import java.util.stream.StreamSupport;
  * <p>Every call is one round trip, whatever the plan: a plan that the rewriter emptied (a hidden constant graph) is still sent, so it costs
  * what a graph that holds nothing costs. Limits: the caller's rows (asked as one row more, to tell a full answer from a cut one) and time
  * (capped by {@code query-timeout-ms}, enforced on the client); a query text over {@code max-request-bytes} or a scope over
- * {@code max-scope-graphs} is refused with {@link #TOO_MANY}. Thread-safe: no state of its own.
+ * {@code max-scope-graphs} is refused with {@link #TOO_MANY}.
+ *
+ * <p><b>The dataset probe.</b> The scope reaches the store only as the query's {@code FROM} and {@code FROM NAMED} clauses (the rewriter's
+ * {@code VALUES} over graph variables are folded into them), so a store that ignores those clauses would answer from every graph it holds.
+ * Before the first read, and at every health check, the reader asks the store for anything at all with a dataset of one graph that holds
+ * nothing ({@link #PROBE}); the answer must be no while the bookkeeping graph is there to be found. A yes refuses every read with
+ * {@link #IGNORES_DATASET} until a later check says otherwise. Until the bookkeeping graph exists (nothing has been written yet) the probe is
+ * run again before each read. Thread-safe: the probe's verdict is one volatile field.
  */
 final class SparqlReader implements GraphReader {
 
@@ -40,6 +47,17 @@ final class SparqlReader implements GraphReader {
     static final String OUT_OF_TIME = "The graph query took longer than its time limit.";
     /** Statements per page of {@link #graph}. */
     static final int PAGE = 10_000;
+    /** The one sentence every read is refused with while the store answers from graphs its query does not name. */
+    static final String IGNORES_DATASET = "The graph store answers from graphs a query does not name, so Sūci reads nothing from it until its dataset "
+            + "settings are corrected.";
+    /** Anything at all, asked with a dataset of one graph that holds nothing: a store that keeps to the query's dataset says no. */
+    static final String PROBE = "ASK FROM <urn:suci:graph:nothing> FROM NAMED <urn:suci:graph:nothing> { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }";
+    /** The bookkeeping graph is there: without it a no from {@link #PROBE} proves nothing. */
+    static final String STATE_THERE = "ASK { GRAPH <" + SparqlWriter.STATE + "> { ?s ?p ?o } }";
+
+    private static final int UNKNOWN = 0, KEPT = 1, IGNORED = -1;
+    // the probe's verdict: written by the probe, read before every read
+    private volatile int dataset = UNKNOWN;
 
     private final SparqlSettings settings;
     private final SparqlHttp http;
@@ -54,9 +72,11 @@ final class SparqlReader implements GraphReader {
         Set<Term.Iri> graphs = graphs(scope);
         long cap = Math.min(Math.max(0, limits.maxRows()), Integer.MAX_VALUE - 1);   // rows are held in a list
         String text = sized(new PlanToSparql(graphs).select(plan, cap + 1));
+        Duration t = time(limits);
         ResultsJson.Select answer;
         try {
-            answer = read(() -> ResultsJson.select(http.query(text, time(limits))));
+            datasetKept(t);
+            answer = read(() -> ResultsJson.select(http.query(text, t)));
         } catch (SparqlHttp.OutOfTime e) {
             return new ListSolutions(List.of(), List.of(), Solutions.Truncation.TIME);
         }
@@ -81,8 +101,10 @@ final class SparqlReader implements GraphReader {
     public Asked askBounded(QueryPlan plan, GraphScope scope, QueryLimits limits) {
         Set<Term.Iri> graphs = graphs(scope);
         String text = sized(new PlanToSparql(graphs).ask(plan));
+        Duration t = time(limits);
         try {
-            return new Asked(read(() -> ResultsJson.ask(http.query(text, time(limits)))), null);
+            datasetKept(t);
+            return new Asked(read(() -> ResultsJson.ask(http.query(text, t))), null);
         } catch (SparqlHttp.OutOfTime e) {
             return new Asked(false, Solutions.Truncation.TIME);
         }
@@ -94,6 +116,11 @@ final class SparqlReader implements GraphReader {
         Set<Term.Iri> graphs = graphs(scope);
         if (graph == null || !graphs.contains(graph)) {
             return Stream.empty();
+        }
+        try {
+            datasetKept(settings.queryTimeoutCap());
+        } catch (SparqlHttp.OutOfTime e) {
+            throw new GraphException(GraphException.Kind.UNAVAILABLE, OUT_OF_TIME, new SQLTimeoutException(OUT_OF_TIME, "57014"));
         }
         Iterator<Quad> pages = new Iterator<>() {
             private long offset;
@@ -130,6 +157,33 @@ final class SparqlReader implements GraphReader {
             }
         };
         return StreamSupport.stream(Spliterators.spliteratorUnknownSize(pages, Spliterator.ORDERED | Spliterator.NONNULL), false);
+    }
+
+    /**
+     * Refuses the read unless the store has been seen to keep to a query's dataset (the probe runs here until it has, within the read's own
+     * time limit: a probe out of time is the read out of time).
+     */
+    private void datasetKept(Duration t) {
+        int d = dataset;
+        if (d == KEPT) {
+            return;
+        }
+        if (d == IGNORED || !probe(t)) {
+            throw new GraphException(GraphException.Kind.UNAVAILABLE, IGNORES_DATASET);
+        }
+    }
+
+    /**
+     * Runs the dataset probe within {@code t} and records its verdict: false when the store answered from a graph the query did not name. A
+     * store that cannot be asked (an exception, {@link SparqlHttp.OutOfTime} included) leaves the verdict as it was.
+     */
+    boolean probe(Duration t) {
+        if (read(() -> ResultsJson.ask(http.query(PROBE, t)))) {
+            dataset = IGNORED;
+            return false;
+        }
+        dataset = read(() -> ResultsJson.ask(http.query(STATE_THERE, t))) ? KEPT : UNKNOWN;
+        return true;
     }
 
     /** The scope's graphs; a subtree scope is refused by {@link GraphScope#graphs()}, so it is never read as "no restriction". */

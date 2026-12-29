@@ -43,7 +43,12 @@ final class GraphFixture {
 
     /** Creates the database with the schema, runs {@code seed} on it, and points the server at it. */
     void database(DynamicPropertyRegistry registry, String prefix, String nodeId, SeedWork seed) throws Exception {
-        admin = System.getenv("SUCI_TEST_DB_URL");
+        database(registry, System.getenv("SUCI_TEST_DB_URL"), prefix, nodeId, seed);
+    }
+
+    /** {@link #database(DynamicPropertyRegistry, String, String, SeedWork)} on the PostgreSQL server {@code adminUrl} (the relay's own). */
+    void database(DynamicPropertyRegistry registry, String adminUrl, String prefix, String nodeId, SeedWork seed) throws Exception {
+        admin = adminUrl;
         user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres");
         pw = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
         name = prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 12);

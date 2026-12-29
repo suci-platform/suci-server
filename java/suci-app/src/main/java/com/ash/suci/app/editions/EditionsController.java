@@ -43,10 +43,12 @@ public class EditionsController {
     private final Entitlements entitlements;
     private final PgAudit audit;
     private final com.ash.suci.app.dock.DockService dock;
+    private final com.ash.suci.app.graph.GraphShreds shreds;
 
     public EditionsController(EditionService editions, Authority authority, Entitlements entitlements, PgAudit audit,
-            com.ash.suci.app.dock.DockService dock) {
+            com.ash.suci.app.dock.DockService dock, com.ash.suci.app.graph.GraphShreds shreds) {
         this.dock = dock;
+        this.shreds = shreds;
         this.editions = editions;
         this.authority = authority;
         this.entitlements = entitlements;
@@ -167,6 +169,8 @@ public class EditionsController {
         Map<String, Object> out = view(card);
         out.put("verdict", ok ? (open ? "VERIFIED" : "VERIFIED_WITHOUT_OPENING") : shredded ? "SHREDDED" : "FAILED");
         out.put("checks", checks);
+        // a shredded Edition's graphs: gone from the graph store only once the store has applied the shred's DropGraphs (Sprint 12 gate)
+        shreds.of(card.keyId()).ifPresent(c -> out.put("graphStore", c.confirmed() ? "SHRED_CONFIRMED" : "SHRED_PENDING"));
         out.put("manifest", card.signedManifest());
         return out;
     }

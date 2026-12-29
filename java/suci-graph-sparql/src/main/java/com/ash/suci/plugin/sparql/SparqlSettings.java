@@ -33,10 +33,12 @@ import java.util.TreeSet;
  * @param truststorePassword its password, or null (secret)
  * @param logRetentionDays how long the store keeps its own query and update logs: owner decision 6 (the store's logs may hold plaintext
  *                         after a shred), so it must be stated and low
+ * @param allowPlainHttp   the endpoints may be plain {@code http} on another machine (a private network the operator vouches for; stated in
+ *                         LIMITS). Never with credentials. Without it, only {@code https}, or {@code http} to this machine
  */
 public record SparqlSettings(URI queryEndpoint, URI updateEndpoint, String username, String password, String bearerToken,
         Duration connectTimeout, Duration queryTimeoutCap, Duration writeTimeout, int maxScopeGraphs, int maxRequestBytes, long maxResponseBytes,
-        String timeoutHint, String truststore, String truststorePassword, int logRetentionDays) {
+        String timeoutHint, String truststore, String truststorePassword, int logRetentionDays, boolean allowPlainHttp) {
 
     /** The longest log retention the plugin accepts on the store (days): a shredded Edition may live that long in the store's logs. */
     public static final int MAX_LOG_RETENTION_DAYS = 30;
@@ -60,7 +62,9 @@ public record SparqlSettings(URI queryEndpoint, URI updateEndpoint, String usern
             spec("truststore", "path", false, null, "A PKCS#12 trust store for the store's TLS certificate.", false),
             spec("truststore-password", "string", false, null, "The trust store's password.", true),
             spec("log-retention-days", "int", true, null, "How long the store keeps its own logs (at most " + MAX_LOG_RETENTION_DAYS
-                    + "): they may hold a shredded Edition's text until then.", false));
+                    + "): they may hold a shredded Edition's text until then.", false),
+            spec("allow-plain-http", "boolean", false, "false", "Lets the endpoints be plain http on another machine, without credentials "
+                    + "(queries, answers and the Editions' statements then cross the network in clear text).", false));
 
     private static final Set<String> NAMES = new TreeSet<>(SPECS.stream().map(SettingSpec::name).toList());
 
@@ -87,10 +91,22 @@ public record SparqlSettings(URI queryEndpoint, URI updateEndpoint, String usern
             throw invalid("The sparql graph provider's username may not contain a colon.");
         }
         boolean credentials = user != null || bearer != null;
+        String plain = o.getOrDefault("allow-plain-http", "false").trim().toLowerCase(Locale.ROOT);
+        if (!Set.of("true", "false").contains(plain)) {
+            throw invalid("The sparql graph provider's allow-plain-http is true or false.");
+        }
+        boolean allowPlain = "true".equals(plain);
         for (URI u : List.of(query, update)) {
+            if (!"http".equals(u.getScheme()) || loopback(u.getHost())) {
+                continue;
+            }
             // a credential sent in clear text is a credential given away, except to this machine
-            if (credentials && "http".equals(u.getScheme()) && !loopback(u.getHost())) {
+            if (credentials) {
                 throw invalid("The sparql graph provider sends credentials only over https, or to this machine.");
+            }
+            // the Editions' statements and every answer cross the network: in clear text only when the operator says so
+            if (!allowPlain) {
+                throw invalid("The sparql graph provider reaches another machine only over https, unless allow-plain-http is true.");
             }
         }
         String hint = o.getOrDefault("timeout-hint", "fuseki").trim().toLowerCase(Locale.ROOT);
@@ -115,7 +131,7 @@ public record SparqlSettings(URI queryEndpoint, URI updateEndpoint, String usern
                 (int) number(o, "max-scope-graphs", 1, 1_000_000, 2_000),
                 (int) number(o, "max-request-bytes", 1_024, 256L << 20, 1L << 20),
                 number(o, "max-response-bytes", 1_024, 1L << 34, 64L << 20),
-                hint, trust, trustPassword, days);
+                hint, trust, trustPassword, days, allowPlain);
     }
 
     /** Never shows a credential. */
@@ -163,12 +179,25 @@ public record SparqlSettings(URI queryEndpoint, URI updateEndpoint, String usern
         throw invalid("The sparql graph provider's " + name + " is a whole number from " + min + " to " + max + ".");
     }
 
+    /** This machine: {@code localhost}, an IPv4 literal in 127.0.0.0/8, or {@code ::1}; never a name that merely starts with "127.". */
     static boolean loopback(String host) {
         if (host == null) {
             return false;
         }
         String h = host.toLowerCase(Locale.ROOT);
-        return h.equals("localhost") || h.startsWith("127.") || h.equals("[::1]") || h.equals("::1");
+        if (h.equals("localhost") || h.equals("[::1]") || h.equals("::1")) {
+            return true;
+        }
+        String[] parts = h.split("\\.", -1);
+        if (parts.length != 4 || !parts[0].equals("127")) {
+            return false;
+        }
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3 || !p.chars().allMatch(c -> c >= '0' && c <= '9') || Integer.parseInt(p) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String blankToNull(String s) {

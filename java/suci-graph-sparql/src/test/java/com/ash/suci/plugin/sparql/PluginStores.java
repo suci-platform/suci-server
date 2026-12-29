@@ -44,6 +44,7 @@ final class PluginStores {
         List<GraphChange> changes = new ArrayList<>();
         graphs.forEach((g, quads) -> changes.add(new GraphChange.CreateGraph("create:" + g.value(), g, GraphTier.DOMAIN, quads)));
         store.writer().apply(changes, new GraphPosition(1), 1);
+        store.healthy();                // the dataset probe, which a first read would otherwise run: round trips are counted in some tests
     }
 
     /**
