@@ -41,6 +41,9 @@ final class SparqlStoreEndpoint implements AutoCloseable {
     final DatasetGraph dataset = DatasetGraphFactory.createTxnMem();
     /** The planted leak: the query's FROM and FROM NAMED are dropped and every graph the store holds answers. */
     volatile boolean ignoresFrom;
+    /** Every query text the store was sent, in order, while {@link #recording} is on (leakage v7 reads what reached the store). */
+    final java.util.Queue<String> received = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    volatile boolean recording;
 
     private final HttpServer server;
     private final ExecutorService pool = Executors.newFixedThreadPool(8);
@@ -64,6 +67,9 @@ final class SparqlStoreEndpoint implements AutoCloseable {
     private void query(HttpExchange x) throws IOException {
         try (x) {
             String text = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            if (recording) {
+                received.add(text);
+            }
             Query q;
             try {
                 q = QueryFactory.create(text);

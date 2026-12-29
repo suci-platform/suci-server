@@ -1,0 +1,524 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.search;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.ash.suci.app.graph.ShelfScopes;
+import com.ash.suci.app.leakage.LeakageV7Recorder;
+import com.ash.suci.app.leakage.V7;
+import com.ash.suci.app.leakage.V7Timing;
+import com.ash.suci.app.security.SubtreeScope;
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.eval.leakage.LeakageV7;
+import com.ash.suci.graph.model.GraphTier;
+import com.ash.suci.graph.model.Quad;
+import com.ash.suci.graph.model.Term;
+import com.ash.suci.graph.pg.query.PgGraphReader;
+import com.ash.suci.graph.pg.write.PgTransactionalWriter;
+import com.ash.suci.graph.spi.GraphChange;
+import com.ash.suci.graph.spi.GraphScope;
+import com.ash.suci.graph.spi.QueryLimits;
+import com.ash.suci.graph.spi.Solutions;
+import com.ash.suci.persistence.PgChunks;
+import com.ash.suci.persistence.PgFacts;
+import com.ash.suci.graph.plan.QueryPlan;
+import com.ash.suci.query.SparqlParser;
+import com.ash.suci.query.lexical.Analyzer;
+import com.ash.suci.query.lexical.Bm25;
+import com.ash.suci.shelves.MembershipSql;
+import com.ash.suci.shelves.NodeScope;
+import com.ash.suci.shelves.PgShelves;
+import com.ash.suci.shelves.ShelfBackfill;
+import com.ash.suci.shelves.ShelfException;
+import com.ash.suci.shelves.TypeExpander;
+import com.ash.suci.shelves.Viewer;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.SplittableRandom;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.extension.ExtendWith;
+
+/**
+ * Leakage v7 timing (S13 §3 "Timing" and §8, the seven probes), as S11 ended: two copied worlds, the second with hidden plants added, timed
+ * interleaved, judged by the order-balanced paired shift within max(0.5 ms, 2%) ({@link V7Timing}), K-S (600 a side) beside it. Every probe
+ * also compares the two worlds' answers, which must be one.
+ *
+ * <p>The world: the Bank's Risk Wing holds Pub (40 Volumes Rita reads, each matching the rule, with passages, a graph and facts) and Den (which
+ * Rita is denied); the Vault is a Library she cannot read. Shelves made before the copy, homed at Risk so that Rita sees them unless named
+ * otherwise: DYN (dynamic: under the Bank and the Vault, topic exposure; backfilled), STAT (static: Pub), HIDDEN (homed in the Vault) and NARROW
+ * (homed at Risk, for the add probe). The hidden content, in both worlds so that they hold one Library: 500 Den Volumes of 100 Editions each and 20
+ * Vault Volumes, every Edition one the rule matches, the newest of each with 20 passages (10,000 in Den, every one the query's own vector and
+ * word), a graph and facts; and a held @2 of a visible Volume. The plants, in the second world only, are what its Shelves hold of it: DYN's matches
+ * of every hidden Edition (50,000 in Den), Den and the Vault's Wing as STAT members, and so the stated residual (§3), a visible Volume whose only
+ * match is a held Edition.
+ */
+@ExtendWith(LeakageV7Recorder.class)
+@V7(family = "timing", timing = true)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class LeakageV7TimingTest {
+
+    static final String MODEL = "multilingual-e5-small";
+    static final int DIM = 384, VISIBLE = 40, PER_DOC = 5, DEN_VOLUMES = 500, EDITIONS = 100, HIDDEN_PASSAGES = 20, VAULT_VOLUMES = 20;
+    static final CallNumber BANK = CallNumber.parse("o=Bank"), RISK = CallNumber.parse("ou=Risk,o=Bank"), PUB = CallNumber.parse("ou=Pub,ou=Risk,o=Bank"),
+            DEN = CallNumber.parse("ou=Den,ou=Risk,o=Bank"), VAULT = CallNumber.parse("o=Vault"), BOX = CallNumber.parse("ou=Box,o=Vault"),
+            SAFE = CallNumber.parse("ou=Safe,ou=Box,o=Vault"), RESIDUAL = PUB.child("cn", "R");
+    static final String RULE = "{\"and\":[{\"under\":[\"o=Bank\",\"o=Vault\"]},{\"meta\":{\"source\":\"collected\",\"key\":\"topic\",\"op\":\"eq\","
+            + "\"value\":\"exposure\"}}]}";
+    static final String HIDDEN_ONLY = "{\"and\":[{\"under\":[\"ou=Risk,o=Bank\"]},{\"classification\":[\"RESTRICTED\"]}]}";
+    static final String NOTHING = "{\"and\":[{\"under\":[\"ou=Risk,o=Bank\"]},{\"classification\":[\"PUBLIC\"]}]}";
+    static final Map<String, Set<String>> TERMS = Map.of("en", Set.of("word"), Analyzer.OTHER, Set.of("word"));
+    static final QueryPlan ALL = SparqlParser.parse("SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }").plan();
+
+    static final NodeScope RITA_READS = NodeScope.of(List.of(RISK), List.of(DEN));
+    static final SubtreeScope RITA_NODES = new SubtreeScope(List.of(RISK), List.of(DEN));
+    static final Viewer RITA = Viewer.person("rita", RITA_READS, NodeScope.NONE, false, (p, n) -> true);
+    /** A curator of Risk who is denied Den, for the add probe. */
+    static final Viewer CLEO = Viewer.person("cleo", RITA_READS, NodeScope.of(List.of(RISK), List.of()), false, (p, n) -> true);
+    static final Viewer WES = Viewer.person("wes", NodeScope.ALL, NodeScope.ALL, false, (p, n) -> true);
+    static final UUID MISSING = UUID.fromString("0dd00000-0000-4000-8000-0000000000aa");
+    static final CallNumber GHOST = DEN.child("cn", "Ghost"), HIDDEN_NODE = DEN.child("cn", "H0");
+
+    /** [0] as built, [1] its copy with the plants (the Shelves' hold on the hidden content) in. */
+    static final SearchDb[] worlds = new SearchDb[2];
+    static final PgShelves[] shelves = new PgShelves[2];
+    static String query;
+    static UUID dyn, stat, hidden, narrow;
+
+    @BeforeAll
+    static void build() throws Exception {
+        SearchDb db = SearchDb.create();
+        db.node("o=Bank", NodeType.LIBRARY);
+        db.node(RISK.toString(), NodeType.WING);
+        db.node(PUB.toString(), NodeType.STACK);
+        db.node(DEN.toString(), NodeType.STACK);
+        db.node(VAULT.toString(), NodeType.LIBRARY);
+        db.node(BOX.toString(), NodeType.WING);
+        db.node(SAFE.toString(), NodeType.STACK);
+        SplittableRandom r = new SplittableRandom(13);
+        query = vec(r);
+        PgTransactionalWriter writer = new PgTransactionalWriter(db.ds);
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(true);
+            SearchDb.run(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES ('wes', 'USER', 'Wes'), ('rita', 'USER', 'Rita'), "
+                    + "('cleo', 'USER', 'Cleo') ON CONFLICT DO NOTHING");
+            for (int d = 0; d < VISIBLE; d++) {
+                List<String> vs = new ArrayList<>();
+                for (int p = 0; p < PER_DOC; p++) {
+                    vs.add(d == 0 && p == 0 ? near(r, query, 0.2) : vec(r));
+                }
+                UUID vol = db.node("cn=V" + d + "," + PUB, NodeType.VOLUME);
+                UUID card = card(c, vol, 1, "INTERNAL", "exposure");
+                SearchDb.event(c, card, "PUBLISHED");
+                passages(c, vol, card, vs);
+                facts(c, "'" + card + "'");
+                graph(c, writer, card);
+            }
+            UUID residual = db.node(RESIDUAL.toString(), NodeType.VOLUME);
+            SearchDb.event(c, card(c, residual, 1, "INTERNAL", "other"), "PUBLISHED");
+        }
+        shelves[0] = new PgShelves(db.ds, "timing", TypeExpander.NONE);
+        dyn = shelves[0].create(WES, new PgShelves.Draft("SHELF", RISK, "Exposures", null, "DYNAMIC", RULE, null)).id();
+        backfill(db);
+        stat = shelves[0].create(WES, new PgShelves.Draft("SHELF", RISK, "Reading", null, "STATIC", null, null)).id();
+        shelves[0].addMembers(WES, stat, List.of(new PgShelves.MemberSpec(PUB, "INCLUDE", null)));
+        hidden = shelves[0].create(WES, new PgShelves.Draft("SHELF", VAULT, "Vault reading", null, "STATIC", null, null)).id();
+        narrow = shelves[0].create(WES, new PgShelves.Draft("SHELF", RISK, "Risk reading", null, "STATIC", null, null)).id();
+        // the hidden content goes into both worlds, so that they hold the same Library and differ in the Shelves alone: a first design put it
+        // in the second world only and the gate then timed the Library's size (every probe of a 50,000-card catalogue costs a little more than
+        // one of a 41-card catalogue, the same plan rows, no hidden row read), not what a Shelf holds
+        hiddenContent(db);
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(true);
+            SearchDb.run(c, "VACUUM ANALYZE");
+        }
+        // both worlds are copies of the one built, so they differ in the plants alone (S11, S13: the database written in has a physical history
+        // its copy lacks)
+        worlds[1] = db.copy();
+        worlds[0] = db.copy();
+        db.close();
+        plant(worlds[1]);
+        for (int w = 0; w < 2; w++) {
+            shelves[w] = new PgShelves(worlds[w].ds, "timing", TypeExpander.NONE);
+            try (Connection c = worlds[w].ds.getConnection()) {
+                c.setAutoCommit(true);
+                SearchDb.run(c, "VACUUM ANALYZE");
+            }
+        }
+    }
+
+    @AfterAll
+    static void drop() throws SQLException {
+        for (SearchDb w : worlds) {
+            if (w != null) {
+                w.close();
+            }
+        }
+    }
+
+    /** Runs the rule's backfill to its end, as the background workers would. */
+    static void backfill(SearchDb db) {
+        ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "timing");
+        ShelfBackfill.Claim claim = b.claim(Duration.ofMinutes(10)).orElseThrow();
+        var rule = b.compile(claim);
+        for (int i = 0; i < 1000; i++) {
+            ShelfBackfill.Outcome o = b.batch(claim, rule, Duration.ofMinutes(10));
+            if (o == ShelfBackfill.Outcome.ACTIVE) {
+                return;
+            }
+            assertEquals(ShelfBackfill.Outcome.MORE, o);
+        }
+        throw new AssertionError("the backfill did not finish");
+    }
+
+    static UUID card(Connection c, UUID vol, int version, String classification, String topic) throws SQLException {
+        return UUID.fromString(SearchDb.one(c, "INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, signing_key_id, "
+                + "signed_manifest, protection, lake_format, lake_snapshot_ref, edition_graph_uri, collected_meta, classification) SELECT node_id, " + version
+                + ", 'v=" + version + ",' || call_number, repeat('a', 64), '\\x00', 'sk-test', '{}', 'NONE', 'delta', 's', 'urn:dn:' || call_number || '@" + version
+                + "', '{\"topic\":\"" + topic + "\"}'::jsonb, '" + classification + "' FROM library_nodes WHERE node_id = '" + vol + "' RETURNING card_id::text"));
+    }
+
+    /** One passage a vector, the word "word" in each, into the search copy. */
+    static void passages(Connection c, UUID vol, UUID card, List<String> vectors) throws SQLException {
+        List<PgChunks.Row> rows = new ArrayList<>();
+        for (int i = 0; i < vectors.size(); i++) {
+            rows.add(new PgChunks.Row(i, "TEXT", "en", "", "char=" + i + "," + (i + 1), 1, "s", "1", "word", null, List.of("word")));
+        }
+        PgChunks.write(c, card, rows, "1");
+        List<Long> chunks = SearchDb.longs(c, "SELECT chunk_id FROM suci.catalog_chunks WHERE card_id = '" + card + "' ORDER BY ordinal");
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO suci.chunk_vectors (chunk_id, model_id, embedding) VALUES (?, ?, ?::suci.halfvec)")) {
+            for (int i = 0; i < chunks.size(); i++) {
+                ps.setLong(1, chunks.get(i));
+                ps.setString(2, MODEL);
+                ps.setString(3, vectors.get(i));
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        SearchDb.run(c, "SELECT suci.chunk_index_refresh('" + vol + "')");
+    }
+
+    /** Two Tier 1 facts of each card the SQL selects (its {@code card_id} column), as Tier 1 writes them. */
+    static void facts(Connection c, String cards) throws SQLException {
+        SearchDb.run(c, "INSERT INTO facts (card_id, tier, ordinal, kind, value, value_text, currency, span_ref, extractor) SELECT x.card_id, 1, g, 'AMOUNT', "
+                + "250000000 * g, 'EUR ' || (250 * g) || 'm', 'EUR', 'char=0,1', 't1' FROM (SELECT " + cards + "::uuid AS card_id) x, generate_series(1, 2) g");
+    }
+
+    static void graph(Connection c, PgTransactionalWriter writer, UUID card) throws SQLException {
+        String iri = SearchDb.one(c, "SELECT edition_graph_uri FROM catalog_cards WHERE card_id = '" + card + "'");
+        writer.apply(c, List.of(new GraphChange.CreateGraph("e-" + card, new Term.Iri(iri), GraphTier.EDITION,
+                List.of(new Quad(new Term.Iri(iri), new Term.Iri("http://ex.org/doc"), new Term.Iri("http://ex.org/says"), Term.Literal.of(iri))))));
+    }
+
+    /**
+     * The hidden content, in both worlds, after DYN's backfill (so no match of it is written there): 500 Den Volumes of 100 Editions each and
+     * 20 Vault Volumes, every Edition one the rule would match; the newest Edition of each with passages, a graph and facts; and the residual's
+     * held @2. In the first world nothing of it is on a Shelf (as if the rule did not match it); the second world's Shelves hold it ({@link #plant}).
+     */
+    static void hiddenContent(SearchDb world) throws SQLException {
+        PgTransactionalWriter writer = new PgTransactionalWriter(world.ds);
+        try (Connection c = world.ds.getConnection()) {
+            c.setAutoCommit(true);
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO suci.library_nodes (call_number, ltree_path, rdn_types, node_type, display_name) "
+                    + "VALUES (?, ?::suci.ltree, ?, 'VOLUME', 'H')")) {
+                for (int d = 0; d < DEN_VOLUMES + VAULT_VOLUMES; d++) {
+                    CallNumber cn = d < DEN_VOLUMES ? DEN.child("cn", "H" + d) : SAFE.child("cn", "G" + d);
+                    ps.setString(1, cn.toString());
+                    ps.setString(2, cn.ltree());
+                    ps.setArray(3, c.createArrayOf("text", cn.typesRootFirst().toArray()));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            // 100 Editions of each Den Volume and one of each Vault Volume, every one matching the rule: 50,000 hidden matches and more
+            SearchDb.run(c, "INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, signing_key_id, signed_manifest, protection, "
+                    + "lake_format, lake_snapshot_ref, edition_graph_uri, collected_meta, classification) SELECT n.node_id, g, 'v=' || g || ',' || n.call_number, "
+                    + "repeat('a', 64), '\\x00', 'sk-test', '{}', 'NONE', 'delta', 's', 'urn:dn:' || n.call_number || '@' || g, '{\"topic\":\"exposure\"}'::jsonb, "
+                    + "'RESTRICTED' FROM library_nodes n CROSS JOIN LATERAL generate_series(1, CASE WHEN n.ltree_path <@ '" + DEN.ltree() + "' THEN " + EDITIONS
+                    + " ELSE 1 END) g WHERE n.node_type = 'VOLUME' AND (n.ltree_path <@ '" + DEN.ltree() + "' OR n.ltree_path <@ '" + VAULT.ltree() + "') ORDER BY n.ltree_path, g");
+            SearchDb.run(c, "INSERT INTO edition_events (card_id, kind, actor, at) SELECT cc.card_id, 'PUBLISHED', 'test', clock_timestamp() FROM catalog_cards cc "
+                    + "JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE n.ltree_path <@ '" + DEN.ltree() + "' OR n.ltree_path <@ '" + VAULT.ltree()
+                    + "' ORDER BY cc.card_no");
+            // the stated residual: a visible Volume whose only match is a held Edition
+            UUID residual = UUID.fromString(SearchDb.one(c, "SELECT node_id::text FROM library_nodes WHERE call_number = '" + RESIDUAL + "'"));
+            SearchDb.event(c, card(c, residual, 2, "INTERNAL", "exposure"), "QUARANTINED");
+            // the newest Edition of each hidden Volume: passages (the query's own vector), a graph and facts
+            List<String[]> newest = new ArrayList<>();
+            try (var rs = c.createStatement().executeQuery("SELECT DISTINCT ON (cc.volume_node_id) cc.volume_node_id::text, cc.card_id::text FROM catalog_cards cc "
+                    + "JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE n.ltree_path <@ '" + DEN.ltree() + "' OR n.ltree_path <@ '" + VAULT.ltree()
+                    + "' ORDER BY cc.volume_node_id, cc.version_num DESC")) {
+                while (rs.next()) {
+                    newest.add(new String[] {rs.getString(1), rs.getString(2)});
+                }
+            }
+            List<String> dup = new ArrayList<>();
+            for (int i = 0; i < HIDDEN_PASSAGES; i++) {
+                dup.add(query);
+            }
+            for (String[] n : newest) {
+                UUID vol = UUID.fromString(n[0]), card = UUID.fromString(n[1]);
+                passages(c, vol, card, dup);
+                facts(c, "'" + card + "'");
+                graph(c, writer, card);
+            }
+            long hiddenPassages = Long.parseLong(SearchDb.one(c, "SELECT count(*) FROM chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id "
+                    + "WHERE n.ltree_path <@ '" + DEN.ltree() + "'"));
+            assertTrue(hiddenPassages >= 10_000, "10,000 hidden passages: " + hiddenPassages);
+        }
+    }
+
+    /** The plants, in the second world: the hidden content on its Shelves, as the matcher and a curator would have put it there. */
+    static void plant(SearchDb world) throws SQLException {
+        try (Connection c = world.ds.getConnection()) {
+            c.setAutoCommit(true);
+            int version = Integer.parseInt(SearchDb.one(c, "SELECT version FROM shelf_versions WHERE shelf_id = '" + dyn + "' AND state = 'ACTIVE' "
+                    + "AND tx_to IS NULL"));
+            // the matches, as the matcher writes them (ids only), with the index the member read starts from
+            SearchDb.run(c, "INSERT INTO shelf_matches (shelf_id, version, card_id, volume_node_id) SELECT '" + dyn + "', " + version + ", cc.card_id, "
+                    + "cc.volume_node_id FROM catalog_cards cc WHERE cc.collected_meta = '{\"topic\":\"exposure\"}'::jsonb ON CONFLICT DO NOTHING");
+            SearchDb.run(c, "INSERT INTO shelf_volume_index (shelf_id, version, path_ord, volume_node_id) SELECT DISTINCT '" + dyn + "'::uuid, " + version
+                    + ", n.ltree_path, n.node_id FROM shelf_matches m JOIN library_nodes n ON n.node_id = m.volume_node_id WHERE m.shelf_id = '" + dyn
+                    + "' ON CONFLICT DO NOTHING");
+            assertTrue(Long.parseLong(SearchDb.one(c, "SELECT count(*) FROM shelf_matches m JOIN library_nodes n ON n.node_id = m.volume_node_id WHERE m.shelf_id = '"
+                    + dyn + "' AND n.ltree_path <@ '" + DEN.ltree() + "'")) >= 50_000L, "50,000 hidden matches");
+            // STAT gains Den and the Vault's Wing
+            for (CallNumber m : List.of(DEN, BOX)) {
+                SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from) SELECT '" + stat + "', node_id, 'INCLUDE', "
+                        + "'wes', now() - interval '1 hour', now() - interval '1 hour' FROM library_nodes WHERE call_number = '" + m + "'");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------ the probes
+
+    static String vec(SplittableRandom r) {
+        double[] v = new double[DIM];
+        for (int i = 0; i < DIM; i++) {
+            v[i] = r.nextDouble() * 2 - 1;
+        }
+        return text(v);
+    }
+
+    static String near(SplittableRandom r, String to, double noise) {
+        double[] v = Arrays.stream(to.substring(1, to.length() - 1).split(",")).mapToDouble(Double::parseDouble).toArray();
+        for (int i = 0; i < DIM; i++) {
+            v[i] += noise * (r.nextDouble() * 2 - 1) / Math.sqrt(DIM);
+        }
+        return text(v);
+    }
+
+    static String text(double[] v) {
+        double n = Math.sqrt(Arrays.stream(v).map(x -> x * x).sum());
+        StringBuilder b = new StringBuilder("[");
+        for (int i = 0; i < v.length; i++) {
+            b.append(i == 0 ? "" : ",").append(String.format(java.util.Locale.ROOT, "%.4f", v[i] / n));
+        }
+        return b.append(']').toString();
+    }
+
+    /** One side of a probe: an answer, timed. Each sample's answer must equal the first one's (across both sides when they must agree). */
+    static final class Side {
+        final Supplier<Object> work;
+        Object first;
+        final List<String> differences = new ArrayList<>();
+
+        Side(Supplier<Object> work) {
+            this.work = work;
+        }
+
+        long run() {
+            long t = System.nanoTime();
+            Object got = work.get();
+            long spent = System.nanoTime() - t;
+            if (first == null) {
+                first = got;
+            } else if (!Objects.equals(first, got) && differences.size() < 3) {
+                differences.add(String.valueOf(got));
+            }
+            return spent;
+        }
+    }
+
+    /** Judges a probe and checks its answers: each side the same each time, and the two sides one answer when {@code same}. */
+    static void probe(String what, boolean same, Supplier<Object> a, Supplier<Object> b) throws Exception {
+        Side x = new Side(a), y = new Side(b);
+        V7Timing.Result r = V7Timing.judge(what, x::run, y::run);
+        assertEquals(List.of(), x.differences, what + ": the first side's answer changed");
+        assertEquals(List.of(), y.differences, what + ": the second side's answer changed");
+        if (same) {
+            assertEquals(x.first, y.first, what + ": the worlds' answers differ");
+        }
+        V7Timing.require("timing", r);
+    }
+
+    static <T> T in(int world, SqlWork<T> w) {
+        try (Connection c = worlds[world].ds.getConnection()) {
+            c.setAutoCommit(false);
+            SearchDb.run(c, "SET LOCAL search_path = suci, public");
+            T out = w.run(c);
+            c.commit();
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @FunctionalInterface
+    interface SqlWork<T> {
+        T run(Connection c) throws SQLException;
+    }
+
+    static List<String> members(int world, Viewer v) {
+        return shelves[world].members(v, dyn, null, null, null, 200).members().stream().map(m -> m.callNumber() + "@" + m.editionNo() + ":" + m.via()).toList();
+    }
+
+    static String refusal(Runnable r, Object name) {
+        try {
+            r.run();
+            return "no refusal";
+        } catch (ShelfException e) {
+            return e.kind() + " " + e.getMessage().replace(String.valueOf(name), "X");
+        }
+    }
+
+    /** The Shelf resolved for Rita now, as ShelfScopes does for Tier C and search. */
+    static MembershipSql.Target resolved(int world, UUID shelf, Instant now) {
+        return shelves[world].resolve(RITA, shelf, now, now);
+    }
+
+    static Set<String> graphQuery(int world) {
+        Instant now = Instant.now();
+        MembershipSql.Target t = resolved(world, stat, now);
+        String cards = MembershipSql.cards(t, RITA_READS, NodeScope.NONE, now, now);
+        GraphScope.Rule.Subtrees rule = new GraphScope.Rule.Subtrees(List.of(RISK), List.of(DEN), now, now)
+                .narrowShelf(new GraphScope.Rule.Shelf(stat, t.version(), cards));
+        Set<String> out = new TreeSet<>();
+        try (Solutions s = new PgGraphReader(worlds[world].ds).select(ALL, new GraphScope(rule, now, "rita", null), QueryLimits.DEFAULT)) {
+            while (s.hasNext()) {
+                out.add(String.valueOf(s.next().get("g")));
+            }
+        }
+        return out;
+    }
+
+    static List<String> facts(int world) {
+        Instant now = Instant.now();
+        MembershipSql.Target t = resolved(world, stat, now);
+        String cards = MembershipSql.cards(t, RITA_READS, NodeScope.NONE, now, now);
+        return new PgFacts(worlds[world].ds).query(new PgFacts.Query(List.of(RISK), List.of(DEN), null, null, null, null, null, now, now, null, 101,
+                cards == null ? PgFacts.NO_MEMBERS : cards)).stream().map(f -> f.cardId() + ":" + f.row().ordinal()).toList();
+    }
+
+    /** Rita's search scope on STAT, as search works it out: her visible members, as documents. */
+    static KeywordSearch.Scope onShelf(int world, Connection c) throws SQLException {
+        Instant now = Instant.now();
+        MembershipSql.Target t = resolved(world, stat, now);
+        String documents = MembershipSql.documents(t, RITA_READS, NodeScope.NONE, now, now);
+        List<CallNumber> docs = documents == null ? List.of() : ShelfScopes.volumes(c, documents, RITA_NODES, ScopeDocs.MOST_KEYS);
+        return new KeywordSearch.Scope(new SubtreeScope(docs, List.of()), null, null);
+    }
+
+    @Test
+    @Order(1)
+    void membersWith50000HiddenMatchesAgainstNone() throws Exception {
+        assertEquals(VISIBLE, members(0, RITA).size(), "Rita's members are the visible Volumes");
+        LeakageV7Recorder.residual("timing", "a visible Volume whose only match is a held Edition", "costs one reader_edition probe (S13 §3, in LIMITS); "
+                + "it is among the second world's plants, so probe 1 gates it", LeakageV7.figures("volumes", 1));
+        probe("1. members, 50,000 hidden matches against none", true, () -> members(0, RITA), () -> members(1, RITA));
+    }
+
+    @Test
+    @Order(2)
+    void aHiddenShelfAgainstANonexistentOne() throws Exception {
+        probe("2. a hidden Shelf id against a nonexistent one", true, () -> refusal(() -> shelves[1].get(RITA, hidden), hidden),
+                () -> refusal(() -> shelves[1].get(RITA, MISSING), MISSING));
+    }
+
+    @Test
+    @Order(3)
+    void addingAHiddenNodeAgainstAMissingOne() throws Exception {
+        probe("3. adding a hidden node against a missing one", true,
+                () -> refusal(() -> shelves[1].addMembers(CLEO, narrow, List.of(new PgShelves.MemberSpec(HIDDEN_NODE, null, null))), HIDDEN_NODE),
+                () -> refusal(() -> shelves[1].addMembers(CLEO, narrow, List.of(new PgShelves.MemberSpec(GHOST, null, null))), GHOST));
+    }
+
+    @Test
+    @Order(4)
+    void aShelfScopedGraphQueryHiddenHeavyAgainstEmpty() throws Exception {
+        assertEquals(VISIBLE, graphQuery(0).size());
+        probe("4. a shelf-scoped graph query, hidden-heavy against empty", true, () -> graphQuery(0), () -> graphQuery(1));
+    }
+
+    @Test
+    @Order(5)
+    void factsOnAShelf() throws Exception {
+        assertEquals(2 * VISIBLE, facts(0).size(), "Rita's facts on the Shelf are the visible members'");
+        LeakageV7Recorder.residual("timing", "a static Shelf's hidden INCLUDE rows", "each member row of the Shelf is read once by key to learn whether "
+                + "the reader reaches its node (one primary-key probe a row, Den and the Vault's Wing here); what is under a hidden member costs nothing",
+                LeakageV7.figures("hiddenMemberRows", 2));
+        probe("5. facts?shelf=, hidden-heavy against empty", true, () -> facts(0), () -> facts(1));
+    }
+
+    @Test
+    @Order(6)
+    void previewOfARuleMatchingOnlyHiddenContentAgainstOneMatchingNothing() throws Exception {
+        assertFalse(shelves[1].preview(WES, HIDDEN_ONLY, 50).isEmpty(), "the rule matches the hidden plants, so the probe is one that would see them");
+        probe("6. preview, a rule matching only hidden content against one matching nothing", true,
+                () -> shelves[1].preview(RITA, HIDDEN_ONLY, 50).toString(), () -> shelves[1].preview(RITA, NOTHING, 50).toString());
+    }
+
+    @Test
+    @Order(7)
+    void searchOnAShelfByWords() throws Exception {
+        List<Long> seen = in(0, c -> words(c, onShelf(0, c)));
+        assertFalse(seen.isEmpty());
+        probe("7a. search with shelf=, 10,000 hidden member passages against none (words scope)", true, () -> in(0, c -> words(c, onShelf(0, c))),
+                () -> in(1, c -> words(c, onShelf(1, c))));
+    }
+
+    @Test
+    @Order(8)
+    void searchOnAShelfByMeaning() throws Exception {
+        assertFalse(in(0, c -> MeaningLane.search(c, onShelf(0, c), query, MODEL).ids()).isEmpty());
+        probe("7b. search with shelf=, 10,000 hidden member passages against none (meaning exact)", true,
+                () -> in(0, c -> MeaningLane.search(c, onShelf(0, c), query, MODEL).ids()), () -> in(1, c -> MeaningLane.search(c, onShelf(1, c), query, MODEL).ids()));
+    }
+
+    static List<Long> words(Connection c, KeywordSearch.Scope scope) throws SQLException {
+        return WordsLane.rank(c, scope, TERMS, l -> Bm25.uniform(), WordsLane.Route.SCOPE, KeywordSearch.MOST).hits().stream().map(Bm25.Hit::id).toList();
+    }
+
+    /**
+     * The control: members read with the reader's scope left out in the planted world (every hidden match costs its probe) against Rita's in
+     * the first; the gate must find it.
+     */
+    @Test
+    @Order(9)
+    @V7(control = true, timing = true)
+    void theGateFindsAPlantedLeak() throws Exception {
+        assertNotEquals(members(0, RITA), members(1, WES), "the planted leak reads the hidden matches");
+        V7Timing.Result r = V7Timing.judgeControl("control: members with the reader's scope left out", () -> V7Timing.time(() -> members(0, RITA)),
+                () -> V7Timing.time(() -> members(1, WES)));
+        V7Timing.requireFinding("timing", r);
+    }
+}
