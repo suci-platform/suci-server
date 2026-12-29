@@ -195,6 +195,52 @@ class ExamHarnessTest {
     }
 
     @Test
+    void aScoreNearItsFloorIsAskedAgainOnceAndTheWorseCounts() throws Exception {
+        Exam full = exam("t3-quantities");
+        // English only, with its recall floor set where a perfect reader lands within 0.05 of it
+        List<Exam.Tier3Item> en = full.tier3Items().stream().filter(i -> i.lang().equals("en")).toList();
+        List<Exam.Threshold> th = List.of(new Exam.Threshold("recall.en", true, 0.97), new Exam.Threshold("relationF1.en", true, 0.5));
+        Exam exam = new Exam(full.id(), full.version(), full.kind(), full.title(), full.corpusLock(), full.labels(), full.k(), th, full.spanItems(), en,
+                full.searchItems(), full.sha256());
+        Corpus corpus = corpus();
+        Map<String, Exam.Tier3Item> byText = new java.util.HashMap<>();
+        en.forEach(i -> byText.put(corpus.text(i.file()), i));
+        AtomicInteger calls = new AtomicInteger();
+        Subjects.Tier3Reader reader = new Subjects.Tier3Reader() {
+            @Override
+            public Subjects.Answer read(String passage, String lang) {
+                assertEquals("en", lang);
+                if (calls.incrementAndGet() > en.size()) {
+                    return new Subjects.Answer(List.of(), 0, false, null);          // the second pass finds nothing
+                }
+                List<Subjects.Item> items = byText.get(passage).facts().stream()
+                        .map(f -> new Subjects.Item(f.value(), f.op(), String.join(" ", f.subject()), f.value())).toList();
+                return new Subjects.Answer(items, 0, false, null);
+            }
+
+            @Override
+            public String describe() {
+                return "scripted";
+            }
+        };
+        ExamRunner.Tier3Answers[] kept = new ExamRunner.Tier3Answers[1];
+        ExamRunner.Outcome o = ExamRunner.tier3(exam, corpus, reader, new ExamRunner.Context("r", null, null, 2, null), a -> kept[0] = a);
+        assertEquals(2 * en.size(), calls.get(), "every English passage asked twice");
+        Map<?, ?> reruns = (Map<?, ?>) o.body().get("reruns");
+        assertEquals(1.0, (Double) ((Map<?, ?>) ((Map<?, ?>) reruns.get("en")).get("first")).get("recall"));
+        assertEquals(0.0, ((Map<?, ?>) o.body().get("scores")).get("recall.en"), "the worse of the two counts");
+        assertFalse(o.passed());
+
+        // scored again from the saved answers: the same; without the second pass, not judged
+        ExamRunner.Outcome again = ExamRunner.tier3Rescore(exam, corpus, "saved", new ExamRunner.Context("r2", null, null, 1, null), kept[0]);
+        assertEquals(o.body().get("scores"), again.body().get("scores"));
+        ExamRunner.Outcome half = ExamRunner.tier3Rescore(exam, corpus, "saved", new ExamRunner.Context("r3", null, null, 1, null),
+                new ExamRunner.Tier3Answers(kept[0].first(), null));
+        assertEquals("NOT_JUDGED", half.body().get("verdict"));
+        assertTrue(half.failures().getFirst().startsWith("The en scores are within 0.05 of a floor"), half.failures().toString());
+    }
+
+    @Test
     void theReportIsCanonicalAndItsSignatureHoldsOnlyForItsBytes() throws Exception {
         Exam exam = exam("t1-rules");
         ExamRunner.Outcome o = ExamRunner.spans(exam, corpus(), gold(exam, null), new ExamRunner.Context("run-1", "card-1", "e".repeat(64), 2, null));

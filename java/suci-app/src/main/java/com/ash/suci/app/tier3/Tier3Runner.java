@@ -99,6 +99,7 @@ public final class Tier3Runner {
         Sealer sealer = "ENVELOPE".equals(card.protection()) ? Sealer.of(keys.open(card.keyId()).dataKey()) : null;
         List<String> sensitive = sensitive(card.cardId(), text);
         int generation = gateway.calls().nextGeneration(card.cardId());
+        String lang = com.ash.suci.dock.chunk.Chunker.language(text);          // never guessed: unknown unless the front matter says
         List<int[]> passages = passages(text, gateway.settings().passageChars());
         boolean truncated = passages.size() > gateway.settings().maxPassages();
         if (truncated) {
@@ -114,7 +115,7 @@ public final class Tier3Runner {
                 continue;
             }
             LlmGateway.Result r = gateway.extract(new LlmGateway.Request(card.cardId(), card.volume(), principal, Prompt.FACTS, passage, Prompt.FACTS_SCHEMA,
-                    sealer, sensitive, generation));
+                    sealer, sensitive, generation, lang));
             calls++;
             switch (r.status()) {
                 case OK -> {

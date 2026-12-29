@@ -71,9 +71,11 @@ public interface LlmGateway {
      *                      null for protection NONE
      * @param sensitive     texts a provider that is not local must never see (Tier 1 identifiers, Tier 2 PERSON mentions)
      * @param generation    the run this call belongs to; a replayed answer keeps the generation it was recorded in
+     * @param lang          the passage's language as the document's front matter gives it (null or {@code und}: unknown); it decides how
+     *                      numbers are read when a value is grounded in its span
      */
     record Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema, Sealer sealer,
-            List<String> sensitive, int generation) {
+            List<String> sensitive, int generation, String lang) {
         public Request {
             Objects.requireNonNull(cardId, "cardId");
             Objects.requireNonNull(at, "at");
@@ -87,9 +89,15 @@ public interface LlmGateway {
             }
         }
 
+        /** Of unknown language. */
+        public Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema, Sealer sealer,
+                List<String> sensitive, int generation) {
+            this(cardId, at, principal, promptId, passage, outputSchema, sealer, sensitive, generation, null);
+        }
+
         /** A protection NONE request with nothing to redact, in the first generation. */
         public Request(UUID cardId, CallNumber at, String principal, String promptId, String passage, String outputSchema) {
-            this(cardId, at, principal, promptId, passage, outputSchema, null, List.of(), 1);
+            this(cardId, at, principal, promptId, passage, outputSchema, null, List.of(), 1, null);
         }
 
         /** Never prints the passage or the sensitive texts. */

@@ -61,7 +61,7 @@ public final class ProviderTier3 implements Subjects.Tier3Reader {
     }
 
     @Override
-    public Subjects.Answer read(String passage) {
+    public Subjects.Answer read(String passage, String lang) {
         Prompt.Rendered rendered = PROMPT.render(passage, SCHEMA);
         Completion c;
         try {
@@ -72,16 +72,21 @@ public final class ProviderTier3 implements Subjects.Tier3Reader {
         if (c.refused()) {
             return Subjects.Answer.failure("The model declined to answer.");
         }
-        OutputCheck.Checked checked = OutputCheck.check(c.text(), SCHEMA, passage, Redaction.none(passage));
+        return check(c.text(), passage, lang);
+    }
+
+    /** The gateway's checks on a model's text for one passage: kept for saved answers, which are checked again without the model. */
+    public static Subjects.Answer check(String raw, String passage, String lang) {
+        OutputCheck.Checked checked = OutputCheck.check(raw, SCHEMA, passage, Redaction.none(passage), lang);
         if (checked.invalid()) {
-            return new Subjects.Answer(List.of(), 0, true, null);
+            return new Subjects.Answer(List.of(), 0, true, null, raw);
         }
         List<Subjects.Item> items = new ArrayList<>();
         for (JsonNode i : checked.items()) {
             items.add(new Subjects.Item(i.path("value").asText(), i.path("op").isTextual() ? i.get("op").asText() : null,
                     i.path("concept").isTextual() ? i.get("concept").asText() : null, i.path("span").asText()));
         }
-        return new Subjects.Answer(List.copyOf(items), checked.dropped(), false, null);
+        return new Subjects.Answer(List.copyOf(items), checked.dropped(), false, null, raw);
     }
 
     @Override

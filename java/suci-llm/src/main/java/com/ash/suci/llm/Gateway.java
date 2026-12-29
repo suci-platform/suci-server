@@ -182,7 +182,7 @@ public final class Gateway implements LlmGateway {
             LlmCalls.Recorded rec = recorded.get();
             String answer = rec.responseEnc() != null ? new String(sealer.open(rec.responseEnc(), aad("response", rec.callId())), StandardCharsets.UTF_8)
                     : rec.responseText();
-            OutputCheck.Checked checked = OutputCheck.check(answer, schema, r.passage(), redaction);
+            OutputCheck.Checked checked = OutputCheck.check(answer, schema, r.passage(), redaction, r.lang());
             Status st = checked.invalid() ? Status.INVALID_OUTPUT : Status.OK;
             record(new LlmCalls.Row(callId, r.cardId(), r.principal(), info.name(), info.model(), info.modelDigest(), prompt.id(), prompt.version(),
                     prompt.sha256(), schemaSha, requestSha, Hashes.sha256(answer == null ? "" : answer), paramsJson, 0, 0, BigDecimal.ZERO, cfg.currency(),
@@ -231,7 +231,7 @@ public final class Gateway implements LlmGateway {
             st = Status.POLICY;
             why = "The model declined to answer.";
         } else {
-            checked = OutputCheck.check(c.text(), schema, r.passage(), redaction);
+            checked = OutputCheck.check(c.text(), schema, r.passage(), redaction, r.lang());
             st = checked.invalid() ? Status.INVALID_OUTPUT : Status.OK;
             why = checked.reason();
         }

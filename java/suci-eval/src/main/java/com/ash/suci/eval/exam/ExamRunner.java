@@ -90,44 +90,152 @@ public final class ExamRunner {
         return finish(exam, body, flat, failures);
     }
 
+    /** A score within this of its floor is rerun once, and the worse of the two counts (Fable's ruling on the S12 exam). */
+    public static final double NEAR = 0.05;
+
+    /** What a Tier 3 run answered: the first pass for every passage, the second for the passages of the languages rerun (else null). */
+    public record Tier3Answers(Subjects.Answer[] first, Subjects.Answer[] second) {
+    }
+
+    /**
+     * Tier 3, judged on every passage of the exam: one pass over all of them; then every language with a score within {@value #NEAR} of its
+     * floor is asked again, once, and for each of its scores the worse of the two passes counts.
+     */
     public static Outcome tier3(Exam exam, Corpus corpus, Subjects.Tier3Reader reader, Context ctx) throws Exception {
+        return tier3(exam, corpus, reader, ctx, null);
+    }
+
+    /** As above; {@code keep} receives what was answered (for answers.jsonl). */
+    public static Outcome tier3(Exam exam, Corpus corpus, Subjects.Tier3Reader reader, Context ctx, Consumer<Tier3Answers> keep) throws Exception {
         need(exam, ExamKind.T3_EXTRACT);
         exam.check(corpus);
         List<Exam.Tier3Item> items = exam.tier3Items();
+        Subjects.Answer[] first = ask(items, corpus, reader, ctx, l -> true, "pass 1");
+        List<String> near = near(exam, scores(items, first, null));
+        Subjects.Answer[] second = null;
+        if (!near.isEmpty()) {
+            ctx.progress().accept("within " + NEAR + " of a floor, asked again: " + near);
+            second = ask(items, corpus, reader, ctx, near::contains, "pass 2");
+        }
+        if (keep != null) {
+            keep.accept(new Tier3Answers(first, second));
+        }
+        return tier3Outcome(exam, corpus, reader.describe(), ctx, new Tier3Answers(first, second), false);
+    }
+
+    /**
+     * Scores answers already given (answers.jsonl), without asking the model. A language within {@value #NEAR} of a floor that has no second
+     * pass is not judged.
+     */
+    public static Outcome tier3Rescore(Exam exam, Corpus corpus, String subject, Context ctx, Tier3Answers answers) {
+        need(exam, ExamKind.T3_EXTRACT);
+        exam.check(corpus);
+        return tier3Outcome(exam, corpus, subject, ctx, answers, true);
+    }
+
+    private static Subjects.Answer[] ask(List<Exam.Tier3Item> items, Corpus corpus, Subjects.Tier3Reader reader, Context ctx,
+            java.util.function.Predicate<String> langs, String pass) throws Exception {
         Subjects.Answer[] answers = new Subjects.Answer[items.size()];
         ExecutorService pool = Executors.newFixedThreadPool(ctx.workers(), Thread.ofPlatform().name("suci-exam-t3-", 0).daemon().factory());
         try {
             List<Future<?>> done = new ArrayList<>();
             for (int i = 0; i < items.size(); i++) {
                 int at = i;
-                done.add(pool.submit(() -> {
-                    answers[at] = reader.read(corpus.text(items.get(at).file()));
-                    return null;
-                }));
+                if (langs.test(items.get(at).lang())) {
+                    done.add(pool.submit(() -> {
+                        answers[at] = reader.read(corpus.text(items.get(at).file()), items.get(at).lang());
+                        return null;
+                    }));
+                }
             }
             for (int i = 0; i < done.size(); i++) {
                 get(done.get(i));
                 if ((i + 1) % 10 == 0 || i + 1 == done.size()) {
-                    ctx.progress().accept((i + 1) + " of " + items.size() + " passages");
+                    ctx.progress().accept(pass + ": " + (i + 1) + " of " + done.size() + " passages");
                 }
             }
         } finally {
             pool.shutdownNow();
         }
-        Map<String, Scores.Tier3> per = new LinkedHashMap<>();
+        return answers;
+    }
+
+    /** Per language, the scores of one pass; {@code only}: the languages to score (null: all). */
+    private static Map<String, Scores.Tier3> scores(List<Exam.Tier3Item> items, Subjects.Answer[] answers, List<String> only) {
+        Map<String, Scores.Tier3> per = new TreeMap<>();
         for (int i = 0; i < items.size(); i++) {
-            per.computeIfAbsent(items.get(i).lang(), k -> new Scores.Tier3()).add(items.get(i).facts(), answers[i]);
+            String lang = items.get(i).lang();
+            if ((only == null || only.contains(lang)) && answers[i] != null) {
+                per.computeIfAbsent(lang, k -> new Scores.Tier3()).add(items.get(i).facts(), answers[i]);
+            }
         }
+        return per;
+    }
+
+    private static Map<String, Double> flat(Map<String, Scores.Tier3> per) {
         Map<String, Double> flat = new TreeMap<>();
+        per.forEach((lang, t) -> Scores.flat(lang, t, flat));
+        return flat;
+    }
+
+    /** The languages with a thresholded score within {@value #NEAR} of its bound, met or not. */
+    static List<String> near(Exam exam, Map<String, Scores.Tier3> per) {
+        Map<String, Double> flat = flat(per);
+        List<String> out = new ArrayList<>();
+        for (Exam.Threshold t : exam.thresholds()) {
+            Double v = flat.get(t.metric());
+            String lang = t.metric().substring(t.metric().lastIndexOf('.') + 1);
+            if (v != null && Math.abs(v - t.bound()) <= NEAR + 1e-9 && !out.contains(lang)) {
+                out.add(lang);
+            }
+        }
+        out.sort(null);
+        return out;
+    }
+
+    private static Outcome tier3Outcome(Exam exam, Corpus corpus, String subject, Context ctx, Tier3Answers a, boolean rescore) {
+        List<Exam.Tier3Item> items = exam.tier3Items();
+        Map<String, Scores.Tier3> one = scores(items, a.first(), null);
+        List<String> near = near(exam, one);
+        Map<String, Double> flat = flat(one);
         Map<String, Object> langs = new TreeMap<>();
-        per.forEach((lang, t) -> {
-            Scores.flat(lang, t, flat);
-            langs.put(lang, t.view());
-        });
-        Map<String, Object> body = body(exam, corpus, ctx, reader.describe());
+        one.forEach((lang, t) -> langs.put(lang, t.view()));
+        List<String> failures = new ArrayList<>();
+        Map<String, Object> reruns = new TreeMap<>();
+        boolean judged = true;
+        for (String lang : near) {
+            Map<String, Scores.Tier3> two = a.second() == null ? Map.of() : scores(items, a.second(), List.of(lang));
+            Scores.Tier3 t2 = two.get(lang);
+            if (t2 == null || t2.passages() != one.get(lang).passages()) {
+                judged = false;
+                failures.add("The " + lang + " scores are within " + NEAR + " of a floor and were not asked again, so they are not judged.");
+                continue;
+            }
+            Map<String, Double> f2 = new TreeMap<>();
+            Scores.flat(lang, t2, f2);
+            for (Exam.Threshold t : exam.thresholds()) {
+                if (f2.containsKey(t.metric())) {
+                    double v1 = flat.get(t.metric()), v2 = f2.get(t.metric());
+                    flat.put(t.metric(), t.min() ? Math.min(v1, v2) : Math.max(v1, v2));
+                }
+            }
+            reruns.put(lang, Map.of("first", one.get(lang).view(), "second", t2.view()));
+        }
+        Map<String, Object> body = body(exam, corpus, ctx, subject);
         body.put("languages", langs);
+        if (!reruns.isEmpty()) {
+            body.put("reruns", reruns);
+        }
         body.put("determinism", Map.of("nonDeterministic", "Tier 3 ran live, not from the replay cache: a non-deterministic component."));
-        return finish(exam, body, flat, new ArrayList<>());
+        if (rescore) {
+            body.put("rescored", "Scored again from saved answers, without asking the model.");
+        }
+        Outcome o = finish(exam, body, flat, failures);
+        if (!judged) {
+            body.put("verdict", "NOT_JUDGED");
+            return new Outcome(false, o.failures(), body);
+        }
+        return o;
     }
 
     public static Outcome search(Exam exam, Corpus corpus, Subjects.Searcher searcher, Context ctx) throws Exception {
