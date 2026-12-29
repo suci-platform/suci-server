@@ -481,9 +481,11 @@ class SearchBenchRun {
                                 bits(vec, bits);
                                 bits.append('\n');
                             }
-                            if (++rows % 2_000 == 0) {
-                                flush(cm, chunks, index, vectors, bits);
-                            }
+                            rows++;
+                        }
+                        if (rows >= 2_000) {                                   // never split a document between two writes
+                            flush(cm, chunks, index, vectors, bits);
+                            rows = 0;
                         }
                     }
                     flush(cm, chunks, index, vectors, bits);
@@ -523,19 +525,31 @@ class SearchBenchRun {
         }
     }
 
+    /**
+     * One table written by one loader at a time, so each write's documents land on pages of their own, their passages together as the publish path
+     * writes them (one document, one transaction). Concurrent writers would share the pages the relation grows by and scatter a document's rows.
+     */
+    private static final Object CHUNKS_WRITER = new Object(), INDEX_WRITER = new Object(), BITS_WRITER = new Object();
+
     private static void flush(CopyManager cm, StringBuilder chunks, StringBuilder index, StringBuilder vectors, StringBuilder bits) throws Exception {
         if (chunks.isEmpty()) {
             return;
         }
-        cm.copyIn("COPY catalog_chunks (chunk_id, card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, chunker_version, content, "
-                + "content_enc, lex, lex_length) FROM STDIN", new StringReader(chunks.toString()));
+        synchronized (CHUNKS_WRITER) {
+            cm.copyIn("COPY catalog_chunks (chunk_id, card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, chunker_version, content, "
+                    + "content_enc, lex, lex_length) FROM STDIN", new StringReader(chunks.toString()));
+        }
         if (!index.isEmpty()) {
-            cm.copyIn("COPY chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to, model_id, embedding) FROM STDIN",
-                    new StringReader(index.toString()));
+            synchronized (INDEX_WRITER) {
+                cm.copyIn("COPY chunk_index (chunk_id, library_id, volume_node_id, card_no, lang, lex, lex_length, window_to, model_id, embedding) FROM STDIN",
+                        new StringReader(index.toString()));
+            }
         }
         cm.copyIn("COPY chunk_vectors (chunk_id, model_id, embedding) FROM STDIN", new StringReader(vectors.toString()));
         if (!bits.isEmpty()) {
-            cm.copyIn("COPY chunk_bits (volume_node_id, chunk_id, model_id, bits) FROM STDIN", new StringReader(bits.toString()));
+            synchronized (BITS_WRITER) {
+                cm.copyIn("COPY chunk_bits (volume_node_id, chunk_id, model_id, bits) FROM STDIN", new StringReader(bits.toString()));
+            }
         }
         bits.setLength(0);
         chunks.setLength(0);
@@ -1418,7 +1432,8 @@ class SearchBenchRun {
         say("recall");
         Map<String, Object> recall = new LinkedHashMap<>();
         for (String cls : classes()) {
-            // the exact route at re-rank 400 and 1,000; the index routes at ef_search 200, 400 and 800 (gate: recall@10 at least 0.9)
+            // the exact route at re-rank 400 and 1,000; the index routes at ef_search 200, 400 and 800 (gate: recall@10 at least 0.9). A neighbour
+            // counts as found when it is in the exact ten or its distance ties the exact tenth: synthetic vectors have thousands of near-ties.
             int[] efs = {200, 400, 800};
             double[] sum = new double[efs.length];
             String routeLabel = null;
@@ -1431,15 +1446,18 @@ class SearchBenchRun {
                 }
                 MeaningLane.Route route = MeaningLane.route(scope);
                 routeLabel = route.label;
-                Set<Long> top = new HashSet<>(exact(q));
+                Exact ref = exact(q);
+                Set<Long> top = new HashSet<>(ref.ids());
                 for (int d = 0; d < efs.length; d++) {
                     int ef = efs[d], depth = route == MeaningLane.Route.EXACT ? (d == 0 ? 400 : MeaningLane.RERANK) : MeaningLane.RERANK;
                     if (route == MeaningLane.Route.EXACT && d == 2) {
                         continue;
                     }
                     List<Long> got = read(c -> MeaningLane.nearest(c, scope, q.vector(), model.id(), route, depth, ef));
-                    long found = got.subList(0, Math.min(10, got.size())).stream().filter(top::contains).count();
-                    sum[d] += top.isEmpty() ? 1 : found / (double) top.size();
+                    List<Long> ten = got.subList(0, Math.min(10, got.size()));
+                    Map<Long, Double> far = distances(ten, q.vector());
+                    long found = ten.stream().filter(id -> top.contains(id) || ties(far.get(id), ref.tenth())).count();
+                    sum[d] += top.isEmpty() ? 1 : Math.min(found, top.size()) / (double) top.size();
                 }
             }
             Map<String, Object> m = new LinkedHashMap<>();
@@ -1582,13 +1600,41 @@ class SearchBenchRun {
      * The reference for recall: every in-scope passage's distance, over the narrow chunk_vectors table (chunk ids are card * 100 + ordinal + 1,
      * and the documents' current Editions are cards 20,000 to 99,999), so the whole-Library reference does not read chunk_index's wide rows.
      */
-    private List<Long> exact(Query q) {
+    record Exact(List<Long> ids, double tenth) {
+    }
+
+    /** Whether a found neighbour's distance ties the exact tenth (or is nearer): the same halfvec arithmetic, so only rounding separates them. */
+    static boolean ties(Double distance, double tenth) {
+        return distance != null && !Double.isNaN(tenth) && distance <= tenth + 1e-6;
+    }
+
+    /** The distances of the given passages to the query, over chunk_vectors as the reference reads them. */
+    private Map<Long, Double> distances(List<Long> ids, String vector) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return read(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT chunk_id, (embedding <#> ?::halfvec)::float8 FROM chunk_vectors WHERE chunk_id = ANY (?)")) {
+                ps.setString(1, vector);
+                ps.setArray(2, c.createArrayOf("bigint", ids.toArray()));
+                Map<Long, Double> out = new HashMap<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.put(rs.getLong(1), rs.getDouble(2));
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
+    private Exact exact(Query q) {
         return Jdbc.tx(ds, c -> {
             try (Statement s = c.createStatement()) {
                 s.execute("SET LOCAL statement_timeout = 0; SET LOCAL max_parallel_workers_per_gather = 12");
             }
             List<Object> args = new ArrayList<>();
-            StringBuilder sql = new StringBuilder("SELECT v.chunk_id FROM chunk_vectors v JOIN (SELECT bv.idx FROM bench_volumes bv JOIN library_nodes n "
+            StringBuilder sql = new StringBuilder("SELECT v.chunk_id, ((v.embedding <#> ?::halfvec) + 0)::float8 FROM chunk_vectors v JOIN (SELECT bv.idx FROM bench_volumes bv JOIN library_nodes n "
                     + "ON n.node_id = bv.node_id WHERE (");
             q.nodes().allowed().forEach(x -> args.add(x.ltree()));
             sql.append(String.join(" OR ", q.nodes().allowed().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
@@ -1597,20 +1643,22 @@ class SearchBenchRun {
                 sql.append(" AND NOT (").append(String.join(" OR ", q.nodes().denied().stream().map(x -> "n.ltree_path <@ ?::ltree").toList())).append(')');
             }
             sql.append(") s ON s.idx = ((v.chunk_id - 1) / 100) % ").append(VOLUMES).append(" WHERE (v.chunk_id - 1) / 100 >= ").append(EDITIONS - VOLUMES)
-                    .append(" ORDER BY (v.embedding <#> ?::halfvec) + 0, v.chunk_id LIMIT 10");
+                    .append(" ORDER BY 2, v.chunk_id LIMIT 10");
             try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
                 int p = 1;
+                ps.setString(p++, q.vector());
                 for (Object x : args) {
                     ps.setObject(p++, x);
                 }
-                ps.setString(p, q.vector());
                 List<Long> out = new ArrayList<>();
+                double tenth = Double.NaN;
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         out.add(rs.getLong(1));
+                        tenth = rs.getDouble(2);
                     }
                 }
-                return out;
+                return new Exact(out, out.size() < 10 ? Double.NaN : tenth);
             }
         });
     }

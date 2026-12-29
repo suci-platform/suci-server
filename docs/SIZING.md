@@ -1,0 +1,24 @@
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+# Sizing
+
+How much machine Sūci needs. The figures come from the benchmarks recorded in [LIMITS.md](LIMITS.md).
+
+## Memory for search
+
+**About 30 GB of RAM per 10M passages for the search tables and indexes, beyond PostgreSQL's own.**
+
+- This memory is for the search tables and indexes: the Library's `chunk_index` partition with its words (`lex`) and their TOAST, the HNSW index, `chunk_bits` and the document keys. It is what a search reads.
+- "Beyond PostgreSQL's own" means on top of `shared_buffers`, connections, upkeep memory (`maintenance_work_mem`), the operating system and the Sūci server's heap.
+- Search meets 200 ms p95 for a reader of every Library, and for carved scopes up to about 30,000 passages, when these fit in memory. Measured at 1M passages.
+- At 10M passages on a 61 GB test machine (about 33 GB left for the page cache, shared with other jobs), cold reads took 75 to 90% of search time, and p95 was 0.7 to 1.1 s. The same statements run again from memory took a fraction of that (one Stack's words: 38 ms instead of 276 ms).
+- The full database at 10M passages is about 67 GB. The passage text (`catalog_chunks`, about 27 GB) and the vectors kept for re-indexing (`chunk_vectors`, about 9 GB) are read for snippets and as-of searches, not for every search, so they do not have to fit.
+
+| Passages | RAM for search, beyond PostgreSQL's own |
+|---|---|
+| 1M | about 3 GB |
+| 3M | about 9 GB |
+| 10M | about 30 GB |
+
+## Disk
+
+- About 7 GB of database per 1M passages (67 GB at 10M), plus room for upkeep: building an HNSW index or a `CLUSTER` needs about the size of the table again.

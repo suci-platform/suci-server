@@ -76,6 +76,7 @@ Settings are named as in `application.yaml`, with the environment variable in br
 | Words in a search | The first **8** words of **2 letters or more**; an Edition must match all of them | No | |
 | Results per search | 10 by default, at most **50** | No | An agent reads a few Editions, not hundreds |
 | Text of an Edition returned to an agent | **20,000 characters** by default, at most **200,000** (`maxChars`); a longer text is marked truncated | No | Fits a model's context; the full Edition is always on the API |
+| Memory for search | About **30 GB of RAM per 10M passages** for the search tables and indexes, beyond PostgreSQL's own; with less, search reads from disk and the 200 ms p95 does not hold | Add RAM | Measured at 10M (S11): cold reads were 75 to 90% of search time; see [SIZING.md](SIZING.md) |
 
 ## Graph queries (S9)
 
@@ -370,12 +371,17 @@ The words-skipped class answers by meaning only, with `wordsSkipped` in the answ
       3. Store a document's passages together: load in document order, or `CLUSTER` the partitions and `catalog_chunks` on the document key during upkeep.
       4. Size the host so the hot set fits in memory (search partitions, HNSW, `chunk_bits`: about 30 GB per 10M passages), and state that in the sizing guide.
       5. Measure HNSW recall by distance (within 1% of the true 10th distance) on synthetic vectors, or use real embeddings.
+  - **Fable's ruling on the profile (2026-12-29): no route changes in S11.**
+    - **The bench loader writes each document's passages together,** as the publish path does: a write never splits a document, and one loader at a time writes each search table, so concurrent loaders no longer share the pages the table grows by. Heap scatter is no longer a bench artefact.
+    - **Recall@10 counts a neighbour as found when its distance ties the exact tenth** (or is nearer), within 1e-6. Synthetic vectors have about 4,000 near-ties per cluster, so the old id-match metric understated HNSW.
+    - **RAM sizing is a stated limit:** about 30 GB of RAM per 10M passages for the search tables and indexes, beyond PostgreSQL's own (see [SIZING.md](SIZING.md)).
+    - **Moved to S12:** words for a carved scope through the Library's GIN only as a bitmap AND with the scope's own rows, with its own leakage run; and an inline `lex` without positions for matching.
 
 **Before: the first S11 bench at 10M** (2026-12-21, before the R2 routes, the filtered HNSW route in use; fused p50 / p95). 0.1%: 350 / 752 ms. 10%: 1.1 / 2.3 s. 90%: 2.6 / 3.6 s. Whole Library: 1.3 / 1.7 s. DENY-heavy: 40 of 40 over the timeout. Agent: 700 ms / 2.3 s. Meaning lane p95 171 to 507 ms. Recall@10 of filtered HNSW 0.54 to 0.86.
 - **R2 search routes and stated limits (Fable's decision after the 1M leakage run; 10M above).**
   - **Routes.** The index routes (words "stop", unfiltered HNSW) run only when nothing in the index is hidden from the reader: every Library of the installation, whole, nothing denied. Every other scope is carved and takes only words "scope" and meaning "exact", which read the scope's own documents by key. The filtered HNSW route is gone.
   - **A reader missing one Library of several gets the carved routes.** Which routes ran shows in a search's time, so such a reader can tell that another Library exists, and nothing more: not its name, size or contents.
-  - **Stated limits (Fable's ruling after the 1M figures below).** A reader with carve-outs gets 200 ms p95 up to about 30,000 passages in scope; beyond that, words take about 6 ms and meaning about 1 ms per 1,000 passages; over 400,000 the answer is by meaning only; over 2M it is refused.
+  - **Stated limits (Fable's rulings after the 1M figures and the 10M profile).** Search meets 200 ms p95 for a reader of every Library, and for carved scopes up to about 30,000 passages, when the search tables and indexes fit in memory: about 30 GB of RAM per 10M passages beyond PostgreSQL's own. Measured at 1M. At 10M on the 61 GB test machine, shared and cold: 0.7–1.1 s. Beyond 30,000 passages, words take about 6 ms and meaning about 1 ms per 1,000 passages (in memory); over 400,000 the answer is by meaning only; over 2M it is refused. Sizing: [SIZING.md](SIZING.md).
     - A carved scope over 20,000 passages has a 3 s lane budget.
     - Over 400,000 passages the words lane is not run, decided by the scope's own passage count and never by the clock. The answer carries `wordsSkipped`, one sentence telling the reader to narrow the search with `under`.
     - Over 2,000,000 passages the search is refused: "This search covers more than 2,000,000 passages you may read: narrow it with under."
