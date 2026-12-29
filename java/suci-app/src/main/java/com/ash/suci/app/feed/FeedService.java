@@ -11,6 +11,7 @@ import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.keys.KeyException;
 import com.ash.suci.persistence.OutboxCursor;
 import com.ash.suci.persistence.PgStacks;
+import com.ash.suci.persistence.ReaderSql;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -408,7 +409,7 @@ public class FeedService {
         }
         String scope = v.everything() ? "TRUE" : "(n.ltree_path <@ ?::ltree[] AND NOT (n.ltree_path <@ ?::ltree[]))";
         String sql = "SELECT n.call_number, n.ltree_path::text, cc.version_num FROM library_nodes n "
-                + "JOIN LATERAL (SELECT reader_edition(n.node_id, now(), now()) AS card) e ON e.card IS NOT NULL "
+                + "JOIN LATERAL (SELECT " + ReaderSql.editionNow("n.node_id") + " AS card) e ON e.card IS NOT NULL "
                 + "JOIN catalog_cards cc ON cc.card_id = e.card WHERE n.node_type = 'VOLUME' AND " + scope
                 + (s.under() == null ? "" : " AND n.ltree_path <@ ?::ltree") + (after.isEmpty() ? "" : " AND n.ltree_path > ?::ltree")
                 + " ORDER BY n.ltree_path LIMIT ?";

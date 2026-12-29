@@ -10,6 +10,7 @@ import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.epoch.EpochClock.Reading;
 import com.ash.suci.persistence.OutboxCursor;
+import com.ash.suci.persistence.ReaderSql;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -31,7 +32,7 @@ import org.springframework.stereotype.Component;
  *
  * <p><b>What is told.</b> An event is told only if the subscriber may read its subject now and also could as of the event: a later grant does not
  * back-fill history and a later revocation hides the past. A holder of {@code audit.read} at the node follows the as-of half alone. A shred is
- * judged just before it. A reader hears of a document only when the Edition they see changed ({@code reader_edition} before and after), so a
+ * judged just before it. A reader hears of a document only when the Edition they see changed (the publication rule, {@link ReaderSql}, before and after), so a
  * held or not-yet-effective Edition says nothing until it shows. An agent reads no more than every active person behind it, at every call.
  *
  * <p><b>What it costs.</b> A call reads the positions of a fixed window (or up to the shared horizon), then the rows of that window the caller
@@ -137,9 +138,10 @@ public class FeedReader {
                 + "LEFT JOIN catalog_cards cc ON cc.card_id = l.card_id LEFT JOIN library_nodes g ON g.node_id = l.node_id "
                 + "WHERE l.position > ? AND l.position <= ? AND l.kind = ANY (?) AND (l.volume_node_id IS NULL OR " + scope + ") AND " + under + ") "
                 + "SELECT r.position, r.kind, r.at, r.volume, r.version_num, r.node, r.subject, r.last, "
-                + "CASE WHEN r.last THEN (SELECT b.version_num FROM catalog_cards b WHERE b.card_id = reader_edition(r.volume_node_id, "
-                + "r.at - interval '1 microsecond', r.at - interval '1 microsecond')) END, "
-                + "CASE WHEN r.last THEN (SELECT a.version_num FROM catalog_cards a WHERE a.card_id = reader_edition(r.volume_node_id, r.at, r.at)) END "
+                + "CASE WHEN r.last THEN (SELECT b.version_num FROM catalog_cards b WHERE b.card_id = "
+                + ReaderSql.editionOf("r.volume_node_id", "r.at - interval '1 microsecond'", "r.at - interval '1 microsecond'") + ") END, "
+                + "CASE WHEN r.last THEN (SELECT a.version_num FROM catalog_cards a WHERE a.card_id = " + ReaderSql.editionOf("r.volume_node_id", "r.at", "r.at")
+                + ") END "
                 + "FROM r ORDER BY r.position";
         List<Row> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
