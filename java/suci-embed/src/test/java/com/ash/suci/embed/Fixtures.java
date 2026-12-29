@@ -31,14 +31,14 @@ final class Fixtures {
     }
 
     /**
-     * The models folder with the real files: {@code SUCI_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
+     * The models folder with the real files: {@code SUCI_TEST_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
      * test is skipped, or fails with {@code SUCI_TEST_REQUIRE_MODELS=1}.
      */
     static Path modelsDir() {
-        String set = System.getenv("SUCI_MODELS_DIR");
+        String set = System.getenv("SUCI_TEST_MODELS_DIR");
         Path dir = set != null && !set.isBlank() ? Path.of(set.strip()).toAbsolutePath() : pinsDir().getParent().resolveSibling("suci-models");
         if (!Files.isDirectory(dir.resolve(MODEL))) {
-            String why = "no " + MODEL + " in " + dir + " (set SUCI_MODELS_DIR)";
+            String why = "no " + MODEL + " in " + dir + " (set SUCI_TEST_MODELS_DIR)";
             if ("1".equals(System.getenv("SUCI_TEST_REQUIRE_MODELS"))) {
                 throw new AssertionError(why);
             }

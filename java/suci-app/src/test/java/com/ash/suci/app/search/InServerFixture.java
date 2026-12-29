@@ -110,11 +110,11 @@ final class InServerFixture {
     }
 
     /**
-     * The models folder with the real files: {@code SUCI_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
+     * The models folder with the real files: {@code SUCI_TEST_MODELS_DIR}, else {@code suci-models} beside the checkout. When the model is not there the
      * test is skipped, or fails with {@code SUCI_TEST_REQUIRE_MODELS=1}.
      */
     static Path realModels() {
-        String set = System.getenv("SUCI_MODELS_DIR");
+        String set = System.getenv("SUCI_TEST_MODELS_DIR");
         Path dir = set != null && !set.isBlank() ? Path.of(set.strip()).toAbsolutePath() : null;
         for (Path p = Path.of("").toAbsolutePath(); dir == null && p != null; p = p.getParent()) {
             if (Files.isRegularFile(p.resolve("models").resolve("multilingual-e5-small").resolve("pieces.json"))) {
@@ -122,7 +122,7 @@ final class InServerFixture {
             }
         }
         if (dir == null || !Files.isDirectory(dir.resolve("multilingual-e5-small"))) {
-            String why = "no multilingual-e5-small in " + dir + " (set SUCI_MODELS_DIR)";
+            String why = "no multilingual-e5-small in " + dir + " (set SUCI_TEST_MODELS_DIR)";
             if ("1".equals(System.getenv("SUCI_TEST_REQUIRE_MODELS"))) {
                 throw new AssertionError(why);
             }
