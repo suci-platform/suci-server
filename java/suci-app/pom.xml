@@ -34,6 +34,7 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-ml-client</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-embed</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-llm</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-llm-bundled</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-lens</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-admin</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <!-- the sparql graph plugin, on the test class path only (Sprint 12 gate): the server's leakage suite and relay tests run through it.

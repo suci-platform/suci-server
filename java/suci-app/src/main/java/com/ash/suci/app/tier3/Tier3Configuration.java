@@ -11,9 +11,12 @@ import com.ash.suci.llm.change.LlmBudgetChange;
 import com.ash.suci.llm.change.LlmPolicyChange;
 import com.ash.suci.llm.provider.OpenAiCompatibleProvider;
 import com.ash.suci.llm.provider.StubProvider;
+import com.ash.suci.llm.spi.LlmProviderFactory;
 import com.ash.suci.persistence.PgDock;
 import com.ash.suci.persistence.PgEditionKeys;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -43,10 +46,21 @@ public class Tier3Configuration {
     }
 
     @Bean
-    Gateway llmGateway(DataSource ds, LlmSettings settings, com.ash.suci.app.models.ModelGate gate) {
+    Gateway llmGateway(DataSource ds, LlmSettings settings, com.ash.suci.app.models.ModelGate gate,
+            org.springframework.beans.factory.ObjectProvider<LlmProviderFactory> factories) {
+        Map<String, LlmProviderFactory> byKind = new HashMap<>();
+        factories.orderedStream().forEach(f -> byKind.putIfAbsent(f.kind(), f));
         Gateway g = new Gateway(ds, settings, Gateway.routes(settings, p -> switch (p.kind()) {
             case "stub" -> new StubProvider(p.name(), p.residency());
-            default -> new OpenAiCompatibleProvider(p, settings.connectTimeout(), settings.requestTimeout());
+            case "openai" -> new OpenAiCompatibleProvider(p, settings.connectTimeout(), settings.requestTimeout());
+            default -> {
+                LlmProviderFactory f = byKind.get(p.kind());
+                if (f == null) {
+                    throw new IllegalStateException(LlmSettings.PREFIX + "provider." + p.name() + ".kind is " + p.kind()
+                            + ", which this build of the server cannot run.");
+                }
+                yield f.create(p, settings);
+            }
         }, null), gate);
         g.prompts().ensure(Prompt.FACTS, Prompt.FACTS_TEMPLATE, Prompt.FACTS_SCHEMA, "suci");
         LOG.info("Tier 3: providers {}", settings.providers().isEmpty() ? "none (off everywhere)"

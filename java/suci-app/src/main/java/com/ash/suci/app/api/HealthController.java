@@ -20,14 +20,20 @@ public class HealthController {
     private final StartChecks checks;
     private final com.ash.suci.graph.spi.LensRouter lens;
     private final org.springframework.beans.factory.ObjectProvider<com.ash.suci.app.search.EmbedStatus> embed;
+    private final org.springframework.beans.factory.ObjectProvider<com.ash.suci.llm.spi.LlmStatus> llm;
+    private final org.springframework.beans.factory.ObjectProvider<com.ash.suci.llm.LlmSettings> llmSettings;
 
     public HealthController(NodeLifecycle node, SuciConfig config, StartChecks checks, com.ash.suci.graph.spi.LensRouter lens,
-            org.springframework.beans.factory.ObjectProvider<com.ash.suci.app.search.EmbedStatus> embed) {
+            org.springframework.beans.factory.ObjectProvider<com.ash.suci.app.search.EmbedStatus> embed,
+            org.springframework.beans.factory.ObjectProvider<com.ash.suci.llm.spi.LlmStatus> llm,
+            org.springframework.beans.factory.ObjectProvider<com.ash.suci.llm.LlmSettings> llmSettings) {
         this.node = node;
         this.config = config;
         this.checks = checks;
         this.lens = lens;
         this.embed = embed;
+        this.llm = llm;
+        this.llmSettings = llmSettings;
     }
 
     @GetMapping("/live")
@@ -49,10 +55,22 @@ public class HealthController {
         body.put("graphLens", com.ash.suci.app.lens.LensConfiguration.health(lens));
         // reported, never DOWN: without vectors search answers by words and concepts (S11)
         embed.ifAvailable(e -> body.put("embedder", e.report()));
+        // reported, never DOWN: without a language model Editions publish with Tier 1 and Tier 2 (S13)
+        body.put("llm", llmReport());
         java.util.List<String> warnings = checks.productionProblems();
         if (!warnings.isEmpty()) {
             body.put("warnings", warnings);          // reported, not DOWN: the node serves, but production should not run so
         }
         return ResponseEntity.status(ok ? 200 : 503).body(body);
+    }
+
+    /** The model run on this node if a module runs one; otherwise off (no provider) or idle (providers elsewhere, none started here). */
+    private Map<String, Object> llmReport() {
+        com.ash.suci.llm.spi.LlmStatus status = llm.getIfUnique();
+        if (status != null) {
+            return status.report();
+        }
+        com.ash.suci.llm.LlmSettings s = llmSettings.getIfAvailable();
+        return Map.of("state", s != null && s.enabled() ? com.ash.suci.llm.spi.LlmStatus.IDLE : com.ash.suci.llm.spi.LlmStatus.OFF);
     }
 }

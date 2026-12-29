@@ -16,7 +16,7 @@ import java.util.function.Function;
  *
  * <pre>
  * llm.providers: local-vllm,bank-azure                 # ',' between names, in order of preference; empty: Tier 3 off
- * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI) or stub (tests only)
+ * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI), bundled or stub (tests only)
  * llm.provider.local-vllm.residency: local             # local, bank-cloud or external
  * llm.provider.local-vllm.base-url: http://127.0.0.1:8000/v1
  * llm.provider.local-vllm.path: /chat/completions      # Azure: /openai/deployments/&lt;name&gt;/chat/completions?api-version=...
@@ -31,6 +31,10 @@ import java.util.function.Function;
  * llm.passage-chars: 6000  .max-passages: 64
  * llm.allow-external: false  .allow-external-signature:  .owner-public-key-file:
  * </pre>
+ *
+ * <p>The kind {@code bundled} (Sprint 13) is the model that ships with the server, run by {@code suci-llm-bundled} as a child process on
+ * this node: it has no base URL, its residency is always {@code local} (fixed in code: the Librarian and every local-only rule rest on it),
+ * its model defaults to {@value #BUNDLED_MODEL}, and it answers one request at a time.
  */
 public record LlmSettings(List<Provider> providers, Duration connectTimeout, Duration requestTimeout, int attempts, Duration backoff,
         int breakerFailures, Duration breakerOpen, Duration reservation, int passageChars, int maxPassages, boolean allowExternal,
@@ -38,6 +42,10 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
 
     public static final String PREFIX = "suci.llm.";
     public static final String ALLOW_EXTERNAL = PREFIX + "allow-external";
+    /** The provider kind run by {@code suci-llm-bundled}. */
+    public static final String BUNDLED = "bundled";
+    /** The bundled model unless {@code llm.provider.<name>.model} names another model folder (Sprint 13, owner decision 8). */
+    public static final String BUNDLED_MODEL = "phi-4-mini-instruct-q4km";
 
     /**
      * One configured provider.
@@ -49,9 +57,10 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
             String currency) {
         public Provider {
             require(name.matches("[a-z0-9][a-z0-9-]{0,62}"), "a provider name is lower-case letters, digits and '-': " + name);
-            require(kind.equals("openai") || kind.equals("stub"), "llm.provider." + name + ".kind is openai or stub");
-            require(kind.equals("stub") || baseUrl != null && baseUrl.matches("https?://.+"),
+            require(kind.equals("openai") || kind.equals(BUNDLED) || kind.equals("stub"), "llm.provider." + name + ".kind is openai, bundled or stub");
+            require(!kind.equals("openai") || baseUrl != null && baseUrl.matches("https?://.+"),
                     "llm.provider." + name + ".base-url is an http or https URL");
+            require(!kind.equals(BUNDLED) || residency == Residency.LOCAL, "llm.provider." + name + " is the bundled model, which is always local");
             require(model != null && !model.isBlank(), "llm.provider." + name + ".model is required");
             require(maxTokens >= 16 && maxTokens <= 32_768, "llm.provider." + name + ".max-tokens must be between 16 and 32768");
             require(concurrency >= 1 && concurrency <= 256, "llm.provider." + name + ".concurrency must be between 1 and 256");
@@ -97,10 +106,12 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
                 continue;
             }
             String p = "provider." + name + ".";
-            providers.add(new Provider(name, opt(get, p + "kind", "openai").toLowerCase(Locale.ROOT), Residency.of(opt(get, p + "residency", "local")),
-                    opt(get, p + "base-url", null), opt(get, p + "path", "/chat/completions"), opt(get, p + "model", null),
+            String kind = opt(get, p + "kind", "openai").toLowerCase(Locale.ROOT);
+            boolean bundled = kind.equals(BUNDLED);
+            providers.add(new Provider(name, kind, Residency.of(opt(get, p + "residency", "local")),
+                    opt(get, p + "base-url", null), opt(get, p + "path", "/chat/completions"), opt(get, p + "model", bundled ? BUNDLED_MODEL : null),
                     opt(get, p + "model-digest", null), opt(get, p + "api-key-file", null), opt(get, p + "auth-header", "Authorization"),
-                    Boolean.parseBoolean(opt(get, p + "seed", "true")), integer(get, p + "max-tokens", 2048), integer(get, p + "concurrency", 4),
+                    Boolean.parseBoolean(opt(get, p + "seed", "true")), integer(get, p + "max-tokens", 2048), integer(get, p + "concurrency", bundled ? 1 : 4),
                     decimal(get, p + "cost-in-per-1k"), decimal(get, p + "cost-out-per-1k"), opt(get, p + "currency", null)));
         }
         return new LlmSettings(providers, Duration.ofSeconds(integer(get, "connect-timeout-seconds", 5)),

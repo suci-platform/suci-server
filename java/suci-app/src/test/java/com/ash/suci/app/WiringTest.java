@@ -22,10 +22,11 @@ class WiringTest {
                 com.ash.suci.trust.TrustModule.ARTIFACT,
                 com.ash.suci.records.RecordsModule.ARTIFACT,
                 com.ash.suci.shelves.ShelvesModule.ARTIFACT,
+                com.ash.suci.llm.bundled.BundledModule.ARTIFACT,
                 com.ash.suci.mcp.McpModule.ARTIFACT,
                 com.ash.suci.eval.EvalModule.ARTIFACT,
                 AppModule.ARTIFACT);
-        assertEquals(12, modules.stream().distinct().count());
+        assertEquals(13, modules.stream().distinct().count());
     }
 
     @Test

@@ -28,6 +28,10 @@ public interface LlmGateway {
     /** Permissions: run Tier 3 on Editions in a subtree; propose policies and budgets. */
     String USE = "llm.use";
     String MANAGE = "llm.manage";
+    /** Audit action (Sprint 13): a node started, or failed to start, its bundled model; ALLOWED, DENIED (memory short, pins differ) or FAILED. */
+    String MODEL_LOAD = "llm.model.load";
+    /** The {@code work_queue} kind (Sprint 13) that runs Tier 3 again on Editions with no run under the provider and prompt now in use. */
+    String REEXTRACT = "tier3.reextract";
 
     /** How far a passage may travel; the schema's {@code max_residency}. Ordered from nearest to furthest. */
     enum Residency {

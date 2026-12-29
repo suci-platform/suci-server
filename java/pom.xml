@@ -25,6 +25,8 @@
     <module>suci-ml-client</module>
     <module>suci-embed</module>
     <module>suci-llm</module>
+    <!-- the bundled language model (S13): after suci-llm and suci-embed, which it uses -->
+    <module>suci-llm-bundled</module>
     <module>suci-graph-lens</module>
     <module>suci-trust</module>
     <module>suci-records</module>
