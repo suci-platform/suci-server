@@ -126,4 +126,49 @@ class NumberGroundingTest {
         JsonNode kept = fr.items().get(0);
         assertEquals(passage.indexOf("1,500 %"), kept.path("start").asInt());
     }
+
+    @Test
+    void scaleWords() {
+        assertTrue(in("15000000", "at least GBP 15 million.", "en"));
+        assertTrue(in(new BigDecimal("15000000"), "at least GBP 15 million.", "en"));
+        assertTrue(in("2500000000", "EUR 2.5 billion", "en"));
+        assertTrue(in("25000000", "USD 25 millions", "fr"));
+        assertTrue(in("2500000000", "2,5 milliards d'euros", "fr"));
+        assertTrue(in("5000000", "unter GBP 5 Mio.", "de"));
+        assertTrue(in("1500000000", "1,5 Mrd. EUR", "de"));
+        assertTrue(in("2000000000000", "2 Billionen", "de"), "a German Billion is a million million");
+        assertFalse(in("2000000000", "2 Billionen", "de"));
+        assertFalse(in("2000000000", "2 billion", null), "billion is ambiguous without a language");
+        assertTrue(in("2000000", "2 million", null));
+        assertFalse(in("600000000", "60 Mio. EUR", "de"), "the wrong value is still wrong");
+        assertFalse(in("15000000", "15 millionaires", "en"), "a scale word, not the start of another word");
+        assertFalse(in("15000000", "15 % of a million", "en"));
+    }
+
+    @Test
+    void currencyAndPercentAroundTheValue() {
+        assertTrue(in("109,25%", "doit rester au-dessus de 109,25 %.", "fr"), "percent with or without a space");
+        assertTrue(in("109.25%", "au-dessus de 109,25\u00a0%", "fr"));
+        assertTrue(in("47%", "set at 47 %", "en"));
+        assertFalse(in("47%", "set at 47 days", "en"), "a percent sign must follow the number");
+        assertTrue(in("CAD 60000000", "au-dessus de CAD 60 000 000.", "fr"));
+        assertTrue(in("250000000 USD", "USD 250,000,000", "en"));
+        assertFalse(in("EUR 60000000", "au-dessus de CAD 60 000 000.", "fr"), "the currency must be the span's");
+        assertFalse(in("14 days", "s'établit à 14 jours.", "fr"), "a unit the span does not write");
+        assertFalse(in("must be at least 20,000,000 USD", "the daily VaR", "en"));
+    }
+
+    @Test
+    void aSpanWithACapitalisedFirstLetterIsThePassagesText() {
+        String passage = "At Glenbridge Bank, the leverage ratio is set at 105.25%. The figure is checked.";
+        String schema = "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
+                + "\"value\":{\"type\":\"string\"},\"span\":{\"type\":\"string\"}},\"required\":[\"value\",\"span\"]}}},\"required\":[\"items\"]}";
+        OutputCheck.Checked c = OutputCheck.check("{\"items\":[{\"value\":\"105.25\",\"span\":\"The leverage ratio is set at 105.25%\"},"
+                + "{\"value\":\"105.25\",\"span\":\"THE leverage ratio is set at 105.25%\"},{\"value\":\"105.25\",\"span\":\"The Leverage ratio is set at 105.25%\"}]}",
+                schema, passage, Redaction.none(passage), "en");
+        assertEquals(1, c.items().size());
+        assertEquals(2, c.dropped(), "only the first letter's case may differ");
+        assertEquals("the leverage ratio is set at 105.25%", c.items().get(0).path("span").asText());
+        assertEquals(passage.indexOf("the leverage"), c.items().get(0).path("start").asInt());
+    }
 }

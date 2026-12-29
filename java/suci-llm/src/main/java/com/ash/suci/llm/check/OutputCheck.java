@@ -23,8 +23,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <li>it is one JSON document (nothing before or after it) and it meets the JSON Schema of the request; otherwise the call is
  * {@code INVALID_OUTPUT} and nothing of it is used;</li>
  * <li>span grounding: each item of {@code items} must quote, in {@code span}, text found verbatim in the passage, and its {@code value}
- * (and {@code valueHi}, if any) must appear in that span. An item that fails is dropped, not repaired. A grounded item gains
- * {@code start} and {@code end}, the span's character offsets in the passage (the first occurrence).</li>
+ * (and {@code valueHi}, if any) must appear in that span: a number as the same number written there, read in the passage's language,
+ * perhaps with a scale word after it. A span that differs from the passage only by an upper-case first letter is taken as the passage's
+ * text. An item that fails is dropped, not repaired. A grounded item gains {@code start} and {@code end}, the span's character offsets in the passage (the first occurrence).</li>
  * </ol>
  * Placeholders are put back ({@link Redaction#restore}) before grounding, so the check is always against the passage as the Edition has it.
  */
@@ -127,6 +128,16 @@ public final class OutputCheck {
             }
             String span = restored.path("span").asText();
             int at = span.isEmpty() ? -1 : passage.indexOf(span);
+            if (at < 0 && !span.isEmpty() && Character.isUpperCase(span.charAt(0))) {
+                // a quote that starts a sentence the passage does not ("The leverage ratio ..." of "At X, the leverage ratio ..."): the same
+                // text but for its first letter's case; the span kept is the passage's own text
+                String lower = span.substring(0, 1).toLowerCase(java.util.Locale.ROOT) + span.substring(1);
+                at = passage.indexOf(lower);
+                if (at >= 0) {
+                    span = lower;
+                    restored.put("span", lower);
+                }
+            }
             if (at < 0 || !inSpan(restored.path("value"), span, style) || restored.has("valueHi") && !inSpan(restored.get("valueHi"), span, style)) {
                 dropped++;
                 continue;
@@ -196,30 +207,126 @@ public final class OutputCheck {
         if (span.contains(v)) {
             return true;
         }
-        if (!NUMBER.matcher(v).matches()) {
-            return false;
-        }
-        // a JSON number is always written with a '.' decimal mark, whatever the passage's language
-        java.util.Set<java.math.BigDecimal> want = value.isNumber() ? java.util.Set.of(value.decimalValue().stripTrailingZeros()) : readings(v, style);
-        if (want.size() != 1) {
-            return false;
+        java.math.BigDecimal want;
+        boolean percent = false;
+        if (value.isNumber()) {
+            want = value.decimalValue();                       // a JSON number always has a '.' decimal mark, whatever the passage's language
+        } else {
+            // a number, perhaps with its currency (before or after) or a percent sign; what decorates it must be in the span too
+            java.util.regex.Matcher d = DECORATED.matcher(v);
+            if (!d.matches()) {
+                return false;
+            }
+            String currency = d.group(1) != null ? d.group(1) : d.group(3) != null && !d.group(3).equals("%") ? d.group(3) : null;
+            if (currency != null && !span.contains(currency)) {
+                return false;
+            }
+            percent = "%".equals(d.group(3));
+            java.util.Set<java.math.BigDecimal> r = readings(d.group(2), style);
+            if (r.size() != 1) {
+                return false;
+            }
+            want = r.iterator().next();
         }
         java.util.regex.Matcher m = NUMBER.matcher(span);
         while (m.find()) {
-            if (want.equals(readings(m.group(), style))) {
+            if (same(m.group(), span.substring(m.end()), want, percent, style)) {
                 return true;
             }
             // a run that is not one number may be several, as in "1,500, 20 and 3" or "7,25 8": each piece, split first where a mark is
             // followed by a space, then at any space
             for (String cut : new String[] {"[.,][ \u00a0\u202f\u2009]+(?=[-+]?\\d)", "[.,]?[ \u00a0\u202f\u2009]+(?=[-+]?\\d)"}) {
-                for (String piece : m.group().split(cut)) {
-                    if (!piece.equals(m.group()) && want.equals(readings(piece, style))) {
+                java.util.regex.Matcher c = java.util.regex.Pattern.compile(cut).matcher(m.group());
+                int from = 0;
+                boolean split = false;
+                while (c.find()) {
+                    split = true;
+                    if (same(m.group().substring(from, c.start()), m.group().substring(c.start()) + span.substring(m.end()), want, percent, style)) {
                         return true;
                     }
+                    from = c.end();
+                }
+                if (split && same(m.group().substring(from), span.substring(m.end()), want, percent, style)) {
+                    return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * The amount {@code text} states, read in {@code lang}'s style: a number with any currency code or sign, percent sign and scale word
+     * ({@code GBP 15 million}, {@code 83,25 %}, {@code 5 Mio. EUR}); null when it is not one amount.
+     */
+    public static java.math.BigDecimal amount(String text, String lang) {
+        if (text == null) {
+            return null;
+        }
+        NumberStyle style = NumberStyle.of(lang);
+        String t = text.strip();
+        java.math.BigDecimal scale = java.math.BigDecimal.ONE;
+        java.util.regex.Matcher w = java.util.regex.Pattern.compile("^(.*\\d)" + SCALE_AFTER.pattern() + "\\s*([A-Z]{3}|[$€£¥])?$",
+                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(t);
+        if (w.matches()) {
+            scale = scale(w.group(2), style);
+            if (scale == null) {
+                return null;
+            }
+            t = w.group(1) + (w.group(3) == null ? "" : " " + w.group(3));
+        }
+        java.util.regex.Matcher d = DECORATED.matcher(t);
+        if (!d.matches()) {
+            return null;
+        }
+        java.util.Set<java.math.BigDecimal> r = readings(d.group(2), style);
+        return r.size() == 1 ? r.iterator().next().multiply(scale) : null;
+    }
+
+    /** A value: a number, with a currency code or sign before or after it, or a percent sign after it. */
+    private static final java.util.regex.Pattern DECORATED = java.util.regex.Pattern.compile(
+            "(?:([A-Z]{3}|[$€£¥])[ \u00a0\u202f]?)?([-+]?\\d(?:[\\d.,\u00a0\u202f\u2009 ]*\\d)?)(?:[ \u00a0\u202f]?(%|[A-Z]{3}|[$€£¥]))?");
+    private static final java.util.regex.Pattern PERCENT_AFTER = java.util.regex.Pattern.compile("[ \u00a0\u202f\u2009]?%");
+    private static final java.util.regex.Pattern SCALE_AFTER = java.util.regex.Pattern.compile(
+            "[ \u00a0\u202f\u2009]?(thousand|millions?|millionen|mio\\.?|billions?|billionen|bn|trillions?|milliards?|milliarden?|mrd\\.?|md|tsd\\.?)(?![\\p{L}])",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    /**
+     * {@code number}, written in the span and followed there by {@code after}, is {@code want}: as written, or scaled by the word after it
+     * ({@code 15 million}, {@code 5 Mio.}, {@code 2,5 milliards}). A value with a percent sign needs one after the number.
+     */
+    private static boolean same(String number, String after, java.math.BigDecimal want, boolean percent, NumberStyle style) {
+        java.util.Set<java.math.BigDecimal> r = readings(number, style);
+        if (r.size() != 1) {
+            return false;
+        }
+        java.math.BigDecimal n = r.iterator().next();
+        if (percent) {
+            return PERCENT_AFTER.matcher(after).lookingAt() && n.compareTo(want) == 0;
+        }
+        if (n.compareTo(want) == 0) {
+            return true;
+        }
+        java.util.regex.Matcher s = SCALE_AFTER.matcher(after);
+        java.math.BigDecimal scale = s.lookingAt() ? scale(s.group(1), style) : null;
+        return scale != null && n.multiply(scale).compareTo(want) == 0;
+    }
+
+    /**
+     * What a scale word multiplies by, in the passage's style: "billion" is a thousand million in English and a million million in French
+     * and German, so it counts for no language when the language is unknown.
+     */
+    static java.math.BigDecimal scale(String word, NumberStyle style) {
+        String w = word.toLowerCase(java.util.Locale.ROOT).replace(".", "");
+        int zeros = switch (w) {
+            case "thousand", "tsd" -> 3;
+            case "million", "millions", "millionen", "mio" -> 6;
+            case "milliard", "milliards", "milliarde", "milliarden", "mrd", "md" -> 9;
+            case "billion", "billions", "bn" -> style == NumberStyle.ENGLISH ? 9 : style == NumberStyle.CONTINENTAL && !w.equals("bn") ? 12 : -1;
+            case "billionen" -> style == NumberStyle.CONTINENTAL ? 12 : -1;
+            case "trillion", "trillions" -> style == NumberStyle.ENGLISH ? 12 : -1;
+            default -> -1;
+        };
+        return zeros < 0 ? null : java.math.BigDecimal.TEN.pow(zeros);
     }
 
     /**

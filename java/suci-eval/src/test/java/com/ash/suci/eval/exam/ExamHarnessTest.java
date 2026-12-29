@@ -195,6 +195,20 @@ class ExamHarnessTest {
     }
 
     @Test
+    void valuesAreComparedAsAmountsInThePassagesLanguage() {
+        assertTrue(Scores.same("GBP 15 million", "15000000", "en"));
+        assertTrue(Scores.same("83,25 %", "83.25", "fr"));
+        assertTrue(Scores.same("GBP 5 Mio.", "5000000", "de"));
+        assertTrue(Scores.same("20 Mio. EUR", "20000000", "de"));
+        assertTrue(Scores.same("10 000 000 USD", "10000000", "de"));
+        assertTrue(Scores.same("122.25%", "122.25", "en"));
+        assertFalse(Scores.same("1,500", "1.5", "en"));
+        assertTrue(Scores.same("1,500", "1.5", "fr"));
+        assertFalse(Scores.same("13,5 %", "135", "de"));
+        assertFalse(Scores.same("GBP 15 million", "15", "en"));
+    }
+
+    @Test
     void aScoreNearItsFloorIsAskedAgainOnceAndTheWorseCounts() throws Exception {
         Exam full = exam("t3-quantities");
         // English only, with its recall floor set where a perfect reader lands within 0.05 of it

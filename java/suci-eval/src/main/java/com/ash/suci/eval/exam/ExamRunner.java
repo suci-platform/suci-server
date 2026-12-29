@@ -166,7 +166,7 @@ public final class ExamRunner {
         for (int i = 0; i < items.size(); i++) {
             String lang = items.get(i).lang();
             if ((only == null || only.contains(lang)) && answers[i] != null) {
-                per.computeIfAbsent(lang, k -> new Scores.Tier3()).add(items.get(i).facts(), answers[i]);
+                per.computeIfAbsent(lang, Scores.Tier3::new).add(items.get(i).facts(), answers[i]);
             }
         }
         return per;
@@ -230,10 +230,17 @@ public final class ExamRunner {
         if (rescore) {
             body.put("rescored", "Scored again from saved answers, without asking the model.");
         }
-        Outcome o = finish(exam, body, flat, failures);
+        // a second pass can only lower a score, so a run that fails already fails; one that would pass without its rerun is not judged
+        List<String> notJudged = List.copyOf(failures);
+        Outcome o = finish(exam, body, flat, new ArrayList<>());
         if (!judged) {
-            body.put("verdict", "NOT_JUDGED");
-            return new Outcome(false, o.failures(), body);
+            List<String> all = new ArrayList<>(notJudged);
+            all.addAll(o.failures());
+            body.put("failures", List.copyOf(all));
+            if (o.passed()) {
+                body.put("verdict", "NOT_JUDGED");
+            }
+            return new Outcome(false, List.copyOf(all), body);
         }
         return o;
     }
