@@ -44,6 +44,9 @@ class TermCollectorTest {
         CatalogFixture fx = new CatalogFixture(db.ds);
         fx.node(CallNumber.parse("o=Bank"), NodeType.LIBRARY);
         fx.node(AT, NodeType.WING);
+        try (Connection c = db.ds.getConnection()) {
+            GraphTestDatabase.domainKg(c, "w", AT);         // reference data of a Domain KG: the writer writes no Shelf graphs (Sprint 13)
+        }
     }
 
     @AfterAll
@@ -58,8 +61,8 @@ class TermCollectorTest {
     }
 
     static void create(Connection c, String id, Term.Iri g, List<Quad> quads) throws SQLException {
-        PgTransactionalWriter.place(c, g, GraphTier.SHELF, AT);
-        writer.apply(c, List.of(new GraphChange.CreateGraph(id, g, GraphTier.SHELF, quads)));
+        PgTransactionalWriter.place(c, g, GraphTier.DOMAIN, AT);
+        writer.apply(c, List.of(new GraphChange.CreateGraph(id, g, GraphTier.DOMAIN, quads)));
     }
 
     static void inTx(SqlWork w) throws SQLException {
@@ -95,7 +98,7 @@ class TermCollectorTest {
 
     @Test
     void droppingAGraphRemovesTheTermsOnlyItUsedAndKeepsTheRest() throws SQLException {
-        Term.Iri a = new Term.Iri("urn:focus:collect-a"), b = new Term.Iri("urn:focus:collect-b");
+        Term.Iri a = new Term.Iri("urn:kg:w/collect-a"), b = new Term.Iri("urn:kg:w/collect-b");
         Term.Iri privateType = new Term.Iri(EX + "PrivateDatatype");
         inTx(c -> {
             create(c, "collect-a", a, List.of(q(a, "doc", "says", Term.Literal.of("the secret only A holds")),
@@ -128,7 +131,7 @@ class TermCollectorTest {
 
     @Test
     void theDropsOfOneChangeListAreCollectedTogether() throws SQLException {
-        Term.Iri x = new Term.Iri("urn:focus:together-x"), y = new Term.Iri("urn:focus:together-y");
+        Term.Iri x = new Term.Iri("urn:kg:w/together-x"), y = new Term.Iri("urn:kg:w/together-y");
         inTx(c -> {
             create(c, "together-x", x, List.of(q(x, "doc", "quotes", Term.Literal.of("held by two graphs shredded together"))));
             create(c, "together-y", y, List.of(q(y, "doc", "quotes", Term.Literal.of("held by two graphs shredded together"))));
@@ -141,7 +144,7 @@ class TermCollectorTest {
 
     @Test
     void aTermStillInRetiredHistoryStays() throws SQLException {
-        Term.Iri h = new Term.Iri("urn:focus:collect-history"), x = new Term.Iri("urn:focus:collect-x");
+        Term.Iri h = new Term.Iri("urn:kg:w/collect-history"), x = new Term.Iri("urn:kg:w/collect-x");
         inTx(c -> {
             create(c, "collect-h", h, List.of(q(h, "doc", "said", Term.Literal.of("said once, then retired"))));
             create(c, "collect-x", x, List.of(q(x, "doc", "said", Term.Literal.of("said once, then retired"))));
@@ -162,7 +165,7 @@ class TermCollectorTest {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             // 1: the writer first
-            Term.Iri old1 = new Term.Iri("urn:focus:race-old-1"), new1 = new Term.Iri("urn:focus:race-new-1");
+            Term.Iri old1 = new Term.Iri("urn:kg:w/race-old-1"), new1 = new Term.Iri("urn:kg:w/race-new-1");
             inTx(c -> create(c, "race-old-1", old1, List.of(q(old1, "doc", "quotes", Term.Literal.of("reused while dropped, one")))));
             try (Connection w = db.ds.getConnection()) {
                 w.setAutoCommit(false);
@@ -183,7 +186,7 @@ class TermCollectorTest {
             assertTrue(term("reused while dropped, one"), "the writer's statement uses it, so it stays");
 
             // 2: the drop first
-            Term.Iri old2 = new Term.Iri("urn:focus:race-old-2"), new2 = new Term.Iri("urn:focus:race-new-2");
+            Term.Iri old2 = new Term.Iri("urn:kg:w/race-old-2"), new2 = new Term.Iri("urn:kg:w/race-new-2");
             inTx(c -> create(c, "race-old-2", old2, List.of(q(old2, "doc", "quotes", Term.Literal.of("reused while dropped, two")))));
             try (Connection d = db.ds.getConnection()) {
                 d.setAutoCommit(false);

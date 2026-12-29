@@ -80,6 +80,9 @@ public final class CardFixture {
         e.putObject("licence_evidence").put("url", "https://example.invalid/licence").put("line", "license: mit");
         e.putObject("files").putObject(file).put("sha256", sha).put("size", 10);
         e.putObject("card").put("path", model + "/card.md").put("sha256", "d".repeat(64));
+        if (kind.equals("LLM")) {
+            n.putArray("languages").add("en");               // an LLM card lists its exam's languages (S13)
+        }
         return n.toString();
     }
 

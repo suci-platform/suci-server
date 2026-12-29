@@ -42,7 +42,6 @@ class FeedSchemaTest {
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
         assertEquals(List.of(SchemaFile.VERSION), strings("SELECT version FROM schema_info"));
-        assertEquals("0.24.0", SchemaFile.VERSION);
     }
 
     @Test

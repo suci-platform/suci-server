@@ -287,19 +287,19 @@ public final class Bench {
         long bytes = Files.size(nq);
         LoadReport rep;
         try {
-            LoadOptions opt = new LoadOptions(true, c.workers(), c.indexWorkers(), "512MB", "512MB", "urn:kg:default", "SHELF", null);
+            LoadOptions opt = new LoadOptions(true, c.workers(), c.indexWorkers(), "512MB", "512MB", "urn:kg:default", "DOMAIN", null);
             rep = new BulkLoader(ds, opt).load(nq);
         } finally {
             Files.deleteIfExists(nq);
         }
         long t1 = System.nanoTime();
         try (Connection k = ds.getConnection(); Statement st = k.createStatement()) {
-            // the bulk loader writes SHELF graphs; an Edition's graph belongs to its card, a slice to the Library's KG and the card
-            st.executeUpdate("UPDATE rdf_graphs g SET tier = 'EDITION', card_id = cc.card_id, ltree_path = n.ltree_path FROM catalog_cards cc "
-                    + "JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE g.iri = cc.edition_graph_uri");
+            // the bulk loader writes DOMAIN reference data of the risk KG; an Edition's graph belongs to its card, a slice to the KG and the card
+            st.executeUpdate("UPDATE rdf_graphs g SET iri = cc.edition_graph_uri, tier = 'EDITION', kg_id = NULL, card_id = cc.card_id, ltree_path = n.ltree_path "
+                    + "FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE g.iri = '" + Gen.LOADED + "' || substring(cc.edition_dn FROM 7)");
             st.executeUpdate("UPDATE rdf_graphs g SET iri = 'urn:kg:risk/' || cc.card_id::text, tier = 'DOMAIN', kg_id = (SELECT kg_id FROM domain_kgs WHERE slug = 'risk'), "
                     + "card_id = cc.card_id, ltree_path = n.ltree_path FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id "
-                    + "WHERE substring(cc.edition_dn FROM 7)::bigint % 3 = 0 AND g.iri = 'urn:dn:bench:s' || (substring(cc.edition_dn FROM 7)::bigint / 3)");
+                    + "WHERE substring(cc.edition_dn FROM 7)::bigint % 3 = 0 AND g.iri = '" + Gen.LOADED + "s' || (substring(cc.edition_dn FROM 7)::bigint / 3)");
             st.execute("ANALYZE rdf_graphs");
             st.execute("ANALYZE catalog_cards");
             st.execute("ANALYZE edition_events");

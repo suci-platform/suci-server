@@ -30,6 +30,8 @@ public final class Epochs {
     public static final String KG_ROUTES = "kg-routes";
     /** A model card was written or changed state (Sprint 12): the model gate's cache of APPROVED hashes. */
     public static final String MODELS = "models";
+    /** A Shelf, its versions, its static members or its shares changed (Sprint 13): who sees which Shelf, and what it selects. */
+    public static final String SHELVES = "shelves";
 
     /** The statements a trigger follows. */
     public enum Event {
@@ -72,7 +74,7 @@ public final class Epochs {
     static {
         Map<String, Watch> w = new LinkedHashMap<>();
         for (String t : List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "domain_kgs", "domain_routes",
-                "llm_policies", "ontology_bindings", "model_cards")) {
+                "llm_policies", "ontology_bindings", "model_cards", "shelves", "shelf_versions", "shelf_members", "shelf_shares")) {
             w.put(t, new Watch(ALL, List.of()));
         }
         w.put("access_keys", new Watch(ALL, List.of("principal_id", "expires_at", "revoked_at", "revoked_by")));
@@ -91,6 +93,7 @@ public final class Epochs {
         d.put(LLM_POLICY, set(List.of("llm_policies")));
         d.put(KG_ROUTES, set(List.of("domain_kgs", "domain_routes")));
         d.put(MODELS, set(List.of("model_cards")));
+        d.put(SHELVES, set(List.of("shelves", "shelf_versions", "shelf_members", "shelf_shares")));
         DEPENDS_ON = Collections.unmodifiableMap(d);
     }
 

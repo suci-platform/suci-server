@@ -53,12 +53,16 @@ final class Gen {
     }
 
     /**
-     * Graph {@code g}: the first {@code editions} are the Editions' own graphs, the rest the slices of every third Edition. A slice is loaded
-     * under a plain name (the bulk loader refuses {@code urn:kg:<slug>/<card id>}: only the Dock writes an Edition's slices) and renamed after.
+     * Graph {@code g} as loaded: the first {@code editions} are the Editions' own graphs, the rest the slices of every third Edition. The bulk
+     * loader writes DOMAIN graphs only, so every graph is loaded as reference data of the bench's {@code risk} KG under a plain name (it refuses
+     * {@code urn:kg:<slug>/<card id>}: only the Dock writes an Edition's slices); the bench then makes each one an Edition's graph or slice.
      */
     String graphIri(int g) {
-        return g < editions ? "urn:dn:bench:" + g : "urn:dn:bench:s" + (g - editions);
+        return g < editions ? LOADED + g : LOADED + "s" + (g - editions);
     }
+
+    /** The prefix of every graph as loaded. */
+    static final String LOADED = "urn:kg:risk/bench-";
 
     private SplittableRandom rng(int g) {
         return new SplittableRandom(seed * 0x9E3779B97F4A7C15L + g * 0xBF58476D1CE4E5B9L + 17);

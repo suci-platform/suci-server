@@ -136,14 +136,16 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
     }
 
     /**
-     * Places a DOMAIN or SHELF graph under a Directory node, whose access rules then govern it (an Edition graph is placed by its card).
-     * Creates the graph's row if there is none yet; a graph that is not placed is in no subtree, so no subtree scope reads it.
+     * Places a DOMAIN graph under a Directory node, whose access rules then govern it (an Edition graph is placed by its card). Creates the
+     * graph's row if there is none yet; a graph that is not placed is in no subtree, so no subtree scope reads it. The database derives a
+     * Domain KG's graph's place from its IRI, so the node given here only counts where the KG allows it.
      */
     public static void place(Connection c, Term.Iri graph, GraphTier tier, CallNumber node) throws SQLException {
         if (tier == GraphTier.EDITION) {
             throw new GraphException(GraphException.Kind.INVALID, "An Edition graph is placed by its card, not by hand.");
         }
         reserved(graph.value());
+        refuseShelf(tier);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO rdf_graphs (iri, tier, ltree_path) VALUES (?, ?, ?::ltree) "
                 + "ON CONFLICT (iri) DO UPDATE SET ltree_path = EXCLUDED.ltree_path WHERE rdf_graphs.tier = EXCLUDED.tier RETURNING graph_id")) {
             ps.setString(1, graph.value());
@@ -156,6 +158,16 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
         }
         term(c, graph);
+    }
+
+    /**
+     * Refuses a SHELF graph (Sprint 13): placed at a node, it would be governed by that node's ACL, a grant by placement. A Shelf's graph is
+     * worked out per reader from its member Editions' own graphs, and nothing writes one.
+     */
+    static void refuseShelf(GraphTier tier) {
+        if (tier == GraphTier.SHELF) {
+            throw new GraphException(GraphException.Kind.INVALID, "Shelf graphs are not written: a Shelf's graph is its member Editions' own graphs.");
+        }
     }
 
     /** Graph IRIs Sūci gives its own markers (the default graph, an empty scope); no stored graph may take one. */
@@ -217,6 +229,9 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             throw new GraphException(GraphException.Kind.INVALID, "A graph change has a change id.");
         }
         reserved(graphIri);
+        if (ch instanceof GraphChange.CreateGraph g) {
+            refuseShelf(g.tier());                          // before the claim: a refused change leaves nothing in the outbox
+        }
         Long position = claim(c, ch.changeId(), kind, graphIri, nquads(quads, ch));
         if (position == null) {
             try (PreparedStatement ps = c.prepareStatement("SELECT position FROM graph_outbox WHERE change_id = ?")) {

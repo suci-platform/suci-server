@@ -158,7 +158,7 @@ final class LensWorld implements AutoCloseable {
 
     // ------------------------------------------------------------------------------------------------------------------------- seed
 
-    /** Cards for every volume, KG reference graphs and a Shelf graph. */
+    /** Cards for every volume and KG reference graphs. No Shelf graph: nothing writes one since Sprint 13 (Tier C is per reader). */
     void seed(int cardsPerVolume, int edgesPerGraph) throws Exception {
         for (UUID vol : volumes) {
             for (int k = 0; k < cardsPerVolume; k++) {
@@ -169,12 +169,6 @@ final class LensWorld implements AutoCloseable {
             create(g, GraphTier.DOMAIN, edgesPerGraph * 2);
             referenceGraphs.add(g);
         }
-        try (Connection c = ds.getConnection()) {
-            c.setAutoCommit(false);
-            PgTransactionalWriter.place(c, new Term.Iri("urn:focus:shelf-1"), GraphTier.SHELF, nodes.get(4));
-            c.commit();
-        }
-        create("urn:focus:shelf-1", GraphTier.SHELF, edgesPerGraph);
     }
 
     /** A new Edition of {@code vol}: its card, its graph, often a Domain KG slice and a mentions slice; published or held back. */

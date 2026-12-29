@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.24.0');
+INSERT INTO schema_info (version) VALUES ('0.25.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -265,6 +265,15 @@ INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES
   ('model-validator','Model Validator','PLATFORM',TRUE,'Approves model cards and runs Library Exams; reads no content');
 INSERT INTO role_permissions VALUES ('model-validator','model.approve'),('model-validator','exam.run'),('compliance-officer','exam.run'),
   ('admin','feed.manage');
+-- Shelves (Sprint 13). shelf.create makes a Shelf or a Study Table; shelf.share widens one, and a share to a group, any EDIT grant, or a share
+-- to someone without content.read at the home node is the maker-checker kind shelf.share. Re-homing and publishing a Study Table are the
+-- kinds shelf.rehome and shelf.publish. An agent may own and fill private Study Tables for its sponsor (owner decision 5), so its role
+-- carries shelf.create; the server refuses an agent rules, shares, re-homing and publishing whatever its roles say.
+INSERT INTO permissions VALUES
+  ('shelf.create','CONTENT','Make Shelves and Study Tables'),
+  ('shelf.share','CONTENT','Share Shelves and Study Tables with others');
+INSERT INTO role_permissions VALUES ('reader','shelf.create'),('writer','shelf.create'),('curator','shelf.create'),('curator','shelf.share'),
+  ('agent','shelf.create');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -328,7 +337,8 @@ CREATE TRIGGER role_assignments_scim_alone BEFORE INSERT OR UPDATE ON role_assig
 -- (decision_note says which). FAILED: approved, but applying it failed (failure says why, in one sentence).
 CREATE TABLE admin_changes (
   change_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind              TEXT NOT NULL,                    -- role.assign, acl.change, key.shred, ...; S12: model.card.approve, model.card.retire, feed.webhook.create
+  kind              TEXT NOT NULL,                    -- role.assign, acl.change, key.shred, ...; S12: model.card.approve, model.card.retire, feed.webhook.create;
+                                                      -- S13: shelf.share, shelf.rehome, shelf.publish
   payload           JSONB NOT NULL,
   proposed_by       TEXT NOT NULL REFERENCES principals(principal_id),
   proposed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -410,7 +420,7 @@ CREATE TABLE audit_log (
   at            TIMESTAMPTZ NOT NULL DEFAULT now(),
   principal_id  TEXT NOT NULL,
   on_behalf_of  TEXT,                                 -- an agent's human
-  action        TEXT NOT NULL,
+  action        TEXT NOT NULL,                        -- e.g. acl.change, llm.extract3; S13: shelf.*, llm.model.load
   target        TEXT,                                 -- a Call Number, a role, a change id
   outcome       TEXT NOT NULL CHECK (outcome IN ('ALLOWED','DENIED','FAILED')),
   detail        JSONB,
@@ -1121,6 +1131,10 @@ CREATE TABLE model_cards (
   owner             TEXT NOT NULL,
   monitoring        TEXT NOT NULL,
   human_oversight   TEXT NOT NULL,
+  -- (S13) the languages the model passed its exam in, lower-case two-letter codes; part of the hashed card. Null means not limited, which only
+  -- a card of another kind than LLM may say: Tier 3 holds a passage in any language an LLM card does not list.
+  languages         TEXT[] CONSTRAINT model_cards_languages CHECK (languages IS NULL OR (cardinality(languages) BETWEEN 1 AND 64
+                      AND array_position(languages, NULL) IS NULL AND array_to_string(languages, ',') ~ '^[a-z]{2}(,[a-z]{2})*$')),
   card              JSONB NOT NULL,
   card_sha256       TEXT NOT NULL CHECK (card_sha256 ~ '^[0-9a-f]{64}$'),
   state             TEXT NOT NULL DEFAULT 'DRAFT' CHECK (state IN ('DRAFT','PROPOSED','APPROVED','RETIRED')),
@@ -1138,7 +1152,8 @@ CREATE TABLE model_cards (
   CHECK ((state IN ('PROPOSED','APPROVED')) <= (proposed_at IS NOT NULL AND proposed_by IS NOT NULL)),
   CHECK ((state = 'APPROVED') <= (approved_at IS NOT NULL AND approved_by IS NOT NULL AND approve_change_id IS NOT NULL)),
   CHECK ((state = 'RETIRED') = (retired_at IS NOT NULL)),
-  CHECK (approved_by IS NULL OR approved_by <> proposed_by));   -- four eyes (admin_changes also counts an agent and its sponsor as one)
+  CHECK (approved_by IS NULL OR approved_by <> proposed_by),    -- four eyes (admin_changes also counts an agent and its sponsor as one)
+  CONSTRAINT model_cards_llm_languages CHECK (kind <> 'LLM' OR languages IS NOT NULL));
 -- the gate's question: is there an APPROVED card for this hash
 CREATE INDEX model_cards_approved ON model_cards (model_sha256) WHERE state = 'APPROVED';
 CREATE UNIQUE INDEX model_cards_sha ON model_cards (card_sha256);
@@ -1437,23 +1452,7 @@ END $$;
 CREATE TRIGGER exam_runs_finish_once BEFORE UPDATE OR DELETE ON exam_runs FOR EACH ROW EXECUTE FUNCTION exam_runs_finish_once();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
--- Shelves, Shelf members, ontology bindings: bitemporal, for the Time Machine
-CREATE TABLE shelves (
-  shelf_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  name          TEXT NOT NULL,
-  owner         TEXT NOT NULL,
-  kind          TEXT NOT NULL CHECK (kind IN ('SHELF','READING_ROOM','STUDY_TABLE','EXAM_ROOM')),
-  definition    JSONB NOT NULL DEFAULT '{}',          -- members by node, by rule or by ontology; the ontology lens (F-SHELF-02)
-  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
-  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ);
-
-CREATE TABLE shelf_members (
-  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
-  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
-  pinned_card   UUID REFERENCES catalog_cards(card_id), -- null: follow the current Edition
-  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
-  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
-  PRIMARY KEY (shelf_id, node_id, tx_from));
+-- Ontologies and their bindings: bitemporal, for the Time Machine. (Shelves, Sprint 13, come after the graph tables.)
 
 -- Ontology Editions (F-ONT, Sprint 7): one published version of an ontology, as the compiler bundled it (suci-ontology-bundle/1): the
 -- LinkML source and the OWL and SHACL compiled from it (Turtle), each with its SHA-256, and a manifest signed with the node's Edition key
@@ -1568,7 +1567,7 @@ CREATE TABLE rdf_graphs (
 CREATE INDEX rdf_graphs_path_gist ON rdf_graphs USING GIST (ltree_path);
 CREATE INDEX rdf_graphs_card ON rdf_graphs (card_id) WHERE card_id IS NOT NULL;   -- an Edition's graph, when it is shredded or rebuilt
 -- Sprint 9: a DOMAIN graph belongs to a Domain KG (kg_id). Each tier's shape:
---   EDITION: a card, no KG.  SHELF: no card, no KG.
+--   EDITION: a card, no KG.  SHELF: no card, no KG (until Sprint 13: see rdf_graphs_shelf_place).
 --   DOMAIN:  a KG, and either a card (a slice of that Edition) or none (reference data, governed by the KG's node). Tier 2's mention
 --            slices (urn:kg:mentions/<cardId>) are DOMAIN graphs of no KG, always with their card.
 ALTER TABLE rdf_graphs
@@ -1626,6 +1625,40 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER rdf_graphs_domain_place BEFORE INSERT ON rdf_graphs FOR EACH ROW EXECUTE FUNCTION rdf_graphs_domain_place();
+
+-- SHELF graphs (Sprint 13). A graph is governed by the ACL of the node it is placed at, so a SHELF graph placed by hand would be a grant by
+-- placement. A SHELF graph is now one member Edition's part of a Shelf, urn:focus:<shelf id>/<card id>: its card and its place (the Edition's
+-- Volume) are derived here from its IRI, never taken from the writer, on insert and on every update (a move re-derives the same path). The
+-- transactional writer and the bulk loader refuse SHELF graphs, and S13 writes none: Tier C is worked out per reader from the member Editions'
+-- own graphs.
+ALTER TABLE rdf_graphs DROP CONSTRAINT rdf_graphs_shelf,
+  ADD CONSTRAINT rdf_graphs_shelf CHECK (tier <> 'SHELF' OR (card_id IS NOT NULL AND kg_id IS NULL
+    AND iri ~ '^urn:focus:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'));
+CREATE FUNCTION rdf_graphs_shelf_place() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE parts TEXT[]; held TEXT;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    SELECT tier INTO held FROM rdf_graphs WHERE iri = NEW.iri;
+    IF held IS NOT NULL AND held <> 'SHELF' THEN
+      RAISE EXCEPTION 'suci: the graph % is a % graph, not a SHELF one', NEW.iri, held USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  parts := regexp_match(NEW.iri, '^urn:focus:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$');
+  IF parts IS NULL THEN
+    RAISE EXCEPTION 'suci: a Shelf graph is named urn:focus:<shelf id>/<card id>, not %', NEW.iri USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM shelves WHERE shelf_id = parts[1]::uuid) THEN
+    RAISE EXCEPTION 'suci: there is no shelf % for the graph %', parts[1], NEW.iri USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.card_id := parts[2]::uuid;
+  NEW.kg_id := NULL;
+  SELECT n.ltree_path INTO NEW.ltree_path FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE cc.card_id = NEW.card_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'suci: there is no Edition % for the graph %', parts[2], NEW.iri USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER rdf_graphs_shelf_place BEFORE INSERT OR UPDATE ON rdf_graphs FOR EACH ROW WHEN (NEW.tier = 'SHELF') EXECUTE FUNCTION rdf_graphs_shelf_place();
 
 -- The statements. Edition graphs are written once; domain and Shelf graphs keep history (tx_from/tx_to) for as-of reads.
 CREATE TABLE rdf_quads (
@@ -1778,6 +1811,180 @@ END $$;
 CREATE TRIGGER ontology_bindings_close_only BEFORE UPDATE OR DELETE ON ontology_bindings FOR EACH ROW EXECUTE FUNCTION ontology_bindings_only_close();
 CREATE TRIGGER ontology_bindings_no_truncate BEFORE TRUNCATE ON ontology_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER hold_shelf_no_truncate BEFORE TRUNCATE ON hold_shelf FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Shelves (Sprint 13, F-SHELF): a Shelf selects Volumes, by hand (STATIC), by a rule (DYNAMIC) or both (HYBRID: rule and INCLUDE, minus
+-- EXCLUDE); a Study Table is a person's own static Shelf that expires. A Shelf is a selector, never a grant: what a reader gets from it is
+-- always the reader's own scope intersected with its membership, worked out per reader (suci-shelves), so no table here holds a count, a
+-- total or anything else about members a reader might not see. Versions, members and shares are bitemporal and only ever closed; matches
+-- are ids only and never change, since an Edition's content and a version's rule never do. The epoch shelves follows the four tables that
+-- say who sees what (Epochs.java).
+
+-- A Shelf's identity, never updated. A homed Shelf (SHELF) lives at a Library or a Wing, whose content.read sees it; a Study Table may have
+-- no home (personal). READING_ROOM and EXAM_ROOM stay in the vocabulary, but the API refuses them in S13. Re-homing a Shelf and publishing a
+-- Study Table (the maker-checker kinds shelf.rehome and shelf.publish) make a new Shelf that names the one it replaces, which is retired:
+-- so who could see what, as of any time, is the old row's answer and never rewritten.
+CREATE TABLE shelves (
+  shelf_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind          TEXT NOT NULL CHECK (kind IN ('SHELF','STUDY_TABLE','READING_ROOM','EXAM_ROOM')),
+  home_node_id  UUID REFERENCES library_nodes(node_id),
+  owner         TEXT NOT NULL REFERENCES principals(principal_id),
+  created_by    TEXT NOT NULL REFERENCES principals(principal_id),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  replaces      UUID REFERENCES shelves(shelf_id),
+  CONSTRAINT shelves_homed CHECK (kind = 'STUDY_TABLE' OR home_node_id IS NOT NULL),
+  CONSTRAINT shelves_replaces CHECK (replaces IS NULL OR replaces <> shelf_id));
+CREATE INDEX shelves_home ON shelves (home_node_id) WHERE home_node_id IS NOT NULL;
+CREATE INDEX shelves_owner ON shelves (owner);
+CREATE UNIQUE INDEX shelves_replaced_once ON shelves (replaces) WHERE replaces IS NOT NULL;
+CREATE FUNCTION shelves_home_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NEW.home_node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM library_nodes WHERE node_id = NEW.home_node_id AND node_type IN ('LIBRARY','WING')) THEN
+    RAISE EXCEPTION 'suci: a Shelf''s home is a Library or a Wing' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER shelves_home_check BEFORE INSERT ON shelves FOR EACH ROW EXECUTE FUNCTION shelves_home_check();
+CREATE TRIGGER shelves_append_only BEFORE UPDATE OR DELETE ON shelves FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER shelves_no_truncate BEFORE TRUNCATE ON shelves FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- What a Shelf is at a version: its name, its mode and its rule (a closed JSON tree, compiled by RuleSql; rule_sha256 the SHA-256 of its
+-- canonical JSON), compiled_for the ontology Edition IRIs its type atoms were expanded against. A rule change writes a PENDING version (and its
+-- shelf.backfill work) in one transaction; the backfill's last transaction closes the ACTIVE row and makes the PENDING one ACTIVE. A state
+-- change is a closed row and a new one, never an update. At most one ACTIVE and one PENDING version per Shelf. A Study Table is static and
+-- expires (30 days by default, at most 90 from when its version is written); at expiry its version closes and its shares end, nothing is
+-- deleted. A retired Shelf is one with no open version.
+CREATE TABLE shelf_versions (
+  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
+  version       INT NOT NULL CHECK (version > 0),
+  name          TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  description   TEXT CHECK (length(description) <= 4000),
+  mode          TEXT NOT NULL CHECK (mode IN ('STATIC','DYNAMIC','HYBRID')),
+  rule          JSONB,
+  rule_sha256   TEXT CHECK (rule_sha256 ~ '^[0-9a-f]{64}$'),
+  compiled_for  TEXT[] NOT NULL DEFAULT '{}',
+  expires_at    TIMESTAMPTZ,
+  state         TEXT NOT NULL CHECK (state IN ('PENDING','ACTIVE','SUPERSEDED','ABANDONED')),
+  active_from   TIMESTAMPTZ,
+  created_by    TEXT NOT NULL REFERENCES principals(principal_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  PRIMARY KEY (shelf_id, version, tx_from),
+  CONSTRAINT shelf_versions_rule CHECK ((mode = 'STATIC') = (rule IS NULL) AND (rule IS NULL) = (rule_sha256 IS NULL)),
+  CONSTRAINT shelf_versions_active CHECK ((state = 'ACTIVE') <= (active_from IS NOT NULL)),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX shelf_versions_current ON shelf_versions (shelf_id, version) WHERE tx_to IS NULL;
+CREATE UNIQUE INDEX shelf_versions_one_active ON shelf_versions (shelf_id) WHERE state = 'ACTIVE' AND tx_to IS NULL;
+CREATE UNIQUE INDEX shelf_versions_one_pending ON shelf_versions (shelf_id) WHERE state = 'PENDING' AND tx_to IS NULL;
+CREATE FUNCTION shelf_versions_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE k TEXT;
+BEGIN
+  SELECT kind INTO k FROM shelves WHERE shelf_id = NEW.shelf_id;
+  IF k = 'STUDY_TABLE' AND (NEW.mode <> 'STATIC' OR NEW.expires_at IS NULL) THEN
+    RAISE EXCEPTION 'suci: a Study Table is static and has an expiry' USING ERRCODE = 'check_violation';
+  END IF;
+  IF k = 'STUDY_TABLE' AND NEW.expires_at > NEW.tx_from + interval '90 days' THEN
+    RAISE EXCEPTION 'suci: a Study Table expires within 90 days' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER shelf_versions_check BEFORE INSERT ON shelf_versions FOR EACH ROW EXECUTE FUNCTION shelf_versions_check();
+CREATE TRIGGER shelf_versions_close_only BEFORE UPDATE OR DELETE ON shelf_versions FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER shelf_versions_no_truncate BEFORE TRUNCATE ON shelf_versions FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The static node list: a Volume, or a Stack or Wing standing for its subtree, included or excluded (EXCLUDE beats a rule and an INCLUDE). A
+-- pin names one Edition of the Volume itself; it shows only to a reader who may read that Edition (it is their current one, or they may read
+-- history), so a pin never widens.
+CREATE TABLE shelf_members (
+  member_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  effect        TEXT NOT NULL CHECK (effect IN ('INCLUDE','EXCLUDE')),
+  pinned_card   UUID REFERENCES catalog_cards(card_id),
+  added_by      TEXT NOT NULL REFERENCES principals(principal_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  CONSTRAINT shelf_members_pin CHECK (pinned_card IS NULL OR effect = 'INCLUDE'),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX shelf_members_shelf ON shelf_members (shelf_id, node_id) WHERE tx_to IS NULL;
+CREATE INDEX shelf_members_node ON shelf_members (node_id);
+CREATE FUNCTION shelf_members_pin_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NEW.pinned_card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM catalog_cards WHERE card_id = NEW.pinned_card AND volume_node_id = NEW.node_id) THEN
+    RAISE EXCEPTION 'suci: a pin names an Edition of the Volume itself' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER shelf_members_pin_check BEFORE INSERT ON shelf_members FOR EACH ROW EXECUTE FUNCTION shelf_members_pin_check();
+CREATE TRIGGER shelf_members_close_only BEFORE UPDATE OR DELETE ON shelf_members FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER shelf_members_no_truncate BEFORE TRUNCATE ON shelf_members FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A rule version's under roots, for routing: the matcher finds the versions whose roots cover a card's Volume through the GiST index. Kept at
+-- the roots' current paths by a move (PgStacks), as rdf_graphs is.
+CREATE TABLE shelf_rule_roots (
+  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
+  version       INT NOT NULL,
+  root_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
+  root_path     ltree NOT NULL,
+  PRIMARY KEY (shelf_id, version, root_node_id));
+CREATE INDEX shelf_rule_roots_path ON shelf_rule_roots USING GIST (root_path);
+
+-- Positive matches of a rule version, ids only: an Edition matches or not by its own immutable content and the pinned ontology, so a match
+-- never changes. Whether a reader sees it is decided at read time (the Edition the reader sees, and the reader's scope). A shred deletes the
+-- card's matches: a kept one would answer "was it on this shelf?" about shredded content.
+CREATE TABLE shelf_matches (
+  shelf_id        UUID NOT NULL REFERENCES shelves(shelf_id),
+  version         INT NOT NULL,
+  card_id         UUID NOT NULL REFERENCES catalog_cards(card_id),
+  volume_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
+  matched_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (shelf_id, version, card_id));
+CREATE INDEX shelf_matches_card ON shelf_matches (card_id);
+
+-- The Volumes with at least one matching card, by path, for reads that start from the reader's side: the reader's allowed-minus-denied
+-- subtrees are ranges of path_ord, so hidden Volumes cost nothing. Kept at the Volumes' current paths by a move (PgStacks).
+CREATE TABLE shelf_volume_index (
+  shelf_id        UUID NOT NULL REFERENCES shelves(shelf_id),
+  version         INT NOT NULL,
+  path_ord        ltree NOT NULL,
+  volume_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
+  PRIMARY KEY (shelf_id, version, path_ord));
+CREATE INDEX shelf_volume_index_volume ON shelf_volume_index (volume_node_id);
+
+-- A rule version's backfill: card_no in (cursor_card_no, upper_card_no], a batch a transaction, each checked against its claim's fencing token;
+-- it resumes from the cursor after a crash. ABANDONED: the rule changed again before it finished.
+CREATE TABLE shelf_backfills (
+  shelf_id        UUID NOT NULL REFERENCES shelves(shelf_id),
+  version         INT NOT NULL,
+  cursor_card_no  BIGINT NOT NULL DEFAULT 0 CHECK (cursor_card_no >= 0),
+  upper_card_no   BIGINT NOT NULL CHECK (upper_card_no >= 0),
+  state           TEXT NOT NULL DEFAULT 'RUNNING' CHECK (state IN ('RUNNING','DONE','ABANDONED')),
+  fencing         BIGINT,
+  started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at     TIMESTAMPTZ,
+  PRIMARY KEY (shelf_id, version),
+  CHECK (cursor_card_no <= upper_card_no),
+  CHECK ((state = 'RUNNING') = (finished_at IS NULL)));
+
+-- Who else sees a Shelf (VIEW) or edits it (EDIT): a person, an agent or a group. Direct and audited for an owner's person-to-person VIEW
+-- share of a Study Table inside its home Wing; otherwise through the maker-checker kind shelf.share (change_id). Revoking closes the row.
+CREATE TABLE shelf_shares (
+  shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  role          TEXT NOT NULL CHECK (role IN ('VIEW','EDIT')),
+  shared_by     TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  PRIMARY KEY (shelf_id, principal_id, tx_from),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX shelf_shares_current ON shelf_shares (shelf_id, principal_id) WHERE tx_to IS NULL;
+CREATE INDEX shelf_shares_principal ON shelf_shares (principal_id) WHERE tx_to IS NULL;
+CREATE TRIGGER shelf_shares_close_only BEFORE UPDATE OR DELETE ON shelf_shares FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER shelf_shares_no_truncate BEFORE TRUNCATE ON shelf_shares FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- The change feed (Sprint 12, F-EVT-01): what the feed needs beside publication_log. The scope rule, the cursor and the event ids are the
@@ -1936,7 +2143,8 @@ CREATE TABLE cluster_leases (
 -- Shared work: claimed with SELECT ... FOR UPDATE SKIP LOCKED; a dead node's claims expire and return to the queue
 CREATE TABLE work_queue (
   work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep
+  kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep; S13: shelf.backfill,
+                                                     -- shelf.expire, tier3.reextract
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),
@@ -1970,7 +2178,7 @@ CREATE TABLE idempotency_keys (
 CREATE TABLE cache_epochs (
   cache_name     TEXT PRIMARY KEY,                   -- see Epochs.java: one map of every epoch and the tables it follows
   epoch          BIGINT NOT NULL DEFAULT 1);
-INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models');
+INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models'), ('shelves');
 
 -- Bumps an epoch once per transaction (a SCIM bulk change of a thousand statements updates the row once) and announces it on suci_epoch at
 -- commit. The row lock is held until the transaction ends, so changes that bump the same epoch commit one after another (LIMITS.md).
@@ -2021,7 +2229,11 @@ BEGIN
       ('llm_policies',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''llm-policy'''),
       ('ontology_bindings',   'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''ontology'''),
       ('ontology_editions',   'INSERT', '''ontology'''),
-      ('model_cards',         'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''models''')) AS x(tbl, events, epochs) LOOP
+      ('model_cards',         'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''models'''),
+      ('shelves',             'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
+      ('shelf_versions',      'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
+      ('shelf_members',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
+      ('shelf_shares',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves''')) AS x(tbl, events, epochs) LOOP
     EXECUTE format('CREATE TRIGGER %I AFTER %s ON %I FOR EACH STATEMENT EXECUTE FUNCTION epochs_bump(%s)',
                    t.tbl || '_epochs', t.events, t.tbl, t.epochs);
   END LOOP;

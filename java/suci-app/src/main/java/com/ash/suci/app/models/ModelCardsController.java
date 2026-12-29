@@ -165,14 +165,18 @@ public class ModelCardsController {
             String card = doc.canonical(latest + 1);
             UUID id = UUID.randomUUID();
             CardChanges.exec(c, "INSERT INTO model_cards (model_card_id, model, version, kind, lock_entry, lock_entry_sha256, model_sha256, intended_use, "
-                    + "out_of_scope_use, limits, training_data, risk_tier, owner, monitoring, human_oversight, card, card_sha256, created_by) "
-                    + "VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)", id, doc.model(), latest + 1, doc.kind(),
+                    + "out_of_scope_use, limits, training_data, risk_tier, owner, monitoring, human_oversight, languages, card, card_sha256, created_by) "
+                    + "VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)", id, doc.model(), latest + 1, doc.kind(),
                     doc.lockEntryJson(), doc.lockEntrySha256(), doc.modelSha256(), doc.intendedUse(), doc.outOfScopeUse(), doc.limits(), doc.trainingData(),
-                    doc.riskTier(), doc.owner(), doc.monitoring(), doc.humanOversight(), card, Hashes.sha256(card), who);
+                    doc.riskTier(), doc.owner(), doc.monitoring(), doc.humanOversight(), languages(c, doc.languages()), card, Hashes.sha256(card), who);
             return view(c, id);
         });
         audit.record(who, "model.card.create", doc.model() + " " + out.get("version"), "ALLOWED", false);
         return ResponseEntity.status(HttpStatus.CREATED).body(out);
+    }
+
+    private static java.sql.Array languages(Connection c, List<String> languages) throws SQLException {
+        return languages == null ? null : c.createArrayOf("text", languages.toArray());
     }
 
     private CardDocument document(JsonNode body) {

@@ -108,16 +108,22 @@ class LensHiddenEdgesTimingTest {
                 term(terms, "urn:h:o" + k);
             }
             pg.getCopyAPI().copyIn("COPY rdf_terms (term_id, kind, lexical, term_hash) FROM STDIN (FORMAT csv)", new StringReader(terms.toString()));
-            StringBuilder graphs = new StringBuilder("urn:focus:open,SHELF," + open.ltree() + "\n");
-            for (int g = 0; g < 4; g++) {
-                graphs.append("urn:focus:closed").append(g).append(",SHELF,").append(closed.ltree()).append('\n');
+            // reference data of a Domain KG at each Wing: the database places a DOMAIN graph at its KG's node (a SHELF graph can no longer be
+            // placed by hand, Sprint 13)
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) SELECT lower(display_name), 'urn:kg:' || lower(display_name), "
+                        + "display_name, node_id, 'test' FROM library_nodes WHERE node_type = 'WING'");
             }
-            pg.getCopyAPI().copyIn("COPY rdf_graphs (iri, tier, ltree_path) FROM STDIN (FORMAT csv)", new StringReader(graphs.toString()));
+            StringBuilder graphs = new StringBuilder("urn:kg:open/g,DOMAIN\n");
+            for (int g = 0; g < 4; g++) {
+                graphs.append("urn:kg:closed/g").append(g).append(",DOMAIN\n");
+            }
+            pg.getCopyAPI().copyIn("COPY rdf_graphs (iri, tier) FROM STDIN (FORMAT csv)", new StringReader(graphs.toString()));
             long openId = 0;
             long[] closedId = new long[4];
             try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT iri, graph_id FROM rdf_graphs")) {
                 while (rs.next()) {
-                    if (rs.getString(1).equals("urn:focus:open")) {
+                    if (rs.getString(1).equals("urn:kg:open/g")) {
                         openId = rs.getLong(2);
                     } else {
                         closedId[rs.getString(1).charAt(rs.getString(1).length() - 1) - '0'] = rs.getLong(2);

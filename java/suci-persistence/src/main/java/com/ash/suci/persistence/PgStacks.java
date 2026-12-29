@@ -318,7 +318,10 @@ public final class PgStacks {
                     roles = ps.executeUpdate();
                 }
                 for (String table : List.of("key_rings SET scope_path = " + rebased("scope_path") + " WHERE scope_path <@ ?::ltree",
-                        "rdf_graphs SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree")) {
+                        "rdf_graphs SET ltree_path = " + rebased("ltree_path") + " WHERE ltree_path <@ ?::ltree",
+                        // a Shelf's routing roots and its Volumes by path follow the move, as graphs do (a rule's under is by node)
+                        "shelf_rule_roots SET root_path = " + rebased("root_path") + " WHERE root_path <@ ?::ltree",
+                        "shelf_volume_index SET path_ord = " + rebased("path_ord") + " WHERE path_ord <@ ?::ltree")) {
                     try (PreparedStatement ps = c.prepareStatement("UPDATE " + table)) {
                         bind(ps, node.depth(), to.ltree(), to.ltree(), node.depth(), node.ltree());
                         ps.executeUpdate();

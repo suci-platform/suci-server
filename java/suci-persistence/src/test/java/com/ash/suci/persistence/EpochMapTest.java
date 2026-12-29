@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 class EpochMapTest {
 
     static TestDatabase db;
+    static final String SHELF = "5e1f0000-0000-4000-8000-000000000001";
 
     @BeforeAll
     static void build() throws SQLException {
@@ -55,6 +56,7 @@ class EpochMapTest {
             st.execute("INSERT INTO access_keys (key_id, principal_id, secret_sha256, label, created_by, expires_at) VALUES ('ak_0123456789abcdef', 'a1', "
                     + "repeat('a', 64), 'k', 'u1', now() + interval '1 day')");
             st.execute("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) SELECT 'risk', 'urn:kg:risk', 'Risk', node_id, 'u1' FROM library_nodes");
+            st.execute("INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT '" + SHELF + "', 'SHELF', node_id, 'u1', 'u1' FROM library_nodes");
         }
     }
 
@@ -165,6 +167,12 @@ class EpochMapTest {
         change.put("model_cards", "INSERT INTO model_cards (model, version, kind, lock_entry, lock_entry_sha256, intended_use, out_of_scope_use, "
                 + "limits, training_data, risk_tier, owner, monitoring, human_oversight, card, card_sha256, created_by) VALUES ('m', 1, 'EMBED', '{}', "
                 + "repeat('a', 64), 'i', 'o', 'l', 't', 'LOW', 'u1', 'm', 'h', '{}', repeat('b', 64), 'u1')");
+        change.put("shelves", "INSERT INTO shelves (kind, owner, created_by) VALUES ('STUDY_TABLE', 'u1', 'u1')");
+        change.put("shelf_versions", "INSERT INTO shelf_versions (shelf_id, version, name, mode, state, active_from, created_by) "
+                + "SELECT shelf_id, 1, 'S', 'STATIC', 'ACTIVE', now(), 'u1' FROM shelves WHERE shelf_id = '" + SHELF + "'");
+        change.put("shelf_members", "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by) SELECT '" + SHELF + "', node_id, 'INCLUDE', 'u1' "
+                + "FROM library_nodes WHERE call_number = 'o=Bank'");
+        change.put("shelf_shares", "INSERT INTO shelf_shares (shelf_id, principal_id, role, shared_by) VALUES ('" + SHELF + "', 'u2', 'VIEW', 'u1')");
         assertEquals(Epochs.WATCH.keySet(), change.keySet(), "a change for every watched table");
         for (Map.Entry<String, String> e : change.entrySet()) {
             try (Connection c = db.ds.getConnection()) {

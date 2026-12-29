@@ -26,6 +26,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.io.StringReader;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -111,15 +112,27 @@ class LensScaleTest {
                 term(terms, "urn:s:p" + p);
             }
             pg.getCopyAPI().copyIn("COPY rdf_terms (term_id, kind, lexical, term_hash) FROM STDIN (FORMAT csv)", new StringReader(terms.toString()));
+            // reference data of a Domain KG at each Stack: the database places a DOMAIN graph at its KG's node (a SHELF graph can no longer be
+            // placed by hand, Sprint 13)
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) "
+                    + "SELECT ?, 'urn:kg:' || ?, ?, node_id, 'test' FROM library_nodes WHERE ltree_path = ?::ltree")) {
+                for (int k = 0; k < stacks.size(); k++) {
+                    ps.setString(1, "s" + k);
+                    ps.setString(2, "s" + k);
+                    ps.setString(3, "s" + k);
+                    ps.setString(4, stacks.get(k).ltree());
+                    ps.executeUpdate();
+                }
+            }
             StringBuilder graphs = new StringBuilder();
             for (int g = 0; g < GRAPHS; g++) {
-                graphs.append("urn:focus:g").append(g).append(",SHELF,").append(stacks.get(g % stacks.size()).ltree()).append('\n');
+                graphs.append("urn:kg:s").append(g % stacks.size()).append("/g").append(g).append(",DOMAIN\n");
             }
-            pg.getCopyAPI().copyIn("COPY rdf_graphs (iri, tier, ltree_path) FROM STDIN (FORMAT csv)", new StringReader(graphs.toString()));
+            pg.getCopyAPI().copyIn("COPY rdf_graphs (iri, tier) FROM STDIN (FORMAT csv)", new StringReader(graphs.toString()));
             long[] gid = new long[GRAPHS];
             try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT iri, graph_id FROM rdf_graphs")) {
                 while (rs.next()) {
-                    gid[Integer.parseInt(rs.getString(1).substring("urn:focus:g".length()))] = rs.getLong(2);
+                    gid[Integer.parseInt(rs.getString(1).substring(rs.getString(1).indexOf("/g") + 2))] = rs.getLong(2);
                 }
             }
             Set<String> seen = new HashSet<>();

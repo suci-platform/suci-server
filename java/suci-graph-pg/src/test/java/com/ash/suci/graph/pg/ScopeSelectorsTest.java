@@ -34,8 +34,8 @@ class ScopeSelectorsTest {
     static final CallNumber BANK = CallNumber.parse("o=Bank"), RISK = CallNumber.parse("ou=Risk,o=Bank"), OPS = CallNumber.parse("ou=Ops,o=Bank");
     static final Term.Iri ALPHA = new Term.Iri("urn:kg:alpha"), BETA = new Term.Iri("urn:kg:beta");
     static GraphTestDatabase db;
-    static String edition, hiddenEdition, alphaSlice, betaSlice, mentions, hiddenSlice, hiddenMentions;
-    static final String ALPHA_REF = "urn:kg:alpha/reference", SHELF = "urn:focus:selectors";
+    static String edition, hiddenEdition, alphaSlice, betaSlice, mentions, hiddenSlice, hiddenMentions, SHELF;
+    static final String ALPHA_REF = "urn:kg:alpha/reference", SHELF_ID = "5e1f0000-0000-4000-8000-0000000000aa";
 
     @BeforeAll
     static void build() throws SQLException {
@@ -57,6 +57,7 @@ class ScopeSelectorsTest {
         mentions = "urn:kg:mentions/" + shown.cardId;
         hiddenSlice = "urn:kg:alpha/" + notYet.cardId;
         hiddenMentions = "urn:kg:mentions/" + notYet.cardId;
+        SHELF = "urn:focus:" + SHELF_ID + "/" + shown.cardId;
         PgTransactionalWriter writer = new PgTransactionalWriter(db.ds);
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
@@ -68,8 +69,13 @@ class ScopeSelectorsTest {
             for (String g : List.of(alphaSlice, betaSlice, mentions, hiddenSlice, hiddenMentions, ALPHA_REF)) {
                 writer.apply(c, List.of(new GraphChange.CreateGraph("d-" + g, new Term.Iri(g), GraphTier.DOMAIN, List.of(stmt(g)))));
             }
-            PgTransactionalWriter.place(c, new Term.Iri(SHELF), GraphTier.SHELF, RISK);
-            writer.apply(c, List.of(new GraphChange.CreateGraph("s", new Term.Iri(SHELF), GraphTier.SHELF, List.of(stmt(SHELF)))));
+            // no writer makes a Shelf graph (Sprint 13); the database places one at its member Edition's Volume, whatever the row says
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO principals (principal_id, kind, display_name) VALUES ('test', 'USER', 'Test')");
+                st.execute("INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT '" + SHELF_ID + "', 'SHELF', node_id, 'test', 'test' "
+                        + "FROM library_nodes WHERE call_number = '" + RISK + "'");
+                st.execute("INSERT INTO rdf_graphs (iri, tier, ltree_path) VALUES ('" + SHELF + "', 'SHELF', '" + OPS.ltree() + "')");
+            }
             c.commit();
         }
     }
