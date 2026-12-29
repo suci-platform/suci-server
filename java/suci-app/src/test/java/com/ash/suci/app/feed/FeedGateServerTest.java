@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.ash.suci.app.DropDatabaseAfterClose;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -27,8 +28,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestExecutionListeners;
 
 /**
  * The feed's gate items (S12 §6 item 4) at small scale, and its leakage: no event is lost when commits come out of position order; a consumer
@@ -38,6 +41,9 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "SUCI_TEST_DB_URL", matches = ".+")
+// its database is dropped after its server has stopped, never beside it (the teardown flake, S13 §0): DropDatabaseAfterClose says why
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestExecutionListeners(listeners = DropDatabaseAfterClose.class, mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
 class FeedGateServerTest extends FeedTestBase {
 
     static final String ONTOLOGY = "ontology.published";
@@ -125,7 +131,10 @@ class FeedGateServerTest extends FeedTestBase {
             });
             seen.addAll(rest.events());
         } finally {
+            // the consumer stops and every writer has given its connection back before the test ends, whatever failed
+            writing.set(false);
             pool.shutdownNow();
+            assertTrue(pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS), "the writers and the consumer stopped");
         }
         Set<String> got = subjects(seen, "ooo-");
         assertTrue(got.containsAll(committed), "lost: " + diff(committed, got));
