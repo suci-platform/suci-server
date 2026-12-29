@@ -38,6 +38,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * graph:                           # optional; default: the graph in PostgreSQL
  *   provider: neo4j                 # postgres (built in) | neo4j | neptune | a SPARQL store | ... (plugins)
  *   plugins-dir: /opt/suci/plugins  # one folder per plugin: its jar and its libraries
+ *   plugin-sha256: 3f9a...          # optional: only the plugin with this digest is loaded (Sprint 12)
  *   options:                        # the provider's own settings (checked by the provider)
  *     endpoint: https://...:8182
  * </pre>
@@ -91,19 +92,32 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
     }
 
     /** The graph store (ADR-020): a provider name and its own options, which the provider checks against its declared settings. */
-    public record Graph(String provider, String pluginsDir, Map<String, String> options) {
+    public record Graph(String provider, String pluginsDir, String pluginSha256, Map<String, String> options) {
         public static final String DEFAULT_PROVIDER = "postgres";
 
+        /**
+         * {@code pluginSha256} (Sprint 12, {@code graph.plugin-sha256}): the digest of the one plugin the server may load from
+         * {@code plugins-dir} (GraphProviders.pluginSha256); null loads any plugin there.
+         */
         public Graph {
             require(provider != null && provider.matches("[a-z][a-z0-9-]*"), "graph.provider must be a lower-case name: " + provider);
             require(pluginsDir == null || java.nio.file.Path.of(pluginsDir).isAbsolute(), "graph.plugins-dir must be an absolute path: " + pluginsDir);
+            pluginSha256 = pluginSha256 == null || pluginSha256.isBlank() ? null : pluginSha256.trim().toLowerCase(java.util.Locale.ROOT);
+            require(pluginSha256 == null || pluginSha256.matches("[0-9a-f]{64}"), "graph.plugin-sha256 must be 64 hexadecimal characters");
+            require(pluginSha256 == null || pluginsDir != null, "graph.plugin-sha256 needs graph.plugins-dir");
             options = Map.copyOf(options);
+        }
+
+        /** The form before Sprint 12: no plugin pinned. */
+        public Graph(String provider, String pluginsDir, Map<String, String> options) {
+            this(provider, pluginsDir, null, options);
         }
 
         /** Never shows option values: they may hold credentials. */
         @Override
         public String toString() {
-            return "Graph[provider=" + provider + ", pluginsDir=" + pluginsDir + ", options=" + new TreeSet<>(options.keySet()) + "]";
+            return "Graph[provider=" + provider + ", pluginsDir=" + pluginsDir + ", pluginSha256=" + pluginSha256 + ", options="
+                    + new TreeSet<>(options.keySet()) + "]";
         }
     }
 
@@ -189,13 +203,14 @@ public record SuciConfig(Node node, Database database, Lake lake, Cluster cluste
         if (!root.containsKey("graph")) {
             return new Graph(Graph.DEFAULT_PROVIDER, null, Map.of());
         }
-        Map<String, Object> g = section(root, "graph", Set.of("provider", "plugins-dir", "options"));
+        Map<String, Object> g = section(root, "graph", Set.of("provider", "plugins-dir", "plugin-sha256", "options"));
         Map<String, String> options = new LinkedHashMap<>();
         if (g.get("options") != null) {
             map(g.get("options"), "graph.options").forEach((k, v) -> options.put(k, str(Map.of("x", v), "graph.options." + k, null, view, "x")));
         }
         String dir = g.get("plugins-dir") == null ? null : str(g, "graph.plugins-dir", null, view);
-        return new Graph(str(g, "graph.provider", Graph.DEFAULT_PROVIDER, view), dir, options);
+        String sha = g.get("plugin-sha256") == null ? null : str(g, "graph.plugin-sha256", null, view);
+        return new Graph(str(g, "graph.provider", Graph.DEFAULT_PROVIDER, view), dir, sha, options);
     }
 
     private static Map<String, Object> section(Map<String, Object> root, String name, Set<String> keys) {

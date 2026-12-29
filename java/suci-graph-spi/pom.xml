@@ -9,5 +9,7 @@
   <dependencies>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
+    <!-- tests only: a plugin that carries its own copy of a Netty class the server also has must still load (GraphPluginIsolationTest) -->
+    <dependency><groupId>io.netty</groupId><artifactId>netty-common</artifactId><version>4.1.138.Final</version><scope>test</scope></dependency>
   </dependencies>
 </project>

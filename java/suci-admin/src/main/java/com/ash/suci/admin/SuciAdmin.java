@@ -56,6 +56,7 @@ public final class SuciAdmin {
               graph load FILE.nq [--rebuild]                  bulk-load N-Quads into the PostgreSQL graph (needs the database, below)
                   [--workers N] [--index-workers N] [--default-graph IRI]
                   --rebuild: the store is empty; its indexes are dropped for the load and built again in parallel
+              graph plugin-sha256 PLUGIN                      the digest of a graph plugin (a jar or a folder of jars), for graph.plugin-sha256
 
             """ + ScimCommands.USAGE + """
 
@@ -415,9 +416,14 @@ public final class SuciAdmin {
 
     /** {@code graph load}: straight to the database, because the REST API is no way to move a hundred million statements. */
     private void graph(Args a) {
-        String sub = a.required("a graph command (load)");
+        String sub = a.required("a graph command (load, plugin-sha256)");
+        if (sub.equals("plugin-sha256")) {
+            // no server and no database: the digest an operator writes into graph.plugin-sha256
+            out.println(com.ash.suci.graph.spi.GraphProviders.pluginSha256(Path.of(a.required("PLUGIN (a jar or a folder of jars)"))));
+            return;
+        }
         if (!sub.equals("load")) {
-            throw new Misuse("there is no graph command '" + sub + "'; graph load FILE.nq [--rebuild]");
+            throw new Misuse("there is no graph command '" + sub + "'; graph load FILE.nq [--rebuild], or graph plugin-sha256 PLUGIN");
         }
         Path file = Path.of(a.required("FILE.nq"));
         if (dbUrl == null) {

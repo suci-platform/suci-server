@@ -152,6 +152,7 @@ suci:
   graph:
     provider: ${SUCI_GRAPH_PROVIDER:postgres}            # postgres (built in) | a plugin's name (neo4j, neptune, ...)
     plugins-dir: ${SUCI_GRAPH_PLUGINS_DIR:}              # absolute folder of graph plugins (blank: none)
+    plugin-sha256: ${SUCI_GRAPH_PLUGIN_SHA256:}          # the one plugin there that may load (blank: any); suci-admin graph plugin-sha256 <folder>
     # options: { endpoint: ... }                         # the provider's own settings ([suci.graph.options] in a settings file)
     lens:
       # The Graph Lens (Sprint 10): an in-memory copy of the object edges that reads the explorer's 2-3 hop neighbourhoods; SQL confirms
