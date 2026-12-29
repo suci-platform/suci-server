@@ -20,10 +20,20 @@ public class FeedSettings {
     private final int padMillis;
     private final int pollMillis;
     private final int pullSubscriptions;
+    private final int streamsPerSubscription;
+    private final int streamsPerPrincipal;
+    private final java.time.Duration sweepLookback;
+    private final Duration beat;
 
     public FeedSettings(@Value("${suci.feed.retention-days:35}") int retentionDays, @Value("${suci.feed.window:5000}") int window,
             @Value("${suci.feed.pad-millis:50}") int padMillis, @Value("${suci.feed.poll-millis:250}") int pollMillis,
-            @Value("${suci.feed.pull-subscriptions:20}") int pullSubscriptions) {
+            @Value("${suci.feed.pull-subscriptions:20}") int pullSubscriptions,
+            @Value("${suci.feed.streams-per-subscription:2}") int streamsPerSubscription, @Value("${suci.feed.streams-per-principal:8}") int streamsPerPrincipal,
+            @Value("${suci.feed.sweep-lookback-seconds:900}") int sweepLookbackSeconds, @Value("${suci.feed.stream-beat-seconds:15}") int beatSeconds) {
+        if (beatSeconds < 1 || beatSeconds > 120) {
+            throw new IllegalArgumentException("suci.feed.stream-beat-seconds must be between 1 and 120: " + beatSeconds);
+        }
+        this.beat = Duration.ofSeconds(beatSeconds);
         if (retentionDays < 1 || retentionDays > 3650) {
             throw new IllegalArgumentException("suci.feed.retention-days must be between 1 and 3650: " + retentionDays);
         }
@@ -39,6 +49,15 @@ public class FeedSettings {
         if (pullSubscriptions < 1 || pullSubscriptions > 1_000) {
             throw new IllegalArgumentException("suci.feed.pull-subscriptions must be between 1 and 1000: " + pullSubscriptions);
         }
+        if (streamsPerSubscription < 1 || streamsPerSubscription > 100 || streamsPerPrincipal < 1 || streamsPerPrincipal > 1_000) {
+            throw new IllegalArgumentException("suci.feed.streams-per-subscription must be 1 to 100 and suci.feed.streams-per-principal 1 to 1000");
+        }
+        if (sweepLookbackSeconds < 0 || sweepLookbackSeconds > 86_400) {
+            throw new IllegalArgumentException("suci.feed.sweep-lookback-seconds must be between 0 and 86400: " + sweepLookbackSeconds);
+        }
+        this.streamsPerSubscription = streamsPerSubscription;
+        this.streamsPerPrincipal = streamsPerPrincipal;
+        this.sweepLookback = Duration.ofSeconds(sweepLookbackSeconds);
         this.retention = Duration.ofDays(retentionDays);
         this.window = window;
         this.padMillis = padMillis;
@@ -64,6 +83,29 @@ public class FeedSettings {
     /** How often a long poll looks again. */
     public int pollMillis() {
         return pollMillis;
+    }
+
+    /** A stream sends its cursor at this fixed beat, whatever happens: it keeps proxies open and its timing says nothing. */
+    public Duration beat() {
+        return beat;
+    }
+
+    /** Open streams (SSE) of one subscription, on this node. */
+    public int streamsPerSubscription() {
+        return streamsPerSubscription;
+    }
+
+    /** Open streams (SSE) of one principal, on this node. */
+    public int streamsPerPrincipal() {
+        return streamsPerPrincipal;
+    }
+
+    /**
+     * How far behind its last progress each sweep looks again for window boundaries: a boundary whose Edition or window committed after the sweep
+     * passed its time is still logged (it is never logged twice).
+     */
+    public Duration sweepLookback() {
+        return sweepLookback;
     }
 
     /** Open pull subscriptions per principal; a new one closes their oldest. */

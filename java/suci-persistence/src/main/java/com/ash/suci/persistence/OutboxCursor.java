@@ -107,7 +107,8 @@ public final class OutboxCursor<R> {
     /**
      * How far {@code table} is settled after {@code after}, looking at no more than {@code window} positions ahead: the shared horizon the
      * change feed serves below (Sprint 12). It reads positions only, never rows, so its cost follows the log's global volume and nothing a
-     * reader may or may not see. {@code pending} as for {@link #next(Connection, long, int, Pending)}.
+     * reader may or may not see. {@code pending} as for {@link #next(Connection, long, int, Pending)}. When the window holds no settled
+     * position, the first settled one past it is looked at too, so a gap wider than the window is waited out and passed like any other.
      */
     public static Horizon horizon(Connection c, String table, long after, int window, Pending pending) throws SQLException {
         if (window < 1) {
@@ -122,6 +123,21 @@ public final class OutboxCursor<R> {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     found.add(rs.getLong(1));
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            // a gap as wide as the window or wider (a large rolled-back batch): the first settled row past it is the one the gap is waited out
+            // against, so the gap's barrier is taken and, once settled, passed, instead of the window standing still on it for ever
+            try (PreparedStatement ps = c.prepareStatement("SELECT min(position) FROM " + table(table) + " WHERE position > ? "
+                    + "AND tx_id < pg_snapshot_xmin(pg_current_snapshot())")) {
+                ps.setLong(1, after);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    long first = rs.getLong(1);
+                    if (!rs.wasNull()) {
+                        found.add(first);
+                    }
                 }
             }
         }

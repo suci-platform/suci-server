@@ -96,13 +96,15 @@ abstract class FeedTestBase {
             Instant past = Instant.now().minusSeconds(3600);
             for (String[] p : List.of(new String[] {"rita", "reader", RISK}, new String[] {"cleo", "curator", RISK}, new String[] {"aud", "auditor", null},
                     new String[] {"hana", "reader", HR}, new String[] {"rev", "reader", RISK}, new String[] {"late", null, null},
-                    new String[] {"ivy", "reader", RISK}, new String[] {"vic", "model-validator", null})) {
+                    new String[] {"ivy", "reader", RISK}, new String[] {"vic", "model-validator", null}, new String[] {"sam", "auditor", null},
+                    new String[] {"rev2", "reader", OPEN}, new String[] {"cap", "reader", RISK})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 if (p[1] != null) {
                     ac.assignRole(p[0], p[1], p[2] == null ? null : CallNumber.parse(p[2]), past, "setup");
                 }
             }
             ac.assignRole("aud", "reader", CallNumber.parse(BANK), past, "setup");
+            ac.assignRole("sam", "reader", CallNumber.parse(OPEN), past, "setup");
             for (String p : List.of("rita", "rev", "ivy")) {
                 ac.grant(new AclEntry(null, CallNumber.parse(SEALED), p, Permission.READ, Effect.DENY, past, null, "setup", "test"));
             }
@@ -123,6 +125,7 @@ abstract class FeedTestBase {
         registry.add("suci.feed.sweep-seconds", () -> "3600");
         registry.add("suci.feed.window", () -> "100");
         registry.add("suci.feed.poll-millis", () -> "50");
+        registry.add("suci.feed.stream-beat-seconds", () -> "1");
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
                 st.execute("DROP DATABASE IF EXISTS " + db + " WITH (FORCE)");

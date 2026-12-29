@@ -32,10 +32,10 @@ public class FeedController {
 
     /** A stream ends after this long; the client reconnects with its last cursor. */
     static final Duration STREAM = Duration.ofMinutes(5);
-    /** A comment line at this fixed beat, whatever happens: it keeps proxies open and its timing says nothing. */
-    static final Duration BEAT = Duration.ofSeconds(15);
 
     private final FeedService feed;
+    /** Open streams on this node, by subscription ("s:") and by principal ("p:"); each change is one atomic merge. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Integer> streams = new java.util.concurrent.ConcurrentHashMap<>();
     private final FeedSettings settings;
     private final Entitlements entitlements;
 
@@ -64,38 +64,79 @@ public class FeedController {
         }
         String from = lastEventId != null && !lastEventId.isBlank() ? lastEventId : cursor;
         Map.Entry<FeedService.Open, FeedCrypto.Cursor> start = feed.stream(who, from, under, kinds);
-        SseEmitter emitter = new SseEmitter(STREAM.plusSeconds(30).toMillis());
-        Thread.ofVirtual().name("suci-feed-sse").start(() -> {
-            FeedCrypto.Cursor at = start.getValue();
-            long end = System.nanoTime() + STREAM.toNanos();
-            long beat = System.nanoTime() + BEAT.toNanos();
-            try {
-                // the first message is the cursor to resume from, so a client that starts without one has it before any event
-                emitter.send(SseEmitter.event().id(FeedCrypto.seal(start.getKey().keys(), at)).name("cursor").data(Map.of("events", List.of(),
-                        "cursor", FeedCrypto.seal(start.getKey().keys(), at)), MediaType.APPLICATION_JSON));
-                while (System.nanoTime() < end) {
-                    FeedService.Result r = feed.page(start.getKey(), at, most);
-                    at = r.next();
-                    if (!((List<?>) r.body().get("events")).isEmpty()) {
-                        emitter.send(SseEmitter.event().id((String) r.body().get("cursor")).name("page").data(r.body(), MediaType.APPLICATION_JSON));
-                    }
-                    if (System.nanoTime() >= beat) {
-                        if (!feed.open(start.getKey().subscription().id())) {
-                            break;
-                        }
-                        emitter.send(SseEmitter.event().comment("beat"));
-                        beat += BEAT.toNanos();
-                    }
-                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(settings.pollMillis()));
-                }
-                emitter.complete();
-            } catch (IOException | IllegalStateException e) {
-                emitter.completeWithError(e);            // the client went away
-            } catch (SuciException e) {
-                emitter.complete();                      // closed, or the key cannot be opened: the client starts again
-            }
-        });
+        String subscription = start.getKey().subscription().id().toString();
+        if (!take(who, subscription)) {
+            throw new SuciException(ErrorCode.TOO_MANY, "This feed or you have as many streams open as allowed: close one first.");
+        }
+        SseEmitter emitter;
+        try {
+            emitter = new SseEmitter(STREAM.plusSeconds(30).toMillis());
+            Thread.ofVirtual().name("suci-feed-sse").start(() -> run(emitter, start.getKey(), start.getValue(), most, who, subscription));
+        } catch (RuntimeException e) {
+            give(who, subscription);
+            throw e;
+        }
         return emitter;
+    }
+
+    private void run(SseEmitter emitter, FeedService.Open open, FeedCrypto.Cursor from, int most, String who, String subscription) {
+        FeedCrypto.Cursor at = from;
+        long end = System.nanoTime() + STREAM.toNanos();
+        long beat = System.nanoTime() + settings.beat().toNanos();
+        try {
+            // the first message is the cursor to resume from, so a client that starts without one has it before any event
+            cursor(emitter, open, at);
+            while (System.nanoTime() < end) {
+                FeedService.Result r = feed.page(open, at, most);
+                at = r.next();
+                if (!((List<?>) r.body().get("events")).isEmpty()) {
+                    if (!feed.open(open.subscription().id())) {
+                        break;
+                    }
+                    emitter.send(SseEmitter.event().id((String) r.body().get("cursor")).name("page").data(r.body(), MediaType.APPLICATION_JSON));
+                }
+                if (System.nanoTime() >= beat) {
+                    if (!feed.open(open.subscription().id())) {
+                        break;
+                    }
+                    // the cursor on every beat, events or not: Last-Event-ID then resumes past what was scanned, not from the last event
+                    cursor(emitter, open, at);
+                    beat += settings.beat().toNanos();
+                }
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(settings.pollMillis()));
+            }
+            emitter.complete();
+        } catch (IOException e) {
+            emitter.completeWithError(e);                // the client went away
+        } catch (RuntimeException e) {
+            emitter.complete();                          // closed, refused, or the key cannot be opened: the client starts again
+        } finally {
+            give(who, subscription);
+        }
+    }
+
+    private static void cursor(SseEmitter emitter, FeedService.Open open, FeedCrypto.Cursor at) throws IOException {
+        String sealed = FeedCrypto.seal(open.keys(), at);
+        emitter.send(SseEmitter.event().id(sealed).name("cursor").data(Map.of("events", List.of(), "cursor", sealed), MediaType.APPLICATION_JSON));
+    }
+
+    /** Counts a stream in, if both its subscription and its principal are under their caps on this node. */
+    private boolean take(String who, String subscription) {
+        if (streams.merge("s:" + subscription, 1, Integer::sum) > settings.streamsPerSubscription()) {
+            streams.computeIfPresent("s:" + subscription, (k, n) -> n == 1 ? null : n - 1);
+            return false;
+        }
+        if (streams.merge("p:" + who, 1, Integer::sum) > settings.streamsPerPrincipal()) {
+            streams.computeIfPresent("p:" + who, (k, n) -> n == 1 ? null : n - 1);
+            streams.computeIfPresent("s:" + subscription, (k, n) -> n == 1 ? null : n - 1);
+            return false;
+        }
+        return true;
+    }
+
+    private void give(String who, String subscription) {
+        streams.computeIfPresent("s:" + subscription, (k, n) -> n == 1 ? null : n - 1);
+        streams.computeIfPresent("p:" + who, (k, n) -> n == 1 ? null : n - 1);
     }
 
     @GetMapping(path = "/api/v1/feed/snapshot", produces = MediaType.APPLICATION_JSON_VALUE)

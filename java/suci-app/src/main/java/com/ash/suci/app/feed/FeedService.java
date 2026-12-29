@@ -78,9 +78,24 @@ public class FeedService {
      * seconds (at most 25): a long poll.
      */
     public Map<String, Object> pull(String who, String cursor, String under, String kinds, Integer limit, Integer wait, String via) {
+        long started = System.nanoTime();
+        long[] idleUntil = {0};
+        try {
+            return pull(who, cursor, under, kinds, limit, wait, via, started, idleUntil);
+        } finally {
+            // every exit ends on the step, refusals included; a long poll that found nothing at its wait boundary
+            if (idleUntil[0] != 0) {
+                until(idleUntil[0]);
+            } else {
+                pad(started);
+            }
+        }
+    }
+
+    private Map<String, Object> pull(String who, String cursor, String under, String kinds, Integer limit, Integer wait, String via, long started,
+            long[] idleUntil) {
         int most = bounded("limit", limit, DEFAULT_LIMIT, 1, FeedSettings.MAX_LIMIT);
         int seconds = bounded("wait", wait, 0, 0, FeedSettings.MAX_WAIT_SECONDS);
-        long started = System.nanoTime();
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", via);
         Open open;
@@ -112,9 +127,7 @@ public class FeedService {
         }
         audit(who, "feed.read", open.subscription().id().toString(), "ALLOWED", detail);
         if (events(r).isEmpty() && seconds > 0) {
-            until(deadline);
-        } else {
-            pad(started);
+            idleUntil[0] = deadline;
         }
         return r.body();
     }
@@ -126,6 +139,15 @@ public class FeedService {
 
     /** Opens a stream (SSE): the subscription and where it starts, judged and audited as a pull is. */
     Map.Entry<Open, FeedCrypto.Cursor> stream(String who, String cursor, String under, String kinds) {
+        long started = System.nanoTime();
+        try {
+            return openStream(who, cursor, under, kinds);
+        } finally {
+            pad(started);
+        }
+    }
+
+    private Map.Entry<Open, FeedCrypto.Cursor> openStream(String who, String cursor, String under, String kinds) {
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", "SSE");
         if (cursor == null || cursor.isBlank()) {
@@ -186,8 +208,16 @@ public class FeedService {
      * transaction: everything at or below the cursor is in the snapshot, and what comes after may be told again (the feed is at least once).
      */
     public Map<String, Object> snapshot(String who, String page, String under, String kinds, Integer limit, String via) {
-        int most = bounded("limit", limit, DEFAULT_LIMIT, 1, FeedSettings.MAX_LIMIT);
         long started = System.nanoTime();
+        try {
+            return snapshot(who, page, under, kinds, limit, via, started);
+        } finally {
+            pad(started);
+        }
+    }
+
+    private Map<String, Object> snapshot(String who, String page, String under, String kinds, Integer limit, String via, long started) {
+        int most = bounded("limit", limit, DEFAULT_LIMIT, 1, FeedSettings.MAX_LIMIT);
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", via);
         Open open;
@@ -252,12 +282,20 @@ public class FeedService {
         }
         body.put("cursor", FeedCrypto.seal(open.keys(), cursor));
         audit(who, "feed.snapshot", open.subscription().id().toString(), "ALLOWED", detail);
-        pad(started);
         return body;
     }
 
     /** {@code DELETE /api/v1/feed}: closes the feed a cursor belongs to. */
     public void close(String who, String cursor) {
+        long started = System.nanoTime();
+        try {
+            closeFeed(who, cursor);
+        } finally {
+            pad(started);
+        }
+    }
+
+    private void closeFeed(String who, String cursor) {
         Map<String, Object> detail = new TreeMap<>();
         UUID id = FeedCrypto.subscriptionOf(cursor);
         boolean closed = false;
@@ -423,7 +461,10 @@ public class FeedService {
             return null;
         }
         CallNumber u = parse(under);
-        boolean seen = stacks.exists(u) && (authority.standIn(who) || authority.reachable(who, List.of(u)).contains(u));
+        // both halves are always asked, so a node that exists but is hidden costs what a node that does not exist costs
+        boolean exists = stacks.exists(u);
+        boolean reached = authority.reachable(who, List.of(u)).contains(u) | authority.standIn(who);
+        boolean seen = exists & reached;
         if (!seen) {
             audit(who, action, "feed", "DENIED", detail);
             throw new SuciException(ErrorCode.NOT_FOUND, "There is no node " + u + ".");

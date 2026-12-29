@@ -133,13 +133,16 @@ public class FeedSweeper {
                     now = rs.getTimestamp(1).toInstant();
                 }
                 // the first sweep starts now: a boundary before the feed existed has no one to tell
-                Instant from = through == null ? now : through;
+                // and each sweep looks back a while past its progress: an Edition or window that committed after its boundary was swept (a
+                // transaction that ran long) is still logged; one already logged is not logged again
+                Instant done = through == null ? now : through;
+                Instant from = through == null ? now : through.minus(settings.sweepLookback());
                 int logged = 0;
-                Instant upTo = now;
+                Instant upTo = done;
                 if (now.isAfter(from)) {
                     Boundaries b = boundaries(c, from, now);
                     logged = b.logged();
-                    upTo = b.through();
+                    upTo = b.through().isAfter(done) ? b.through() : done;   // progress never goes back
                 }
                 ObjectNode payload = JSON.createObjectNode().put("through", upTo.toString()).put("settled", settled.position());
                 payload.set("pending", FeedSubscriptions.json(settled.pending()));
@@ -176,14 +179,17 @@ public class FeedSweeper {
      */
     private static Boundaries boundaries(Connection c, Instant from, Instant to) throws SQLException {
         String range = " > ? AND %s <= ?";
-        String all = "WITH b AS (SELECT w.volume_node_id AS v, w.effective_at AS t, 'WINDOW_OPENED' AS k FROM volume_windows w WHERE w.tx_to IS NULL "
+        String all = "WITH b0 AS (SELECT w.volume_node_id AS v, w.effective_at AS t, 'WINDOW_OPENED' AS k FROM volume_windows w WHERE w.tx_to IS NULL "
                 + "AND w.effective_at IS NOT NULL AND w.effective_at" + range.formatted("w.effective_at")
                 + " UNION SELECT w.volume_node_id, w.expires_at, 'WINDOW_CLOSED' FROM volume_windows w WHERE w.tx_to IS NULL "
                 + "AND w.expires_at IS NOT NULL AND w.expires_at" + range.formatted("w.expires_at")
                 + " UNION SELECT cc.volume_node_id, cc.effective_at, 'WINDOW_OPENED' FROM catalog_cards cc WHERE cc.effective_at IS NOT NULL AND cc.effective_at"
                 + range.formatted("cc.effective_at")
                 + " UNION SELECT cc.volume_node_id, cc.expires_at, 'WINDOW_CLOSED' FROM catalog_cards cc WHERE cc.expires_at IS NOT NULL AND cc.expires_at"
-                + range.formatted("cc.expires_at") + ") ";
+                + range.formatted("cc.expires_at") + "), "
+                // only those not logged yet: the looked-back stretch is mostly logged already, and must not fill a batch
+                + "todo AS (SELECT * FROM b0 WHERE NOT EXISTS (SELECT 1 FROM publication_log l WHERE l.volume_node_id = b0.v AND l.kind = b0.k AND l.at = b0.t)), "
+                + "b AS (SELECT * FROM todo) ";
         // where this sweep stops: before the first boundary past the batch (or at it, when the whole batch is one instant)
         Instant first = null, next = null;
         try (PreparedStatement ps = c.prepareStatement(all + "SELECT (SELECT min(t) FROM b), (SELECT t FROM b ORDER BY t OFFSET " + MOST_BOUNDARIES + " LIMIT 1)")) {
@@ -199,8 +205,7 @@ public class FeedSweeper {
         }
         Instant through = next == null ? to : next.equals(first) ? next : next.minusNanos(1_000);
         int logged = 0;
-        try (PreparedStatement ps = c.prepareStatement(all + "SELECT b.v, b.t, b.k FROM b WHERE b.t <= ? AND NOT EXISTS (SELECT 1 FROM publication_log l "
-                + "WHERE l.volume_node_id = b.v AND l.kind = b.k AND l.at = b.t) ORDER BY b.t, b.v, b.k");
+        try (PreparedStatement ps = c.prepareStatement(all + "SELECT b.v, b.t, b.k FROM b WHERE b.t <= ? ORDER BY b.t, b.v, b.k");
              PreparedStatement insert = c.prepareStatement("INSERT INTO publication_log (kind, volume_node_id, at) VALUES (?, ?, ?)")) {
             bind(ps, from, to);
             ps.setObject(9, java.time.OffsetDateTime.ofInstant(through, java.time.ZoneOffset.UTC));

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -256,6 +257,25 @@ class FeedServerTest extends FeedTestBase {
     }
 
     @Test
+    void aBoundaryWhoseEditionCommittedLateIsStillLoggedOnce() throws Exception {
+        String v = "cn=LateWindow," + OPEN;
+        volume(v);
+        publish(v, 1);
+        sweeper.sweep();
+        Thread.sleep(200);
+        sweeper.sweep();                                     // progress is now past the boundary below
+        // an Edition whose effective time the sweeps have already passed, committed only now (its transaction ran long)
+        edition(v, 2, true, Instant.now().minusSeconds(60).toString(), null);
+        assertTrue(sweeper.sweep().boundaries() >= 1, "the look-back finds it");
+        assertEquals(0, sweeper.sweep().boundaries(), "and logs it once");
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT count(*) FROM publication_log l "
+                + "JOIN library_nodes n ON n.node_id = l.volume_node_id WHERE n.call_number = '" + v + "' AND l.kind = 'WINDOW_OPENED'")) {
+            rs.next();
+            assertEquals(1, rs.getInt(1));
+        }
+    }
+
+    @Test
     void aSnapshotShowsWhatTheReaderSeesNowAndItsCursorFollowsOn() throws Exception {
         List<String> docs = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
@@ -383,6 +403,100 @@ class FeedServerTest extends FeedTestBase {
         reader.interrupt();
         assertTrue(lines.stream().anyMatch(l -> l.startsWith("data:") && l.contains(v) && l.contains("volume.edition.changed")), lines.toString());
         assertTrue(lines.stream().anyMatch(l -> l.startsWith("event:page")));
+    }
+
+    @Test
+    void aShredIsJudgedJustBeforeItAndAnAuditorFollowsTheAsOfHalfAlone() throws Exception {
+        String v = "cn=Shredded," + OPEN;
+        volume(v);
+        String sam = start("sam"), rev2 = start("rev2");
+        UUID card = publish(v, 1);
+        Thread.sleep(50);
+        // both lose READ in the shred's own transaction: at the shred's instant neither may read, just before it both could
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement()) {
+                st.execute("WITH old AS (UPDATE role_assignments SET tx_to = now() WHERE principal_id IN ('sam', 'rev2') AND role_id = 'reader' "
+                        + "AND tx_to IS NULL RETURNING *) INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, valid_to, granted_by) "
+                        + "SELECT principal_id, role_id, scope_path, valid_from, now(), 'setup' FROM old");
+            }
+            event(c, card, "SHREDDED");
+            c.commit();
+        }
+        Thread.sleep(50);
+        Drained a = drainUntil("sam", sam, e -> about(e, v).size() >= 2);
+        List<JsonNode> told = about(a.events(), v);
+        assertEquals(2, told.size(), "the auditor may not read now, yet hears both: " + told);
+        assertEquals(1, told.get(1).path("from").asInt());
+        assertTrue(told.get(1).path("to").isNull(), "the shred, judged a microsecond before it");
+        assertTrue(about(drain("rev2", rev2).events(), v).isEmpty(), "a reader without audit.read needs the now half too");
+    }
+
+    @Test
+    void pastTheCapTheOldestFeedClosesAndAnswers410() throws Exception {
+        String oldest = start("cap");
+        for (int i = 0; i < 20; i++) {
+            start("cap");
+        }
+        Answer gone = ask("cap", "/api/v1/feed", "cursor", oldest);
+        assertEquals(410, gone.status(), gone.text());
+        assertEquals(FeedService.CLOSED, gone.body().path("detail").asText());
+    }
+
+    @Test
+    void aLimitOfOneStillTellsBothEventsOfOneRow() throws Exception {
+        String v = "cn=BothKinds," + OPEN;
+        volume(v);
+        String cleo = start("cleo", "under", v);
+        publish(v, 1);
+        List<JsonNode> page = List.of();
+        String at = cleo;
+        for (int i = 0; i < 400 && page.isEmpty(); i++) {
+            Answer a = ask("cleo", "/api/v1/feed", "cursor", at, "limit", "1");
+            page = listOf(a.body().path("events"));
+            at = a.body().path("cursor").asText();
+        }
+        assertEquals(List.of("edition.published", "volume.edition.changed"), kinds(page), "a row's events are never split across pages");
+    }
+
+    @Test
+    void aStreamResumedWithLastEventIdGoesOnPastWhatItScanned() throws Exception {
+        String v = "cn=Resumed," + OPEN;
+        volume(v);
+        List<String> first = sse(null, 2_500, null);
+        String lastId = first.stream().filter(l -> l.startsWith("id:")).reduce((x, y) -> y).orElseThrow().substring(3).strip();
+        assertTrue(first.stream().filter(l -> l.startsWith("event:cursor")).count() >= 2, "the cursor on every beat, with no events: " + first);
+        publish(v, 1);
+        List<String> second = sse(lastId, 20_000, l -> l.startsWith("data:") && l.contains(v));
+        assertTrue(second.stream().anyMatch(l -> l.startsWith("data:") && l.contains(v)), "resumed and told what came after: " + second);
+    }
+
+    /** The lines of a stream as rita, for {@code millis} or until a line matches {@code until}. */
+    List<String> sse(String lastEventId, long millis, java.util.function.Predicate<String> until) throws Exception {
+        var b = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + "/api/v1/feed")).header("Authorization", bearer("rita"))
+                .header("Accept", "text/event-stream");
+        if (lastEventId != null) {
+            b.header("Last-Event-ID", lastEventId);
+        }
+        var res = java.net.http.HttpClient.newHttpClient().send(b.GET().build(), java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, res.statusCode());
+        List<String> lines = java.util.Collections.synchronizedList(new ArrayList<>());
+        Thread reader = Thread.ofVirtual().start(() -> {
+            try (var in = new java.io.BufferedReader(new java.io.InputStreamReader(res.body(), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String l; (l = in.readLine()) != null;) {
+                    lines.add(l);
+                }
+            } catch (java.io.IOException ignored) {
+                // closed by the test
+            }
+        });
+        long end = System.nanoTime() + millis * 1_000_000L;
+        while (System.nanoTime() < end && (until == null || lines.stream().noneMatch(until))) {
+            Thread.sleep(20);
+        }
+        res.body().close();
+        reader.interrupt();
+        return new ArrayList<>(lines);
     }
 
     static List<JsonNode> listOf(JsonNode array) {

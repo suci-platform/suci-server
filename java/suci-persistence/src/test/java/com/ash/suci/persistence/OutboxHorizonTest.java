@@ -132,6 +132,29 @@ class OutboxHorizonTest {
         }
     }
 
+    @Test
+    void aGapWiderThanTheWindowIsWaitedOutAndPassed() throws Exception {
+        long start = head();
+        try (Connection rolled = open(); Statement st = rolled.createStatement()) {
+            st.execute("INSERT INTO publication_log (kind, subject) SELECT 'ONTOLOGY_PUBLISHED', 'gone' || g FROM generate_series(1, 10) g");
+            rolled.rollback();
+        }
+        try (Connection c = ds.getConnection()) {
+            write(c, "past-the-gap");
+            long last = head();
+            OutboxCursor.Horizon h = OutboxCursor.horizon(c, "publication_log", start, 3, null);
+            assertEquals(start, h.upTo(), "the gap is first waited out");
+            assertEquals(start + 1, h.pending().position());
+            long end = System.nanoTime() + 60_000_000_000L;
+            while (h.upTo() == start && System.nanoTime() < end) {
+                Thread.sleep(20);                                // other transactions on a shared server may hold the barrier a moment
+                h = OutboxCursor.horizon(c, "publication_log", start, 3, h.pending());
+            }
+            assertEquals(last, h.upTo(), "then passed, though it is wider than the window");
+            assertNull(h.pending());
+        }
+    }
+
     private static void write(Connection c, String subject) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO publication_log (kind, subject) VALUES ('ONTOLOGY_PUBLISHED', ?)")) {
             ps.setString(1, subject);
