@@ -288,9 +288,17 @@ public final class PgAdminChanges {
             Viewer v = viewer(c, viewer);
             List<Row> rows = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement(SELECT + "WHERE (?::text IS NULL OR ch.state = ?) AND (?::text IS NULL OR ch.kind = ?) "
-                    + "AND (ch.proposed_by = ? OR (NOT ? AND EXISTS (SELECT 1 FROM unnest(?::text[]) s WHERE NOT ? OR s::ltree @> COALESCE(ch.scope_path, ''::ltree)))) "
+                    + "AND (ch.proposed_by = ? OR (NOT ? AND EXISTS (SELECT 1 FROM unnest(?::text[], ?::text[]) AS v(permission, scope) "
+                    + "WHERE v.permission = COALESCE(?::jsonb ->> ch.kind, 'change.approve') "
+                    + "AND (NOT ? OR v.scope::ltree @> COALESCE(ch.scope_path, ''::ltree))))) "
                     + "ORDER BY ch.proposed_at DESC, ch.change_id LIMIT " + LIST_LIMIT)) {
-                bind(ps, v.id, v.id, state, state, kind, kind, v.id, mine, c.createArrayOf("text", v.scopes.toArray()), strict);
+                List<String> perms = new ArrayList<>(), scopes = new ArrayList<>();
+                v.scopes.forEach((permission, held) -> held.forEach(scope -> {
+                    perms.add(permission);
+                    scopes.add(scope);
+                }));
+                bind(ps, v.id, v.id, state, state, kind, kind, v.id, mine, c.createArrayOf("text", perms.toArray()),
+                        c.createArrayOf("text", scopes.toArray()), permissionsJson(v), strict);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         rows.add(read(rs));
@@ -434,8 +442,8 @@ public final class PgAdminChanges {
         if (r.sameAsSubject) {
             throw new Refusal(403, "four eyes: the person this change is about, or an agent, sponsor or member of theirs, may not " + verb + " it");
         }
-        if (!v.covers(r.scopePath, strict)) {
-            throw new Refusal(403, "deciding this change needs change.approve over " + (r.scope == null ? "the whole installation" : r.scope));
+        if (!v.covers(r.kind, r.scopePath, strict)) {
+            throw new Refusal(403, "deciding this change needs " + permission(r.kind) + " over " + (r.scope == null ? "the whole installation" : r.scope));
         }
     }
 
@@ -468,10 +476,18 @@ public final class PgAdminChanges {
             + "ch.reason, ch.failure, ch.diff::text, ch.payload::text, ch.basis_sha256, same_person(?, ch.proposed_by), "
             + "COALESCE(same_person(?, ch.subject_principal), FALSE) FROM admin_changes ch LEFT JOIN library_nodes n ON n.ltree_path = ch.scope_path ";
 
-    /** Who is looking: their identities (themselves and the groups they are in now) and where they hold change.approve. */
-    private record Viewer(String id, Set<String> ids, List<String> scopes) {
-        boolean covers(String path, boolean strict) {
-            return scopes.stream().anyMatch(s -> !strict || s.isEmpty() || path.equals(s) || path.startsWith(s + "."));
+    private static final String APPROVE = "change.approve";
+
+    private String permission(String kind) {
+        ChangeHandler h = handlers.get(kind);
+        return h == null ? APPROVE : h.approvePermission();
+    }
+
+    /** Who is looking: their identities (themselves and the groups they are in now) and where they hold each approving permission. */
+    private record Viewer(String id, Set<String> ids, Map<String, List<String>> scopes, Map<String, String> permissions) {
+        boolean covers(String kind, String path, boolean strict) {
+            return scopes.getOrDefault(permissions.getOrDefault(kind, APPROVE), List.of()).stream()
+                    .anyMatch(s -> !strict || s.isEmpty() || path.equals(s) || path.startsWith(s + "."));
         }
     }
 
@@ -482,15 +498,21 @@ public final class PgAdminChanges {
         boolean sameAsProposer, sameAsSubject;
 
         boolean visible(Viewer v) {
-            return proposer.equals(v.id) || v.covers(scopePath, strict);
+            return proposer.equals(v.id) || v.covers(kind, scopePath, strict);
         }
 
         Viewed viewed(Viewer v) {
             boolean open = "PROPOSED".equals(state) && expiresAt.isAfter(Instant.now());
-            boolean decide = open && !sameAsProposer && !sameAsSubject && v.covers(scopePath, strict);
+            boolean decide = open && !sameAsProposer && !sameAsSubject && v.covers(kind, scopePath, strict);
             return new Viewed(new Change(id, kind, state, summary, proposer, subject, scope, proposedAt, expiresAt, decidedBy, decidedAt, decisionNote,
                     reason, failure, diff), open || decide ? new You(decide, decide, open && proposer.equals(v.id)) : You.NOTHING);
         }
+    }
+
+    /** Kinds and permissions are fixed identifiers of this server, so they need no escaping. */
+    private static String permissionsJson(Viewer v) {
+        return v.permissions.entrySet().stream().map(e -> "\"" + e.getKey() + "\":\"" + e.getValue() + "\"")
+                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
     }
 
     private Row read(ResultSet rs) throws SQLException {
@@ -572,7 +594,7 @@ public final class PgAdminChanges {
         return r;
     }
 
-    private static Viewer viewer(Connection c, String principal) throws SQLException {
+    private Viewer viewer(Connection c, String principal) throws SQLException {
         Set<String> ids = new LinkedHashSet<>();
         try (PreparedStatement ps = c.prepareStatement("WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT gm.group_id, ids.depth + 1 "
                 + "FROM group_members gm JOIN ids ON gm.member_id = ids.id WHERE gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now()) "
@@ -584,21 +606,25 @@ public final class PgAdminChanges {
                 }
             }
         }
-        List<String> scopes = new ArrayList<>();
+        Map<String, String> permissions = new TreeMap<>();
+        handlers.values().forEach(h -> permissions.put(h.kind(), h.approvePermission()));
+        Set<String> wanted = new LinkedHashSet<>(permissions.values());
+        wanted.add(APPROVE);
+        Map<String, List<String>> scopes = new TreeMap<>();
         // only an active person decides: never an agent, a service or a group
-        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT ra.scope_path::text FROM role_assignments ra JOIN role_permissions rp "
-                + "ON rp.role_id = ra.role_id AND rp.permission = 'change.approve' WHERE ra.principal_id = ANY(?) AND ra.valid_from <= now() "
+        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT rp.permission, ra.scope_path::text FROM role_assignments ra JOIN role_permissions rp "
+                + "ON rp.role_id = ra.role_id AND rp.permission = ANY(?) WHERE ra.principal_id = ANY(?) AND ra.valid_from <= now() "
                 + "AND (ra.valid_to IS NULL OR ra.valid_to > now()) AND ra.tx_to IS NULL "
                 + "AND EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = ? AND p.active AND p.kind = 'USER')")) {
-            bind(ps, c.createArrayOf("text", ids.toArray()), principal);
+            bind(ps, c.createArrayOf("text", wanted.toArray()), c.createArrayOf("text", ids.toArray()), principal);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    scopes.add(rs.getString(1));
+                    scopes.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2));
                 }
             }
         }
         ids.remove(principal);
-        return new Viewer(principal, ids, scopes);
+        return new Viewer(principal, ids, scopes, permissions);
     }
 
     // ----------------------------------------------------------------------------------------------------------------------- plumbing

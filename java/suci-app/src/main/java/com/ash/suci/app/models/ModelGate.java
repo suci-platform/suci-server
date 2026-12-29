@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.app.models;
+
+import com.ash.suci.app.profile.ProductionProfile;
+import com.ash.suci.core.epoch.EpochClock.Reading;
+import com.ash.suci.llm.ModelCards;
+import com.ash.suci.persistence.Epochs;
+import com.ash.suci.persistence.epoch.EpochCache;
+import com.ash.suci.persistence.epoch.NowAccess;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.time.Duration;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+
+/**
+ * The model gate (Sprint 12): in production, Tier 2, embedding and Tier 3 run only when the model's SHA-256 is that of an APPROVED card.
+ * Development runs ungated. {@code suci.models.gate.enforce=true} turns the gate on outside production; nothing turns it off in production.
+ */
+@Component
+public class ModelGate implements ModelCards {
+
+    public static final String ENFORCE = "suci.models.gate.enforce";
+    public static final String RETRY = "suci.models.held-retry-seconds";
+
+    private final DataSource ds;
+    private final boolean enforcing;
+    private final Duration retry;
+    private final NowAccess now;
+    /** By kind and hash; a card written or moved bumps the {@code models} epoch. */
+    private final EpochCache<String, Optional<UUID>> approved;
+
+    public ModelGate(DataSource ds, Environment env, NowAccess now) {
+        this.ds = ds;
+        this.now = now;
+        this.enforcing = ProductionProfile.production(env) || env.getProperty(ENFORCE, Boolean.class, false);
+        this.retry = Duration.ofSeconds(Math.max(1, env.getProperty(RETRY, Integer.class, 60)));
+        this.approved = new EpochCache<>("approved-models", now.clock(), Set.of(Epochs.MODELS), 1_000);
+    }
+
+    public boolean enforcing() {
+        return enforcing;
+    }
+
+    /** The APPROVED card of this kind for this hash, as of now. */
+    public Optional<UUID> card(String kind, String modelSha256) {
+        if (modelSha256 == null || modelSha256.isBlank()) {
+            return Optional.empty();
+        }
+        Reading r = now.read();
+        return approved.get(r, kind + " " + modelSha256, at -> new EpochCache.Computed<>(Tx.run(ds, c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT model_card_id FROM model_cards WHERE state = 'APPROVED' AND kind = ? "
+                    + "AND model_sha256 = ? ORDER BY version DESC LIMIT 1")) {
+                ps.setString(1, kind);
+                ps.setString(2, modelSha256);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(rs.getObject(1, UUID.class)) : Optional.<UUID>empty();
+                }
+            }
+        }), null));
+    }
+
+    /** Throws {@link ModelHeld} when the gate is on and no card matches. {@code what} names the model in the sentence. */
+    public void require(String kind, String modelSha256, String what) {
+        if (enforcing && card(kind, modelSha256).isEmpty()) {
+            throw new ModelHeld(sentence(what, modelSha256), retry);
+        }
+    }
+
+    @Override
+    public Verdict of(String modelDigest) {
+        Optional<UUID> card = card("LLM", modelDigest);
+        return card.isPresent() || !enforcing ? new Verdict(card.orElse(null), null) : new Verdict(null, sentence("Tier 3 model", modelDigest));
+    }
+
+    public Duration retryAfter() {
+        return retry;
+    }
+
+    private static String sentence(String what, String sha) {
+        String which = sha == null || sha.isBlank() ? "with no pinned SHA-256" : "with SHA-256 " + sha.substring(0, Math.min(12, sha.length()));
+        return ModelHeld.PREFIX + "no APPROVED model card matches the " + what + " " + which + ", so it does not read documents.";
+    }
+}

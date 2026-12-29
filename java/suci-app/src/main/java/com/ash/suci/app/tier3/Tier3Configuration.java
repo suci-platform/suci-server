@@ -43,11 +43,11 @@ public class Tier3Configuration {
     }
 
     @Bean
-    Gateway llmGateway(DataSource ds, LlmSettings settings) {
+    Gateway llmGateway(DataSource ds, LlmSettings settings, com.ash.suci.app.models.ModelGate gate) {
         Gateway g = new Gateway(ds, settings, Gateway.routes(settings, p -> switch (p.kind()) {
             case "stub" -> new StubProvider(p.name(), p.residency());
             default -> new OpenAiCompatibleProvider(p, settings.connectTimeout(), settings.requestTimeout());
-        }, null));
+        }, null), gate);
         g.prompts().ensure(Prompt.FACTS, Prompt.FACTS_TEMPLATE, Prompt.FACTS_SCHEMA, "suci");
         LOG.info("Tier 3: providers {}", settings.providers().isEmpty() ? "none (off everywhere)"
                 : settings.providers().stream().map(p -> p.name() + " (" + p.residency().wire() + ")").toList());
@@ -70,8 +70,8 @@ public class Tier3Configuration {
     }
 
     @Bean
-    Extract3Job extract3Job(Tier3Runner runner) {
-        return new Extract3Job(runner);
+    Extract3Job extract3Job(Tier3Runner runner, com.ash.suci.app.models.ModelGate gate) {
+        return new Extract3Job(runner, gate);
     }
 
     @Bean

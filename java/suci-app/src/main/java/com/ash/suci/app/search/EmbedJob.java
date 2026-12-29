@@ -2,6 +2,7 @@
 package com.ash.suci.app.search;
 
 import com.ash.suci.app.dock.DockJob;
+import com.ash.suci.app.models.ModelRuns;
 import com.ash.suci.embed.Embedder;
 import com.ash.suci.core.keys.EditionKey;
 import com.ash.suci.core.keys.EditionKeys;
@@ -108,6 +109,7 @@ public class EmbedJob implements DockJob {
                 detail.put("vectorsSha256", s.sha256());
             }
             PgVectors.detail(c, ctx.work().id(), json(detail));
+            ModelRuns.record(c, card.cardId(), "EMBED", "EMBED", model.sha256(), null);
         });
     }
 

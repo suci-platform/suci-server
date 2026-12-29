@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.dock;
 
+import com.ash.suci.app.models.ModelHeld;
 import com.ash.suci.persistence.PgDock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -98,6 +99,11 @@ public final class DockWorkers implements SmartLifecycle {
                 dock.store().failed(work, dock.nodeId(), acquisition, step, e.getMessage(), false, Duration.ZERO);
             }
         } catch (RuntimeException e) {
+            var held = ModelHeld.find(e);
+            if (held.isPresent() && acquisition != null) {
+                dock.store().held(work, dock.nodeId(), acquisition, step, held.get().getMessage(), held.get().retryAfter());
+                return;
+            }
             LOG.warn("Receiving Dock: step {} of {} failed (attempt {}): {}", step, acquisition, work.attempts(), e.toString());
             if (acquisition != null) {
                 boolean again = work.attempts() < maxAttempts;
@@ -116,6 +122,11 @@ public final class DockWorkers implements SmartLifecycle {
         } catch (DockService.Permanent e) {
             dock.store().jobFailed(work, dock.nodeId(), e.getMessage(), false, Duration.ZERO);
         } catch (RuntimeException e) {
+            var held = ModelHeld.find(e);
+            if (held.isPresent()) {
+                dock.store().held(work, dock.nodeId(), null, null, held.get().getMessage(), held.get().retryAfter());
+                return;
+            }
             LOG.warn("Receiving Dock: job {} {} failed (attempt {}): {}", work.kind(), work.id(), work.attempts(), e.toString());
             dock.store().jobFailed(work, dock.nodeId(), e.getMessage() == null ? e.toString() : e.getMessage(), work.attempts() < maxAttempts,
                     Duration.ofSeconds(Math.min(60, 2L << Math.min(work.attempts(), 5))));

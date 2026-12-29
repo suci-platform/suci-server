@@ -36,11 +36,11 @@ public class Tier2Configuration {
 
     @Bean
     SmartInitializingSingleton tier2Wiring(DockService dock, Tier2Settings settings, org.springframework.beans.factory.ObjectProvider<Tier2Client> client,
-            GraphStores store, com.ash.suci.dock.extract.DocumentText texts) {
+            GraphStores store, com.ash.suci.dock.extract.DocumentText texts, com.ash.suci.app.models.ModelGate gate) {
         return () -> {
             Tier2Client c = client.getIfAvailable();
             if (c != null) {
-                dock.tier2(new Tier2Step(settings, texts, c, store::writer));
+                dock.tier2(new Tier2Step(settings, texts, c, store::writer, gate));
             }
         };
     }

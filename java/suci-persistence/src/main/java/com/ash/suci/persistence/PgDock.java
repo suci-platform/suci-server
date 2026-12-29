@@ -201,6 +201,44 @@ public final class PgDock {
         });
     }
 
+    /**
+     * A step or a job ({@code acquisition} null) is held, not failed (Sprint 12: no APPROVED model card): it waits and is claimed again, and the
+     * claim does not count as an attempt. The acquisition's progress says so once, not on every retry.
+     */
+    public void held(Work work, String node, UUID acquisition, String step, String reason, Duration retryAfter) {
+        tx(c -> {
+            boolean news;
+            try (PreparedStatement ps = c.prepareStatement("SELECT error IS DISTINCT FROM ? FROM work_queue WHERE work_id = ? AND claimed_by = ? FOR UPDATE")) {
+                bind(ps, reason, work.id(), node);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    news = rs.getBoolean(1);
+                }
+            }
+            exec(c, "UPDATE work_queue SET state = 'READY', claimed_by = NULL, claim_expires = NULL, attempts = GREATEST(attempts - 1, 0), error = ?, "
+                    + "available_at = now() + make_interval(secs => ?) WHERE work_id = ?", reason, (double) Math.max(1, retryAfter.toSeconds()), work.id());
+            if (news && acquisition != null) {
+                event(c, acquisition, json("step", step, "state", "HELD", "node", node, "error", reason));
+            }
+            return null;
+        });
+    }
+
+    /** Why the Edition's waiting step waits, when its reason starts with {@code prefix}. */
+    public Optional<String> waitingFor(UUID card, String prefix) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT error FROM work_queue WHERE kind = ? AND partition_key = ? AND state IN ('READY','CLAIMED') "
+                    + "AND starts_with(error, ?) ORDER BY work_id DESC LIMIT 1")) {
+                bind(ps, KIND, card.toString(), prefix);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+                }
+            }
+        });
+    }
+
     /** A step has begun on a node (progress only). */
     public void started(UUID acquisition, String step, String node) {
         tx(c -> {

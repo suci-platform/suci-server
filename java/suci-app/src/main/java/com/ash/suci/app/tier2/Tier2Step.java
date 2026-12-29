@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.tier2;
 
+import com.ash.suci.app.models.ModelGate;
+import com.ash.suci.app.models.ModelRuns;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.graph.model.GraphTier;
@@ -35,10 +37,11 @@ public final class Tier2Step {
     private final Tier2Extractor extractor;
     private final Supplier<TransactionalGraphWriter> writer;
 
-    public Tier2Step(Tier2Settings settings, DocumentText texts, Tier2Client client, Supplier<TransactionalGraphWriter> writer) {
+    public Tier2Step(Tier2Settings settings, DocumentText texts, Tier2Client client, Supplier<TransactionalGraphWriter> writer, ModelGate gate) {
         this.settings = settings;
         this.texts = texts;
-        this.extractor = new Tier2Extractor(client, settings);
+        this.extractor = new Tier2Extractor(client, settings,
+                info -> gate.require("EXTRACT_T2", info.getRuntime().getModelSha256(), "Tier 2 model"));
         this.writer = writer;
     }
 
@@ -76,6 +79,7 @@ public final class Tier2Step {
                 : new GraphChange.CreateGraph("mentions:" + card.cardId(), new Term.Iri(r.graph()), GraphTier.DOMAIN, r.quads());
         return new Done(json(detail), c -> {
             PgDock.writeExtractions(c, card.cardId(), 2, r.rows());
+            ModelRuns.record(c, card.cardId(), "T2", "EXTRACT_T2", r.modelSha256(), r.lockSha256());
             if (change != null) {
                 writer.get().apply(c, List.of(change));
             }

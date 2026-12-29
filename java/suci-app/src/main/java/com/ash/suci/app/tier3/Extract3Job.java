@@ -2,6 +2,8 @@
 package com.ash.suci.app.tier3;
 
 import com.ash.suci.app.dock.DockJob;
+import com.ash.suci.app.models.ModelGate;
+import com.ash.suci.app.models.ModelHeld;
 import com.ash.suci.llm.LlmGateway.Status;
 import com.ash.suci.persistence.PgEditions;
 
@@ -27,8 +29,11 @@ public final class Extract3Job implements DockJob {
 
     private final Tier3Runner runner;
 
-    public Extract3Job(Tier3Runner runner) {
+    private final ModelGate gate;
+
+    public Extract3Job(Tier3Runner runner, ModelGate gate) {
         this.runner = runner;
+        this.gate = gate;
     }
 
     @Override
@@ -47,6 +52,10 @@ public final class Extract3Job implements DockJob {
         if (o.status() == Status.OVER_BUDGET || o.status() == Status.TIMEOUT || o.status() == Status.PROVIDER_ERROR) {
             throw new TryLater("Tier 3 for " + ctx.card().editionDn() + " waits: " + o.status()
                     + o.retryAt().map(t -> " until " + t).orElse("") + ".");
+        }
+        // a held model waits for its card; it is not the policy's refusal, which ends the job
+        if (o.status() == Status.POLICY && o.reason() != null && o.reason().startsWith(ModelHeld.PREFIX)) {
+            throw new ModelHeld(o.reason(), gate.retryAfter());
         }
         ctx.done(o.results() == null ? c -> {
         } : o.results());
