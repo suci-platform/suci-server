@@ -3,6 +3,8 @@
 
 ## Sprint 12
 
+- **S12 foundation.** Schema 0.24.0: model cards (DRAFT, PROPOSED, APPROVED, RETIRED; four eyes; never edited; state only moves forward; cache epoch `models`), extraction runs, exam runs that finish once, feed subscriptions and deliveries, permissions `model.approve`, `exam.run`, `feed.manage` and the role `model-validator`; `publication_log` records holds, ontology editions, card approvals, finished exams and ACL and role changes in the changing transaction, with `node_id` and `subject`, and is pruned only as a prefix by `publication_log_prune`. `OutboxCursor` keeps the gap rule in one place, with a stateless step and a positions-only horizon shared by the relay and the feed. Graph plugins are isolated (they see the JDK and the graph SPI only) and pinned by `graph.plugin-sha256` (`suci-admin graph plugin-sha256 PLUGIN`). External graph stores: one store per node shared by the Dock, queries and the relay; the Dock writes registry and outbox only (`OutboxOnlyWriter`); reads go through `ScopedGraphReader`, so a store never sees a subtree rule. New module `suci-graph-kit` holds the SPARQL and path conformance kits and the Jena oracle. `ModelsLock` (suci-ml-client) reads models.lock v2 and v1. Sitemap entries for the change feed and the Library Exam (planned).
+- **Real-model tests** read `SUCI_TEST_MODELS_DIR` (not `SUCI_MODELS_DIR`, which test servers would also pick up).
 - **Model files moved to `suci-models`.** The server finds them through `suci.models.dir` (`SUCI_MODELS_DIR`), `models` beside the jar, or the sibling checkout; `pieces.json` stays here, is packed into the jar and pins the folder.
 
 ## Sprint 11
