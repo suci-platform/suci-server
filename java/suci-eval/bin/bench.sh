@@ -9,15 +9,22 @@
 #   suci-eval/bin/bench.sh --search --db-url jdbc:postgresql://localhost:15499/postgres --stages 1000000,3000000,10000000 --minutes 130
 #       search at scale (S11, contract section 9): runs suci-app's SearchBenchRun (the search code is package-private there); a bench container of
 #       suci-platform/postgres:17 with shared_buffers 12GB; writes ~/suci-bench-scratch/s11-bench/search-bench.json unless --out is given.
-#       S11 speed options: --clients 8,24 (one run per count; as of and the route sweep at the first) --queries 400 (per cell) --asof-queries 60
-#       --recall-queries 50 (exact: re-rank 400 and 1,000; index routes: ef_search 200, 400, 800) --sweep-queries 40 (each route forced per
-#       class) --embed-endpoint host:port (a running worker: the query embedding apart and a fused end-to-end row; without it, not measured).
-#       --profile N: the time split (cover and count, lanes, padding, confirm) and auto_explain plans of N single searches a class; add
-#       --measure 1 to run the sweep after it on the same load. Per class the routes block gives the cover's keys and its time.
-#       R2 routes: the index routes (words stop, unfiltered HNSW) only for a reader of every Library whole; every carved class takes words
-#       scope and meaning exact, and one over 2,000,000 passages is refused and reported "refused" (routes, cells, recall, sweep).
-#       --leakage N: leakage v5 on a copy of the database with the largest plants, the carved routes timed in both worlds interleaved,
-#       N a world; the gate is the same non-empty answers and a median shift under max(0.5 ms, 2%).
+#       Options: --clients 8 (one run per count; as of and the route sweep at the first) --queries 400 (per cell) --asof-queries 60
+#       --recall-queries 50 (exact: re-rank 400 and 1,000; index route: ef_search 200, 400, 800, counted by ties) --sweep-queries 40 (each route
+#       forced per class: words gin, words scope, meaning exact; words stop, meaning unfiltered for the reader of every Library).
+#       --profile N: the time split and auto_explain plans of N single searches a class (--profile-classes); add --measure 1 to measure after it.
+#       --leakage N: leakage on two copies of the database (control and planted), every route a carved reader can reach (the cover, words gin,
+#       words scope, meaning exact) timed in both worlds interleaved, N a world; the gate is the same non-empty answers and an order-balanced
+#       paired shift within max(0.5 ms, 2%).
+#       S12 (contract section 4a): --e2e 1 (default) starts the real server on the bench database (--models-dir or SUCI_TEST_MODELS_DIR: the
+#       suci-models folder) and times LibrarySearch.search itself, with the Card lookup, the in-server query embedding, the concept lane and the
+#       audit line inside, beside the lanes alone; --vectors real embeds every passage in-server (cached in --vector-cache, default
+#       <scratch>/s12-vectors, so a repeat reads them back), else synthetic; --gin-first 1 times GIN-first words in the cells (off by default, as in
+#       the server; the leakage run and the route sweep time both words routes either way). The run sets
+#       suci.search.ef-search from recall (the server is restarted with it before anything is timed) and suci.search.as-of-most-documents from
+#       the as-of cells (the largest count with fused p95 under 3 s), both written under settingsFromThisRun. Every cell records who else used
+#       the machine (--max-foreign-cores 1.0: more on average and the cell waits --quiet-wait-seconds 300 and is measured again, up to
+#       --repeat-shared 2 times); <out>.verdict is QUIET or SHARED with the cells. search-bench-1m.sh is the one command for the R2 1M run.
 #
 # The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
 # MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.

@@ -242,8 +242,8 @@ class WordsLaneTest {
             for (SubtreeScope carved : List.of(scope(List.of("o=Bank"), List.of()), scope(List.of(O2), List.of()), scope(List.of(OPEN), List.of(O3)),
                     scope(List.of("o=Bank", "o=Other"), List.of(SHUT)))) {
                 KeywordSearch.Scope s = new KeywordSearch.Scope(carved, null, null);
-                assertEquals(WordsLane.Route.GIN, WordsLane.route(c, s), "a carved scope of now is GIN-first: " + carved);
-                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(WordsLane.planned(c, s), false), "and by its own documents with GIN-first off: " + carved);
+                assertEquals(WordsLane.Route.SCOPE, WordsLane.route(c, s), "a carved scope reads its own documents (GIN-first off by default): " + carved);
+                assertEquals(WordsLane.Route.GIN, WordsLane.route(WordsLane.planned(c, s), true), "and GIN-first when it is on: " + carved);
                 try {
                     WordsLane.rank(c, s, terms(List.of("alpha")), STATS::get, WordsLane.Route.STOP, KeywordSearch.MOST);
                     throw new AssertionError("the stop route is refused to " + carved);
@@ -307,6 +307,9 @@ class WordsLaneTest {
             assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM pg_attribute a JOIN pg_class k ON k.oid = a.attrelid WHERE k.relname LIKE 'chunk_index%' "
                     + "AND k.relkind IN ('r', 'p') AND a.attname = 'lex_terms' AND a.attstorage <> 'm'"), "kept in the row (STORAGE MAIN) in every partition");
             assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM suci.chunk_index WHERE scope_keys <> ARRAY[library_id, wing_node_id, shelf_node_id, volume_node_id]"));
+            assertEquals("0", SearchDb.one(c, "SELECT count(*) FROM pg_class k JOIN pg_index x ON x.indexrelid = k.oid JOIN pg_class t ON t.oid = x.indrelid "
+                    + "WHERE t.relname LIKE 'chunk_index_p%' AND k.relname LIKE '%lex_terms%' AND NOT coalesce(k.reloptions, '{}') @> '{fastupdate=off}'"),
+                    "no pending list in any partition's keyword index: a scan would read lately written hidden rows whole");
         }
     }
 

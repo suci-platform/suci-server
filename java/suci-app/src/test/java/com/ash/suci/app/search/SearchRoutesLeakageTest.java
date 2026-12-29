@@ -380,8 +380,8 @@ class SearchRoutesLeakageTest {
                     KeywordSearch.Scope s = KeywordSearch.planned(c, scope, LibrarySearch.MOST_COUNTED);
                     assertTrue(s.carved(), scope.nodes() + " is carved");
                     assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(s), scope.nodes().toString());
-                    assertEquals(WordsLane.Route.GIN, WordsLane.route(s), scope.nodes().toString());
-                    assertEquals(WordsLane.Route.SCOPE, WordsLane.route(s, false), scope.nodes().toString());
+                    assertEquals(WordsLane.Route.SCOPE, WordsLane.route(s), scope.nodes().toString());
+                    assertEquals(WordsLane.Route.GIN, WordsLane.route(s, true), scope.nodes().toString());
                     try {
                         MeaningLane.nearest(c, s, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
                         throw new AssertionError("the meaning index is refused to " + scope.nodes());

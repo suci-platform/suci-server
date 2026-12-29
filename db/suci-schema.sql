@@ -942,7 +942,9 @@ CREATE TABLE chunk_index (
   scope_keys     UUID[] NOT NULL GENERATED ALWAYS AS (ARRAY[library_id, wing_node_id, shelf_node_id, volume_node_id]) STORED,
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
-CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex_terms, scope_keys);
+-- fastupdate off (S12): no pending list, which every scan reads whole, so a carved reader's GIN-first scan would take longer for
+-- passages written lately anywhere in the partition, hidden ones included; each write updates the index at once instead
+CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex_terms, scope_keys) WITH (fastupdate = off);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);

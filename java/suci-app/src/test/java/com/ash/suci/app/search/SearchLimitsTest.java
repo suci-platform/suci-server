@@ -58,8 +58,8 @@ class SearchLimitsTest {
         assertEquals(WordsLane.Route.STOP, WordsLane.route(planned(0, true)));
         for (long passages : new long[] {0, 1_000, 80_001, 2_000_000}) {
             assertEquals(MeaningLane.Route.EXACT, MeaningLane.route(planned(passages, false)), "carved, " + passages);
-            assertEquals(WordsLane.Route.GIN, WordsLane.route(planned(passages, false)), "carved, " + passages);
-            assertEquals(WordsLane.Route.SCOPE, WordsLane.route(planned(passages, false), false), "carved, GIN-first off, " + passages);
+            assertEquals(WordsLane.Route.SCOPE, WordsLane.route(planned(passages, false)), "carved, " + passages);
+            assertEquals(WordsLane.Route.GIN, WordsLane.route(planned(passages, false), true), "carved, GIN-first on, " + passages);
         }
     }
 

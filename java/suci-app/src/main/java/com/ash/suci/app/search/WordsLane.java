@@ -27,12 +27,13 @@ import java.util.stream.Collectors;
  * Search by words (S11 search speed, R2 routes): the GIN index and the frozen statistics, in one statement for all languages, by one of two
  * routes taken from the scope as the search planned it.
  * <ul>
- * <li><b>gin</b> (S12, GIN-first): every carved scope of now, unless {@code suci.search.words-gin-first} is off. One scan of the keyword
+ * <li><b>gin</b> (S12, GIN-first): a carved scope of now when {@code suci.search.words-gin-first} is on (off by default: not yet through
+ * its leakage gate). One scan of the keyword
  * index a language and term, with the cover's keys in the same scan ({@code scope_keys &&}), so the index intersects the term's matches with
  * the scope itself and only rows in scope reach the table: no row's terms are read to match. The same passages as the scope route. Its index
  * work follows the term's matches in the whole partition (compressed posting lists, skipped through); what it reads from the table follows the
  * scope's own matches only. It ships only after its own leakage run (S12 contract §4a).</li>
- * <li><b>scope</b>: every search as of a time, and a carved scope of now when GIN-first is off. The cover's documents are read by key and their
+ * <li><b>scope</b>: every search as of a time, and every carved scope of now while GIN-first is off. The cover's documents are read by key and their
  * passages by document; past {@link KeywordSearch#MOST} matches the rarest terms choose, and within a term the lowest passage numbers. Its cost,
  * its answer and its timing depend on passages in scope only; its time grows with the scope (LIMITS). Matching reads the inline
  * {@code lex_terms} (no positions), never the out-of-line {@code lex}.</li>
@@ -79,9 +80,9 @@ final class WordsLane {
         return route(planned(c, scope));
     }
 
-    /** The route for a planned scope, GIN-first on: see {@link #route(KeywordSearch.Scope, boolean)}. */
+    /** The route for a planned scope, GIN-first off (the default): see {@link #route(KeywordSearch.Scope, boolean)}. */
     static Route route(KeywordSearch.Scope scope) {
-        return route(scope, true);
+        return route(scope, false);
     }
 
     /**
