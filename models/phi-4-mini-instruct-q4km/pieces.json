@@ -1,0 +1,231 @@
+{
+  "manifestVersion" : 1,
+  "model" : "phi-4-mini-instruct-q4km",
+  "revision" : "cfbefacb99257ffa30c83adab238a50856ac3083",
+  "source" : "https://huggingface.co/microsoft/Phi-4-mini-instruct",
+  "licence" : "MIT",
+  "pieceBytes" : 49000000,
+  "files" : {
+    "LICENSE" : {
+      "size" : 1084,
+      "sha256" : "fa8235e5b48faca34e3ca98cf4f694ef08bd216d28b58071a1f85b1d50cb814d"
+    },
+    "PROVENANCE.txt" : {
+      "size" : 738,
+      "sha256" : "a54ff1b731361f96ce9ee2d56fa478182ad9249a8e92c575b450fb3f773fb2a2"
+    },
+    "card.md" : {
+      "size" : 3293,
+      "sha256" : "e6c36c54c3268fe5df0e56bac162fcb891754be53cfdd12175e81be1a71ffe9d"
+    },
+    "model.gguf" : {
+      "size" : 2493844416,
+      "sha256" : "791720016e014bea62ad5ede224d8fc7dab0ea473051c222ea14af108a55924e",
+      "pieces" : [ {
+        "name" : "model.gguf.part-01",
+        "size" : 49000000,
+        "sha256" : "202185d204addc82335a2cfc5646d896d15b90c7714e094d54122f7d5ee65d81"
+      }, {
+        "name" : "model.gguf.part-02",
+        "size" : 49000000,
+        "sha256" : "2891999422259bffeca414ddfc5dbe3598dea3be54cff2dba65d59e2c63b7c5e"
+      }, {
+        "name" : "model.gguf.part-03",
+        "size" : 49000000,
+        "sha256" : "6732b781fe7d2930f70d9a0909e668c72e900dcc2398303071232421bd989d0c"
+      }, {
+        "name" : "model.gguf.part-04",
+        "size" : 49000000,
+        "sha256" : "49d5b21795e907e2c9e106ef99548e7a383dd34237d7719c23df93db126bf763"
+      }, {
+        "name" : "model.gguf.part-05",
+        "size" : 49000000,
+        "sha256" : "e8d44b533ea02df0ace88411758ab998a3d886f375abb8e4be75756e8a4e1662"
+      }, {
+        "name" : "model.gguf.part-06",
+        "size" : 49000000,
+        "sha256" : "c0aa6c92a63baf1ad624a2657d8f6ce066d9299fa02886cf84ef4b518f908032"
+      }, {
+        "name" : "model.gguf.part-07",
+        "size" : 49000000,
+        "sha256" : "b74cf265b0d80d31e7bf1dfecbb85f34a7c9388f70f5fd35c0e3ca45781b67f2"
+      }, {
+        "name" : "model.gguf.part-08",
+        "size" : 49000000,
+        "sha256" : "161fe1eea3e280e42f43bbb022f0844f4c19f8955b140ae694b6330c510e09b4"
+      }, {
+        "name" : "model.gguf.part-09",
+        "size" : 49000000,
+        "sha256" : "b05e67efa3745a5cc17b2fc717d488303ba711d2fb9a1854e709ad51783f0412"
+      }, {
+        "name" : "model.gguf.part-10",
+        "size" : 49000000,
+        "sha256" : "bf272c8e2895847c6691504dc3752c5efedf2cf36ce149337db0663fa376bb91"
+      }, {
+        "name" : "model.gguf.part-11",
+        "size" : 49000000,
+        "sha256" : "039a1e64fc2b900eb9eb1c48a8411eaf06cc52c0c0f2cbac1102ad0c48285004"
+      }, {
+        "name" : "model.gguf.part-12",
+        "size" : 49000000,
+        "sha256" : "fcd84d5cb98f5cc9a9930946e542e801e2563500470f168736d6c5e6d244521a"
+      }, {
+        "name" : "model.gguf.part-13",
+        "size" : 49000000,
+        "sha256" : "15bf5a40dd75d1a3490d608dafe16030c5e1acbda2c02c665e6ec551c5ee0ca6"
+      }, {
+        "name" : "model.gguf.part-14",
+        "size" : 49000000,
+        "sha256" : "bbb7f9b412ab1499484d7903ccab392c811ef8feffa0c210fb3292213f49ea4c"
+      }, {
+        "name" : "model.gguf.part-15",
+        "size" : 49000000,
+        "sha256" : "5e7bbf5cad72768381050b9598bd471a91a9689d7c698204f99c251ddbff4d3a"
+      }, {
+        "name" : "model.gguf.part-16",
+        "size" : 49000000,
+        "sha256" : "8e9283017a25b93f118d222bd17e22132a66638e7d8de37b1545a0b8747c95ac"
+      }, {
+        "name" : "model.gguf.part-17",
+        "size" : 49000000,
+        "sha256" : "b47a8c1f785f9fcdc5be9809c4dbbad5c16495a46fd09372854f58a1a0612a6d"
+      }, {
+        "name" : "model.gguf.part-18",
+        "size" : 49000000,
+        "sha256" : "35fd87845cfb2bde97b691546917c30dcba995c5347176644c4462e07f1a802a"
+      }, {
+        "name" : "model.gguf.part-19",
+        "size" : 49000000,
+        "sha256" : "a40bf035bde82d7acbcc5b95f3858eaa005045510d8d04601d4c11a2bf6f11ca"
+      }, {
+        "name" : "model.gguf.part-20",
+        "size" : 49000000,
+        "sha256" : "f5b0efcb987b30c97bd9a3a06cfd7cc8413ec1e6a36fe6e0cb996f30f90a37da"
+      }, {
+        "name" : "model.gguf.part-21",
+        "size" : 49000000,
+        "sha256" : "4b8272e4ff9c875612fb0263f2189972b3feb725bf85f94cbe7b24ba3121661e"
+      }, {
+        "name" : "model.gguf.part-22",
+        "size" : 49000000,
+        "sha256" : "f3737909e508dd24e0935945100532110dbdf3abfd66f787df1dfc9aea94e5c5"
+      }, {
+        "name" : "model.gguf.part-23",
+        "size" : 49000000,
+        "sha256" : "2d4a8b73f1d86071abdee1d27da86023e8be183ec202d8846311da9d8d01e9e5"
+      }, {
+        "name" : "model.gguf.part-24",
+        "size" : 49000000,
+        "sha256" : "cff529f90143e45662e22f7ed92e9610bc74b05e3d0ea4f61f8dfd2f710ce005"
+      }, {
+        "name" : "model.gguf.part-25",
+        "size" : 49000000,
+        "sha256" : "6141b9ed2ee632dbfc04653144630ddce2827de8b2b865942af216488da2aa8c"
+      }, {
+        "name" : "model.gguf.part-26",
+        "size" : 49000000,
+        "sha256" : "14f00df3a4c55131815c5a8d4f219834ed3dbda5636a54db386f56016d998fd4"
+      }, {
+        "name" : "model.gguf.part-27",
+        "size" : 49000000,
+        "sha256" : "768e749d346312f7d264210646350f17bc79bf886583e4fe0d163eccf6698f0a"
+      }, {
+        "name" : "model.gguf.part-28",
+        "size" : 49000000,
+        "sha256" : "479746d52d77eba72e574399b20d4b20ac2ac6fa7a0c81a0025b2903f81dfd64"
+      }, {
+        "name" : "model.gguf.part-29",
+        "size" : 49000000,
+        "sha256" : "3bfa58e1d46c1d86e1ab8e6c9caafd17d42923d11e05e776406436733dcd362c"
+      }, {
+        "name" : "model.gguf.part-30",
+        "size" : 49000000,
+        "sha256" : "a5adb994a00fe891404db075f884fe1558e0840647b04f3406d0003f6896ef7a"
+      }, {
+        "name" : "model.gguf.part-31",
+        "size" : 49000000,
+        "sha256" : "91bea6b583c1d819ff19dd5348ce52a6ee8a9b497668f61cf2606ce18e2c137a"
+      }, {
+        "name" : "model.gguf.part-32",
+        "size" : 49000000,
+        "sha256" : "4ed87d6c0643db62c242bb28902a7004e98790200aea92b581d63783b609c6f3"
+      }, {
+        "name" : "model.gguf.part-33",
+        "size" : 49000000,
+        "sha256" : "238dedaae8460c1fb961b75db827bddce0c6021743ff324d161779df2aa90c9a"
+      }, {
+        "name" : "model.gguf.part-34",
+        "size" : 49000000,
+        "sha256" : "8600333db573a5ad3474212818437eddc3df6cfe2c6db68cdd0f2a269ddccfc3"
+      }, {
+        "name" : "model.gguf.part-35",
+        "size" : 49000000,
+        "sha256" : "3cf8194e4975d034a5807f19ce80e4cd22dca810ad4874840d643baedefb038f"
+      }, {
+        "name" : "model.gguf.part-36",
+        "size" : 49000000,
+        "sha256" : "af216b2c9bc5aa8ff8972be2d8368b84dbf0dce42a32b386f288cfc795a2d688"
+      }, {
+        "name" : "model.gguf.part-37",
+        "size" : 49000000,
+        "sha256" : "668a112d0edf59c59481929b563144389baa85887fd92d3ffc85c589ce899c64"
+      }, {
+        "name" : "model.gguf.part-38",
+        "size" : 49000000,
+        "sha256" : "04322243afdd5b105373a20289c6e23d475aa6465193407a21f311069c6f9cea"
+      }, {
+        "name" : "model.gguf.part-39",
+        "size" : 49000000,
+        "sha256" : "d0bc7e5279d874cfc6ec599cd4ea7d9456bd62db562e8facef14c1cb29ae60bb"
+      }, {
+        "name" : "model.gguf.part-40",
+        "size" : 49000000,
+        "sha256" : "a3df3ffc29a12348d49c4860c171bffc0457fe14487e62468bd7981d70658d28"
+      }, {
+        "name" : "model.gguf.part-41",
+        "size" : 49000000,
+        "sha256" : "ab4d4270fb5aa46f1778d4909747adc1cb873abb18f16b3cf3b193c5faea4c01"
+      }, {
+        "name" : "model.gguf.part-42",
+        "size" : 49000000,
+        "sha256" : "e4dfb98af12cce25965276e1af536f87f4e539c6de390857bb2ff6ebc521deda"
+      }, {
+        "name" : "model.gguf.part-43",
+        "size" : 49000000,
+        "sha256" : "bbdc9438387c5b27de7d90c8606436ea7890ceece03e0af242e38f81fd018d55"
+      }, {
+        "name" : "model.gguf.part-44",
+        "size" : 49000000,
+        "sha256" : "925f1c8b3e869dca57bf4618ada1767b3d9c3e7168c5f7ddcfab584c496ddac4"
+      }, {
+        "name" : "model.gguf.part-45",
+        "size" : 49000000,
+        "sha256" : "aa07fee30926c900be1e2ca7a413fd816272c6bebe0667cd6f565b17a7cb9b22"
+      }, {
+        "name" : "model.gguf.part-46",
+        "size" : 49000000,
+        "sha256" : "640c367c6b539dbe1979755e1b93b2e2ba99649677ca7f28f3307bed04847e2d"
+      }, {
+        "name" : "model.gguf.part-47",
+        "size" : 49000000,
+        "sha256" : "346e729a752f393abff8a3ad974d9929e12b1ed80bdff58ca6c1a998aa28483a"
+      }, {
+        "name" : "model.gguf.part-48",
+        "size" : 49000000,
+        "sha256" : "171b9f5a8398995af0569fe061e2627e99beab4cb8b7c638b35b8976a5f475ac"
+      }, {
+        "name" : "model.gguf.part-49",
+        "size" : 49000000,
+        "sha256" : "ee9213a3faa0685d126b12e55b4e4a7a7ba1ccfb5a7817d65d8862f785a2a7fa"
+      }, {
+        "name" : "model.gguf.part-50",
+        "size" : 49000000,
+        "sha256" : "6a8089dfee370e9da466a2eb69f0245131a5a7fbb06350ae144c895000c6724d"
+      }, {
+        "name" : "model.gguf.part-51",
+        "size" : 43844416,
+        "sha256" : "cca3771deef66db02efd18d6fe7e446396effe3bef884048d850da5b7c49778e"
+      } ]
+    }
+  }
+}

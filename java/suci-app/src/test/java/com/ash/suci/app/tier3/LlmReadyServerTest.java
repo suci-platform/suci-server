@@ -66,6 +66,8 @@ class LlmReadyServerTest {
         registry.add("suci.home", home::toString);
         registry.add("suci.lake.root", () -> home.resolve("lake").toString());
         registry.add("suci.auth.token-secret", () -> "test-token-secret-0123456789abcdef-llmready");
+        // off whatever SUCI_MODELS_DIR says: unset providers become bundled where the bundled model is (S13 §6)
+        registry.add("suci.llm.providers", () -> "none");
     }
 
     @AfterAll

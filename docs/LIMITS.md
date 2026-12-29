@@ -456,3 +456,11 @@ The words-skipped class answers by meaning only, with `wordsSkipped` in the answ
 - **What is tested is what the node runs.** A Tier 1 run examines the node's rule pack, a Tier 2 run its worker and a Tier 3 run the local provider whose digest is the card's model SHA-256; a rule pack card's own `sha256` is recorded, not compared with the running pack.
 - **Search is examined on what the exam Library has indexed.** The run waits for the corpus's acquisitions; passages still waiting for their embedding are found by words and concepts only. The Bank of Example scenarios asked as of 2027 dates are not in the set, since a search cannot ask a time later than now.
 - **Generated passages.** The Tier 1, Tier 2 and Tier 3 items are generated (`java/suci-eval/tools/generate_exams.py`) from templates in three languages; they measure the extractors against known answers, not against the variety of real bank prose.
+
+## Bundled language model (S13)
+- **English only.** The bundled model (phi-4-mini-instruct Q4_K_M) passed the S12 Library Exam in English and failed French and German, so its card lists `en` and Tier 3 holds every French or German passage before any call, with one sentence. A document whose front matter states no language is held the same way: Tier 3 never guesses a language. French and German Tier 3 needs an operator's own model server whose card passed the exam in them.
+- **Speed on CPU:** reads about 84 tokens/s and writes about 18 (12 threads, measured above): about 8–9 s a passage. Tier 3 on the bundled model is a background batch.
+- **Memory:** about 3.5 GB resident with an 8,192-token context (estimate, not yet measured through the provider). The start is refused below 8 GB of total memory or below about 4.2 GB available. **No hard memory cap** is set on the child (no cgroup limit, no Job Object); in a container the container's limit applies.
+- **One request at a time** per node.
+- **Windows:** `llama-server.exe` is not code-signed. AppLocker or WDAC may refuse it from a data folder; allow it by its SHA-256 (in `runtime.json`) and unpack it under the program folder (`suci.llm.bundled.runtime-dir`).
+- **Linux runtime:** the linux-x64 runtime in `suci-models` today is the build machine's own (glibc 2.43) and does not start on RHEL 8 or 9; the manylinux_2_28 build (`tools/llama-runtime/`) replaces it.

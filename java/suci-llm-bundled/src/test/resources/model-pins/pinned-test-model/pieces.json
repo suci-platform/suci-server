@@ -1,0 +1,14 @@
+{
+  "manifestVersion" : 1,
+  "model" : "pinned-test-model",
+  "revision" : "r1",
+  "source" : "test",
+  "licence" : "MIT",
+  "pieceBytes" : 1000,
+  "files" : {
+    "model.gguf" : {
+      "size" : 3000,
+      "sha256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

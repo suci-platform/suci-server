@@ -12,4 +12,12 @@
     <!-- ModelPieces and ModelFolder: the pins are checked before a piece is read (not lifted into a shared module in S13) -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-embed</artifactId><version>${project.version}</version></dependency>
   </dependencies>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <!-- the runtime pins: models/runtime/<runtime>/<platform>/pieces.json of this repository, in the jar as model-pins/runtime/...; the model's own
+           pin (models/<model>/pieces.json) is packed by suci-embed. The bytes are in suci-models. -->
+      <resource><directory>${project.basedir}/../../models/runtime</directory><includes><include>*/*/pieces.json</include></includes><targetPath>model-pins/runtime</targetPath></resource>
+    </resources>
+  </build>
 </project>

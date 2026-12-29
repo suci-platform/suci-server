@@ -65,13 +65,36 @@ public final class Tier3Runner {
     private final DocumentText texts;
     private final EditionKeys keys;
     private final Supplier<TransactionalGraphWriter> writer;
+    private final CardLanguages cardLanguages;
+
+    /** The languages an APPROVED {@code LLM} card lists (S13): its model's name and lower-case two-letter codes. */
+    public record Languages(String model, List<String> codes) {
+        public Languages {
+            codes = List.copyOf(codes);
+        }
+    }
+
+    /** The languages of the APPROVED card for a model digest, or empty when no card limits them. */
+    @FunctionalInterface
+    public interface CardLanguages {
+        Optional<Languages> of(String modelDigest);
+    }
+
+    /** What every language hold's sentence starts with: how the after-publish job tells it from the policy's refusal. */
+    public static final String LANGUAGE_HOLD = "Tier 3 was not run on this passage: ";
 
     public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer) {
+        this(gateway, dock, texts, keys, writer, digest -> Optional.empty());
+    }
+
+    public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer,
+            CardLanguages cardLanguages) {
         this.gateway = gateway;
         this.dock = dock;
         this.texts = texts;
         this.keys = keys;
         this.writer = writer;
+        this.cardLanguages = cardLanguages;
     }
 
     public Gateway gateway() {
@@ -104,6 +127,11 @@ public final class Tier3Runner {
         boolean truncated = passages.size() > gateway.settings().maxPassages();
         if (truncated) {
             passages = passages.subList(0, gateway.settings().maxPassages());
+        }
+        String held = languageHold(card, sealer != null, lang);
+        if (held != null) {
+            // before any call: a passage in a language the card does not list is never sent, never run and discarded
+            return new Outcome(Status.POLICY, Optional.empty(), held, generation, passages.size(), truncated, 0, 0, 0, 0, 0, null);
         }
         List<Found> found = new ArrayList<>();
         int calls = 0, replayed = 0, dropped = 0, invalid = 0;
@@ -147,6 +175,44 @@ public final class Tier3Runner {
     }
 
     private record Found(JsonNode item, int offset, UUID callId, int generation) {
+    }
+
+    /**
+     * The language hold (S13, rule c): the provider this Edition's passages would go to, chosen as the gateway chooses it, and the languages of
+     * its model's APPROVED card. A passage in a language the card does not list, or in no stated language (never guessed), is held with one
+     * sentence; null when it may run, or when the gateway would refuse it anyway.
+     */
+    String languageHold(PgEditions.Card card, boolean sealed, String lang) {
+        var policy = gateway.policies().effective(card.volume());
+        if (!policy.enabled()) {
+            return null;
+        }
+        LlmGateway.Residency allowed = sealed ? LlmGateway.Residency.LOCAL : policy.policy().maxResidency();
+        Optional<Gateway.Route> route = gateway.routes().stream().filter(r -> r.info().residency().ordinal() <= allowed.ordinal()).findFirst();
+        if (route.isEmpty()) {
+            return null;
+        }
+        Optional<Languages> limits = cardLanguages.of(route.get().info().modelDigest());
+        if (limits.isEmpty() || limits.get().codes().contains(lang)) {
+            return null;
+        }
+        return languageSentence(limits.get(), lang);
+    }
+
+    static String languageSentence(Languages limits, String lang) {
+        List<String> names = limits.codes().stream().map(Tier3Runner::languageName).toList();
+        String approved = names.size() == 1 ? names.getFirst()
+                : String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.getLast();
+        String which = lang == null || lang.isBlank() || lang.equals("und") ? "this document does not state its language"
+                : "this passage is in " + languageName(lang);
+        // the card names the model folder (phi-4-mini-instruct-q4km); the sentence names the model, without its quantisation
+        String model = limits.model().replaceFirst("-(q\\d\\w*|bf16|f16|f32)$", "");
+        return LANGUAGE_HOLD + "the language model " + model + " is approved for " + approved + " only, and " + which + ".";
+    }
+
+    private static String languageName(String code) {
+        String name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH);
+        return name.isBlank() || name.equalsIgnoreCase(code) ? code : name;
     }
 
     /** The texts a provider that is not local must not see: Tier 1 identifiers and Tier 2 PERSON mentions, as the document writes them. */

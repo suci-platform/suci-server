@@ -261,6 +261,50 @@ on Admin > Approvals by a second person holding `model.approve`, after a passing
 | `suci.models.gate.enforce` | `false` | Turns the gate on outside production; production cannot turn it off |
 | `suci.models.held-retry-seconds` | `60` | How long a held run waits before it looks again |
 
+### The bundled language model (Sprint 13)
+
+Sūci ships a small language model for Tier 3: **phi-4-mini-instruct Q4_K_M** (MIT, 2.5 GB, its pieces in `suci-models`), run by llama.cpp's
+`llama-server` v1.2.0 as a child process of the server on `127.0.0.1`. When `suci.llm.providers` is **not set** and the node has the model folder
+and a runtime folder for its platform in `suci.models.dir`, the gateway's one provider is `bundled`; otherwise Tier 3 stays off as before and the
+start log says why in one sentence. A set value is never changed: `none` (or empty) keeps the gateway off, and an install that names providers
+keeps them. "Default" means the provider exists: `llm_policies` and an APPROVED card (production) still decide whether Tier 3 runs, and the card's
+`languages` hold every passage in another language (or in no stated language) before any call. The bundled model's card lists `en` only.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.llm.provider.bundled.model` | `phi-4-mini-instruct-q4km` | The model folder under `suci.models.dir` |
+| `suci.llm.bundled.runtime` | `llama-server-v1.2.0` | The folder under `<suci.models.dir>/runtime/`; the platform folder (`linux-x64`, `linux-aarch64`, `win-x64`) is chosen by the server |
+| `suci.llm.bundled.runtime-dir` | empty | An unpacked runtime (a `noexec` cache, an allow-listed program folder); its files are checked against `runtime.json` all the same |
+| `suci.llm.bundled.start` | `on-demand` | Or `at-boot`: started in the background once the server is up (the start never waits for it) |
+| `suci.llm.bundled.idle-minutes` | `30` | The child is stopped after this long without a call, giving its memory back; `0`: never |
+| `suci.llm.bundled.threads` | half the cores, 2–12 | Threads of the child, for reading and writing alike |
+| `suci.llm.bundled.context-tokens` | `8192` | Fixed for the child's life |
+| `suci.llm.bundled.min-ram-gb` | `8` | A machine (or container) with less total memory never starts the model |
+| `suci.llm.bundled.start-seconds` | `120` | Patience for loading the model and its warm-up |
+
+These are launch settings; an Admin override row cannot set them. The provider is always `local` (fixed in code) and answers one request at a time.
+
+**What happens at the first call.** The pieces are joined into `<suci.home>/cache/models/<model>/<sha256>/model.gguf` (pinned `pieces.json`
+checked first, every piece checked, the joined file hashed; reused afterwards after hashing it again; 2.5 GB of free disk). The runtime zip is
+checked and unpacked into `<suci.home>/cache/runtime/<sha256>/` (`rwx------`), every file checked against `runtime.json`. Memory is checked: the
+start is refused, with one sentence in the log, the status and the audit, when total memory is under `min-ram-gb` or available memory is under the
+model's size × 1.3 + 1 GB (about 4.2 GB). A fresh 256-bit key is written to `<suci.home>/run/llm-bundled.key` (owner-only), the child is started in
+a clean environment (no `LLAMA_ARG_*`, no proxies), its process id and command go to `<suci.home>/run/llm-bundled.pid`, and its output to
+`<suci.home>/logs/llm-bundled.log` (rotated at 16 MB, three kept; prompts are never logged). The provider is ready once `/health` answers and one
+fixed warm-up completion returns the JSON asked for. A child that dies is started again on a later call after 1, 2 and 4 s; after a fourth failure
+in 10 minutes the model is unavailable until the server restarts. A child left by a killed JVM is ended at the next start, only if its process is
+still running the command written in the pid file. Each start, stop and failure writes one `llm.model.load` audit record (actor `node:<id>`).
+
+**The child's flags** (each checked against llama-server v1.2.0's `--help`): `--model <joined file> --alias <model> --host 127.0.0.1 --port <free
+port> --api-key-file <run/llm-bundled.key> --parallel 1 --threads N --threads-batch N --ctx-size N --no-webui --no-slots --no-cache-prompt
+--offline --log-colors off`. Metrics and `POST /props` are off by default in that version.
+
+`/api/v1/health/ready` reports it under `llm`: `off`, `idle`, `starting`, `ready`, or `unavailable` with the sentence. It never makes the node DOWN.
+
+**Tier 3 again.** `suci-admin tier3 reextract [--under DN]` (`POST /api/v1/llm/reextract`, llm.manage) queues `tier3.reextract` for Editions
+with no Tier 3 run under the model and prompt now in use: those published before the card was approved or the policy turned on, and those held
+by a model or language hold that has cleared. The background workers run them newest first, under the same policy, card and language checks.
+
 ### Library Exam (Sprint 12)
 
 An exam is YAML packaged from `java/suci-eval/exams/` (`t1-rules`, `t2-entities`, `t3-quantities`, `search-scenarios`, `leakage-blind`), with

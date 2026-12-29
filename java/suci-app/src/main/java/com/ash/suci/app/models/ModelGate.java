@@ -77,6 +77,30 @@ public class ModelGate implements ModelCards {
         return card.isPresent() || !enforcing ? new Verdict(card.orElse(null), null) : new Verdict(null, sentence("Tier 3 model", modelDigest));
     }
 
+    /**
+     * The languages of the APPROVED {@code LLM} card for this hash (S13), with the card's model name; empty when no card is approved for it or the
+     * card does not limit them. Tier 3 holds a passage in any other language before a call, whether or not the gate is enforcing: the hold is the
+     * card's.
+     */
+    public Optional<com.ash.suci.app.tier3.Tier3Runner.Languages> languages(String modelSha256) {
+        Optional<UUID> card = card("LLM", modelSha256);
+        if (card.isEmpty()) {
+            return Optional.empty();
+        }
+        return Tx.run(ds, c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT model, languages FROM model_cards WHERE model_card_id = ?")) {
+                ps.setObject(1, card.get());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || rs.getArray(2) == null) {
+                        return Optional.<com.ash.suci.app.tier3.Tier3Runner.Languages>empty();
+                    }
+                    String[] codes = (String[]) rs.getArray(2).getArray();
+                    return Optional.of(new com.ash.suci.app.tier3.Tier3Runner.Languages(rs.getString(1), java.util.List.of(codes)));
+                }
+            }
+        });
+    }
+
     public Duration retryAfter() {
         return retry;
     }

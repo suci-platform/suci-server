@@ -57,6 +57,8 @@ public final class SuciAdmin {
                   [--workers N] [--index-workers N] [--default-graph IRI]
                   --rebuild: the store is empty; its indexes are dropped for the load and built again in parallel
               graph plugin-sha256 PLUGIN                      the digest of a graph plugin (a jar or a folder of jars), for graph.plugin-sha256
+              tier3 reextract [--under DN]                    queue Tier 3 again for Editions with no run under the model and prompt now in use
+                                                              (without --under: every Library you manage); run in the background, newest first
 
             """ + ScimCommands.USAGE + """
 
@@ -293,6 +295,18 @@ public final class SuciAdmin {
             }
             case "scim" -> new ScimCommands(this).run(a);
             case "graph" -> graph(a);
+            case "tier3" -> {
+                String sub = a.required("a tier3 command (reextract)");
+                if (!sub.equals("reextract")) {
+                    throw new Misuse("there is no tier3 command '" + sub + "'; tier3 reextract [--under DN]");
+                }
+                ObjectNode body = JSON.createObjectNode();
+                if (a.option("under") != null) {
+                    body.put("under", a.option("under"));
+                }
+                JsonNode r = call("POST", "/api/v1/llm/reextract", body);
+                show(r, () -> out.println("queued " + r.path("queued").asInt() + " Editions for Tier 3 again under " + join(r.path("under"))));
+            }
             default -> throw new Misuse("there is no command '" + name + "'");
         }
         if (!a.positional.isEmpty()) {

@@ -54,7 +54,8 @@ public final class Extract3Job implements DockJob {
                     + o.retryAt().map(t -> " until " + t).orElse("") + ".");
         }
         // a held model waits for its card; it is not the policy's refusal, which ends the job
-        if (o.status() == Status.POLICY && o.reason() != null && o.reason().startsWith(ModelHeld.PREFIX)) {
+        // so is a language hold (S13): shown on the Dock like a model hold, and run once the card lists the language
+        if (o.status() == Status.POLICY && o.reason() != null && (o.reason().startsWith(ModelHeld.PREFIX) || o.reason().startsWith(Tier3Runner.LANGUAGE_HOLD))) {
             throw new ModelHeld(o.reason(), gate.retryAfter());
         }
         ctx.done(o.results() == null ? c -> {

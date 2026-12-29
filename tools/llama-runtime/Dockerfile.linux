@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# llama-server for Linux in the manylinux_2_28 image (glibc 2.28, AlmaLinux 8, GCC toolset): it starts on RHEL 8 and 9 and anything newer.
+# The image is a download the owner approves (README.md); pin it by digest. Nothing else is fetched: the llama.cpp source is the build context,
+# checked out at the pinned commit, and the build has no network (docker build --network=none).
+#   x86-64:  docker build --network=none -f tools/llama-runtime/Dockerfile.linux --build-arg BASE=quay.io/pypa/manylinux_2_28_x86_64@sha256:<digest> -o out/linux-x64 <llama.cpp>
+#   aarch64: docker build --network=none -f tools/llama-runtime/Dockerfile.linux --build-arg BASE=quay.io/pypa/manylinux_2_28_aarch64@sha256:<digest> -o out/linux-aarch64 <llama.cpp>
+#            (on an arm64 host, or on this one with qemu-user-static and binfmt, a second approved download)
+ARG BASE
+FROM ${BASE} AS build
+WORKDIR /src
+COPY . .
+# CPU only; every x86-64 CPU served by run-time dispatch (GGML_CPU_ALL_VARIANTS, loaded as backends); no curl and no OpenSSL (the child is
+# reached on 127.0.0.1 only and never downloads); no web UI; no OpenMP (ggml's own threads, no libgomp to install); libstdc++ and libgcc static.
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF \
+      -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CONNECT=OFF \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+      -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+      -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+ && cmake --build build --target llama-server -j"$(nproc)" \
+ && mkdir -p /out && cp -L build/bin/llama-server build/bin/*.so* /out/ \
+ && objdump -T /out/* 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 > /out/glibc-floor.txt
+
+FROM scratch
+COPY --from=build /out/ /

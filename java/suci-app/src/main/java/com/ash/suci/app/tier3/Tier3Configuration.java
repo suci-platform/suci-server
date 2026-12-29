@@ -34,7 +34,10 @@ public class Tier3Configuration {
 
     @Bean
     LlmSettings llmSettings(Environment env) {
-        LlmSettings s = LlmSettings.from(env::getProperty);
+        // unset providers become bundled on a node that has the bundled model (S13); a node without it stays off, as before
+        String node = env.getProperty("suci.node.id", "");
+        String providers = com.ash.suci.app.bundled.BundledLlmConfiguration.providers(env::getProperty, node, LOG);
+        LlmSettings s = LlmSettings.from(k -> k.equals(LlmSettings.PREFIX + "providers") ? providers : env.getProperty(k));
         List<String> refusals = s.productionRefusals();
         if (!refusals.isEmpty()) {
             if (ProductionProfile.production(env)) {
@@ -79,8 +82,9 @@ public class Tier3Configuration {
     }
 
     @Bean
-    Tier3Runner tier3Runner(Gateway gateway, PgDock dock, com.ash.suci.dock.extract.DocumentText texts, PgEditionKeys keys, GraphStores store) {
-        return new Tier3Runner(gateway, dock, texts, keys, store::writer);
+    Tier3Runner tier3Runner(Gateway gateway, PgDock dock, com.ash.suci.dock.extract.DocumentText texts, PgEditionKeys keys, GraphStores store,
+            com.ash.suci.app.models.ModelGate gate) {
+        return new Tier3Runner(gateway, dock, texts, keys, store::writer, gate::languages);
     }
 
     @Bean
