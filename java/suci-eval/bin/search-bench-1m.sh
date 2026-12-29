@@ -42,7 +42,7 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   HEAVY_TIMEOUT="${HEAVY_TIMEOUT:-14h}" SUCI_TEST_MODELS_DIR="$MODELS" "$HERE/bench.sh" --search --db-url "$DB_URL" --stages 1000000 --clients 8 \
     --queries 400 --asof-queries 60 --recall-queries 50 --sweep-queries 40 --profile 10 --profile-classes whole,30k,agent,10%,deny-heavy --measure 1 \
     --leakage 400 --e2e 1 --vectors real --models-dir "$MODELS" --scratch "$SCRATCH" --out "$OUT" --minutes 720 --start-free-gb 45 --min-free-gb 15 \
-    --maintenance-mem 8GB --max-foreign-cores 1.0 --repeat-shared 2 --quiet-wait-seconds 300 || { echo "search-bench-1m: the bench failed (see above)." >&2; exit 1; }
+    --maintenance-mem 8GB --max-foreign-cores 1.0 --repeat-shared 2 --quiet-wait-seconds 300 "$@" || { echo "search-bench-1m: the bench failed (see above)." >&2; exit 1; }
   VERDICT="$(cat "$OUT.verdict" 2>/dev/null || echo "MISSING")"
   echo "search-bench-1m: machine: $VERDICT"
   case "$VERDICT" in

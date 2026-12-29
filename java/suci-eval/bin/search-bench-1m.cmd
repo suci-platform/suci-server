@@ -22,7 +22,7 @@ set "repo=%MAVEN_REPO%"
 if "%repo%"=="" set "repo=%USERPROFILE%\suci-bench-scratch\lake-m2"
 cd /d "%~dp0..\.."
 call mvnw.cmd -q -o -Dmaven.repo.local="%repo%" -pl suci-app -am test -Dtest=SearchBenchRun -Dsurefire.failIfNoSpecifiedTests=false ^
-  -Djava.io.tmpdir="%scratch%\build-tmp" -Dsuci.bench.args="--search --db-url %db% --stages 1000000 --clients 8 --queries 400 --asof-queries 60 --recall-queries 50 --sweep-queries 40 --profile 10 --profile-classes whole,30k,agent,10%%,deny-heavy --measure 1 --leakage 400 --e2e 1 --vectors real --models-dir %SUCI_TEST_MODELS_DIR% --scratch %scratch% --out %scratch%\search-bench-1m.json --minutes 720 --start-free-gb 45 --min-free-gb 15 --maintenance-mem 8GB --max-foreign-cores 1.0 --repeat-shared 2 --quiet-wait-seconds 300"
+  -Djava.io.tmpdir="%scratch%\build-tmp" -Dsuci.bench.args="--search --db-url %db% --stages 1000000 --clients 8 --queries 400 --asof-queries 60 --recall-queries 50 --sweep-queries 40 --profile 10 --profile-classes whole,30k,agent,10%%,deny-heavy --measure 1 --leakage 400 --e2e 1 --vectors real --models-dir %SUCI_TEST_MODELS_DIR% --scratch %scratch% --out %scratch%\search-bench-1m.json --minutes 720 --start-free-gb 45 --min-free-gb 15 --maintenance-mem 8GB --max-foreign-cores 1.0 --repeat-shared 2 --quiet-wait-seconds 300 %*"
 if errorlevel 1 (echo search-bench-1m: the bench failed. 1>&2 & exit /b 1)
 findstr /b "QUIET" "%scratch%\search-bench-1m.json.verdict" >nul 2>&1
 if errorlevel 1 (echo search-bench-1m: the machine's load is not known on Windows, or the run shared it: see %scratch%\search-bench-1m.json.verdict 1>&2 & exit /b 3)
