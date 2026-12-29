@@ -320,6 +320,42 @@ sentence with a `queryId` (500, `SUC-5000`), the detail going to the server log 
 Every call is audited as `graph.query` with the SHA-256 of the query (never its text), the times asked as of, the rows and whether the
 answer was cut; an agent's human is in `on_behalf_of`. `suci.graph.query.node-concurrency` (default 16) caps the queries one node runs at once.
 
+## An external graph store: the `sparql` plugin (Sprint 12)
+
+The graph lives in Sūci's own PostgreSQL unless `graph.provider` names another. The `sparql` plugin keeps it in any store that speaks the
+SPARQL 1.1 protocol (certified on Apache Jena Fuseki). It is a plugin, never on the server's class path: copy
+`suci-graph-sparql/target/plugins/sparql/` into the plugins folder and pin it (`sha256sum *.jar | sha256sum` in that folder, `LC_ALL=C`).
+
+```yaml
+graph:
+  provider: sparql
+  plugins-dir: /opt/suci/plugins
+  plugin-sha256: <64 hex digits>
+  options:
+    query-endpoint: https://store.bank.example:3030/suci/query
+    update-endpoint: https://store.bank.example:3030/suci/update
+    username: suci                      # or bearer-token; credentials go only over https, or to this machine
+    password: ${SUCI_GRAPH_PASSWORD}
+    log-retention-days: 7               # required, at most 30: how long the store keeps its own logs (they may hold shredded text)
+```
+
+| Option | Default | |
+|---|---|---|
+| `query-endpoint`, `update-endpoint` | (required) | The store's SPARQL query and update URLs |
+| `username` + `password`, or `bearer-token` | none | Sent in the `Authorization` header; secrets, never logged |
+| `connect-timeout-ms` | 5000 | |
+| `query-timeout-ms` | 30000 | The longest a query runs, whatever the caller asks; enforced by the client |
+| `write-timeout-ms` | 60000 | The longest one batch of changes may take |
+| `max-scope-graphs` | 2000 | The most graphs one query may read; more is refused ("narrow it with under") |
+| `max-request-bytes` | 1048576 | The largest query text sent; larger is refused the same way |
+| `max-response-bytes` | 67108864 | The largest answer read; larger is refused |
+| `timeout-hint` | fuseki | `fuseki` also tells the store the limit (`timeout`, seconds); `none` leaves it to the store's own setting |
+| `truststore`, `truststore-password` | the JVM's | A PKCS#12 trust store for the store's certificate |
+| `log-retention-days` | (required) | 0 to 30 |
+
+The Dock writes the graph outbox only; the relay (lease `graph-writer`) applies it to the store, one update request per batch, fenced by the
+lease's token inside the store. Reads go through the server's scoped reader. The limits are in [LIMITS.md](LIMITS.md).
+
 ## The Stacks API
 
 | Call | Needs | What it does |

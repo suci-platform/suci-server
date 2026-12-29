@@ -12,6 +12,7 @@ import com.ash.suci.graph.spi.GraphStore;
 import com.ash.suci.graph.spi.GraphWriter;
 import com.ash.suci.graph.spi.TransactionalGraphWriter;
 import com.ash.suci.query.ScopedGraphReader;
+import com.ash.suci.query.ValuesScopeRewriter;
 import java.nio.file.Path;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -109,7 +110,9 @@ public final class GraphStores implements AutoCloseable {
                 reader = s.reader();
             } else {
                 writer = new OutboxOnlyWriter(catalog);
-                reader = new ScopedGraphReader(s.reader(), new PgGraphScopes(catalog)::expand, caps.maxScopeGraphs());
+                // a store that declares property paths answers them over the scope it is given (the SPARQL plugin's FROM clauses)
+                reader = new ScopedGraphReader(s.reader(), new PgGraphScopes(catalog)::expand, caps.maxScopeGraphs(),
+                        new ValuesScopeRewriter(caps.propertyPaths()));
             }
             opened = s;
         }

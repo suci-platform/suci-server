@@ -11,6 +11,7 @@ import com.ash.suci.graph.model.GraphTier;
 import com.ash.suci.graph.model.Term;
 import com.ash.suci.graph.plan.Expr;
 import com.ash.suci.graph.plan.QueryPlan;
+import com.ash.suci.graph.spi.GraphCapabilities;
 import com.ash.suci.graph.spi.GraphException;
 import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.graph.spi.LensRouter;
@@ -160,6 +161,7 @@ public class GraphQueries {
             SparqlParser.Parsed parsed = parse(req.query());
             caps(parsed.plan());
             Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, req.under(), req.graphs(), req.kgs(), validAt, knownAt);
+            notAsOfDomain(rule, knownAt, now);
             Map<String, Object> out = new LinkedHashMap<>();
             try (Permit p = permit(who, req.timeoutMs())) {
                 QueryLimits limits = new QueryLimits(req.limit(), Duration.ofMillis(req.timeoutMs()));
@@ -851,6 +853,22 @@ public class GraphQueries {
             s = s.narrowKgs(named);
         }
         return Optional.of(s);
+    }
+
+    /**
+     * A store outside the catalogue's transaction with no history of its own (Sprint 12, the SPARQL plugin) holds Domain KG graphs only as
+     * they are now, so an as-of read of them is refused, never answered from today's statements. Edition graphs never change, so they are
+     * read as of any time through the scope. Asked only of a reader whose scope admits something, so a refusal says nothing about hidden
+     * graphs.
+     */
+    private void notAsOfDomain(Optional<GraphScope.Rule.Subtrees> rule, Instant knownAt, Instant now) {
+        if (rule.isEmpty() || !knownAt.isBefore(now) || !rule.get().tiers().contains(GraphTier.DOMAIN)) {
+            return;
+        }
+        GraphCapabilities caps = stores.capabilities();
+        if (!caps.sameTransactionAsCatalog() && !caps.history()) {
+            throw bad("This graph store cannot read Domain KG graphs as they were known earlier; ask with graphs=editions, or without knownAt.");
+        }
     }
 
     private boolean visible(String who, CallNumber node) {
