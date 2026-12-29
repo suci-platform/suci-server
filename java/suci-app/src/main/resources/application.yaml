@@ -153,6 +153,10 @@ suci:
     poll-millis: 250            # long-poll check interval
     pull-subscriptions: 20      # open pull feeds per principal; the oldest closes past this
     sweep-seconds: 5            # feed.sweep interval
+    sweep-lookback-seconds: 900 # the sweeper looks back this far for boundaries committed late
+    stream-beat-seconds: 15     # SSE sends a fresh cursor at least this often
+    streams-per-subscription: 2 # concurrent streams; past this 429
+    streams-per-principal: 8
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)
