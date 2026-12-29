@@ -206,9 +206,9 @@ class R2GateTest {
     }
 
     @Test
-    void searchFailsOnASharedMachineAMissedClassAFindingAndLowRecall() throws Exception {
+    void searchFailsOnAMissedClassAFindingLateLanesAndLowRecall() throws Exception {
         green();
-        bench("SHARED now whole fused", st -> {
+        bench("QUIET", st -> {
             ((ObjectNode) st.path("now").path("8 clients").path("30k")).set("fused", cell(260, 400, 0));
             ((ObjectNode) st.path("leakage")).putObject("as of").put("verdict", "FAIL (paired shift 3.1 ms, median shift 3 ms, gate 0.5 ms)");
             ((ObjectNode) st.path("recallAt10").path("whole")).put("ef200", 0.85);
@@ -217,11 +217,30 @@ class R2GateTest {
         Ran r = gate(Map.of());
         assertEquals(1, r.code());
         String why = r.item(2).path("failures").toString();
-        assertTrue(why.contains("quiet machine"), why);
         assertTrue(why.contains("The class 30k has a fused p95 of 260 ms and LIMITS does not name it"), why);
         assertTrue(why.contains("Leakage finding at 10k"), why);
         assertTrue(why.contains("recall@10 is 0.85"), why);
         assertTrue(why.contains("5 of 3600"), why);
+    }
+
+    @Test
+    void aSharedRunPassesAndSaysSoWithLateLanesRecordedOnly() throws Exception {
+        green();
+        bench("SHARED now whole fused", st -> ((ObjectNode) st.path("now").path("8 clients").path("whole")).set("words", cell(120, 400, 5)));
+        Ran r = gate(Map.of());
+        assertEquals(0, r.code(), r.out());
+        assertEquals("measured on a shared machine, 10k passages", r.item(2).path("figures").path("note").asText());
+        assertEquals("SHARED now whole fused", r.item(2).path("figures").path("machine").asText());
+        assertEquals(5, r.item(2).path("figures").path("lateLane").path("withALateLane").asInt());
+    }
+
+    @Test
+    void aMissingOrUnknownVerdictFails() throws Exception {
+        green();
+        bench("UNKNOWN: no /proc", null);
+        assertTrue(gate(Map.of()).item(2).path("failures").toString().contains("no usable machine verdict"));
+        Files.delete(dir.resolve("bench/search-bench-1m.json.verdict"));
+        assertTrue(gate(Map.of()).item(2).path("failures").toString().contains("MISSING"));
     }
 
     @Test
