@@ -413,3 +413,7 @@ The words-skipped class answers by meaning only, with `wordsSkipped` in the answ
     - The bench reports both the median shift and the paired shift. The paired shift takes each sample's two worlds back to back, and averages the first-world-first and first-world-second halves so the order effect cancels.
   - **The reader of the whole Bank, with a hidden Library planted:** "stop and unfiltered" in the world without it, and "scope and exact" in the world with it. This is the stated limit above, measured.
 - **Not done here.** The real-API Editions; the 3M stage; the query embedding time; the leakage gate at 10M; a 10M run on a quiet machine; binary COPY (text COPY was used); the Card lookup, concept lane and audit line in the timed path. The bench database, container and its data were removed at the end.
+
+## Local language model speed (S11 measurement, for S12's Library Exam)
+- **Measured 2026-12-28** with llama.cpp v1.2.0 (`llama-bench`, CPU only, 12 threads, Q4_K_M) on the 24-core test machine while other work kept the load average at 12–27, so these are floors. Phi-4-mini-instruct 3.8B (2.3 GB): reads 84 tokens/s, writes 18 tokens/s. Granite 3.3 2B (1.4 GB): reads 106 tokens/s, writes 20 tokens/s.
+- **What it means for Tier 3:** a passage of about 250 tokens with about 100 tokens of JSON out takes about 8–9 s with Phi-4-mini and 7–8 s with Granite 2B, per process. Tier 3 therefore runs as a background batch, never while a reader waits. Quality is not measured yet: the S12 Library Exam decides it per language.
