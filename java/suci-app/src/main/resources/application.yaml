@@ -146,6 +146,13 @@ suci:
   #     attempts: 3                                      # tries a call (1 to 10)
   #     backoff-millis: 200                              # first wait between tries
   #     batch: 32                                        # passages a call (1 to 256)
+  feed:                       # S12 change feed (docs/LIMITS.md "Change feed")
+    retention-days: ${SUCI_FEED_RETENTION_DAYS:35}   # older cursors answer 410
+    window: 5000                # positions read per call below the horizon
+    pad-millis: 50              # replies end on this step
+    poll-millis: 250            # long-poll check interval
+    pull-subscriptions: 20      # open pull feeds per principal; the oldest closes past this
+    sweep-seconds: 5            # feed.sweep interval
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

@@ -533,6 +533,9 @@ CREATE TABLE catalog_cards (
   chain_hash         TEXT NOT NULL CHECK (chain_hash ~ '^[0-9a-f]{64}$'),
   UNIQUE (chain_library, chain_seq),
   UNIQUE (volume_node_id, version_num));
+-- S12 feed sweeper: window boundaries by time.
+CREATE INDEX catalog_cards_effective ON catalog_cards (effective_at) WHERE effective_at IS NOT NULL;
+CREATE INDEX catalog_cards_expires ON catalog_cards (expires_at) WHERE expires_at IS NOT NULL;
 
 -- What a card's chain hash covers, joined by '|': the previous hash (64 zeros for the first), card id, Edition name, content SHA-256, signature
 -- (hex), signing key, lake reference, lake protection, retain-until and committed-at (microseconds since 1970; empty when null), and the lake
@@ -687,6 +690,9 @@ CREATE TABLE volume_windows (
   CHECK (expires_at IS NULL OR effective_at IS NULL OR expires_at > effective_at),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE UNIQUE INDEX volume_windows_current ON volume_windows (volume_node_id) WHERE tx_to IS NULL;
+-- S12 feed sweeper: boundaries are found by time without reading the whole table.
+CREATE INDEX volume_windows_effective ON volume_windows (effective_at) WHERE tx_to IS NULL AND effective_at IS NOT NULL;
+CREATE INDEX volume_windows_expires ON volume_windows (expires_at) WHERE tx_to IS NULL AND expires_at IS NOT NULL;
 
 -- Inside a window at a time: null bounds are open.
 CREATE FUNCTION visible_at(effective TIMESTAMPTZ, expires TIMESTAMPTZ, at TIMESTAMPTZ) RETURNS BOOLEAN
