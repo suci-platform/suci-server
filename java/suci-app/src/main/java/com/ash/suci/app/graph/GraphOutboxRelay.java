@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +46,7 @@ public final class GraphOutboxRelay {
 
     private final DataSource ds;
     private final Cluster cluster;
-    private final GraphWriter writer;
+    private final Supplier<GraphWriter> writer;
     private final String provider;
     private final String nodeId;
     private final int batch;
@@ -60,6 +61,14 @@ public final class GraphOutboxRelay {
 
     /** @param provider the configured graph provider's name; the PostgreSQL one is written in the catalogue's transaction, so the relay does nothing for it */
     public GraphOutboxRelay(DataSource ds, Cluster cluster, GraphWriter writer, String provider, String nodeId, int batch, Duration ttl) {
+        this(ds, cluster, writer == null ? (Supplier<GraphWriter>) null : () -> writer, provider, nodeId, batch, ttl);
+    }
+
+    /**
+     * @param writer the store's writer, asked for at each run (Sprint 12: the node's one store, opened on first use by GraphStores, so a node
+     *               starts while its store is unreachable); it may answer null when there is nothing to relay to
+     */
+    public GraphOutboxRelay(DataSource ds, Cluster cluster, Supplier<GraphWriter> writer, String provider, String nodeId, int batch, Duration ttl) {
         this.ds = ds;
         this.cluster = cluster;
         this.writer = writer;
@@ -75,7 +84,7 @@ public final class GraphOutboxRelay {
 
     /** Takes or extends the lease and applies one batch. */
     public synchronized Run runOnce() {
-        if (!enabled()) {
+        if (!enabled() || writer.get() == null) {
             return new Run(false, 0, 0);
         }
         Optional<Lease> lease = cluster.acquire(LEASE, nodeId, ttl);
@@ -149,8 +158,12 @@ public final class GraphOutboxRelay {
                 send = decoded;
                 long upTo = send.isEmpty() ? last : send.getLast().position;
                 if (!send.isEmpty()) {
+                    GraphWriter store = writer.get();
+                    if (store == null) {
+                        throw new IllegalStateException("the graph store has no writer to relay to.");
+                    }
                     try {
-                        writer.apply(changes, new GraphPosition(upTo), lease.fencingToken());
+                        store.apply(changes, new GraphPosition(upTo), lease.fencingToken());
                     } catch (GraphException e) {
                         if (e.kind() == GraphException.Kind.FENCED) {
                             throw new ClusterException("fenced: the graph store refused token " + lease.fencingToken() + ": " + e.getMessage(), e);

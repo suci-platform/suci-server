@@ -3,9 +3,6 @@ package com.ash.suci.app.graph;
 
 import com.ash.suci.core.cluster.Cluster;
 import com.ash.suci.core.config.SuciConfig;
-import com.ash.suci.graph.spi.GraphProviders;
-import com.ash.suci.graph.spi.GraphStore;
-import java.nio.file.Path;
 import java.time.Duration;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -17,42 +14,18 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 
 /**
- * Wires the relay. With the default provider (postgres, written in the catalogue's transaction) no store is opened and the relay does
- * nothing; with any other provider the store is opened here and the relay feeds it from the graph outbox.
+ * Wires the relay. With the default provider (postgres, written in the catalogue's transaction) the relay does nothing; with any other
+ * provider it feeds the store from the graph outbox, through the node's one store instance (GraphStores, Sprint 12): the store the Dock's
+ * registry and the query surface use, opened on first use.
  */
 @Configuration
 class GraphOutboxRelayConfiguration {
 
     private static final Logger LOG = LoggerFactory.getLogger(GraphOutboxRelayConfiguration.class);
 
-    @Bean(destroyMethod = "close")
-    RelayStore graphRelayStore(SuciConfig config, DataSource ds) {
-        SuciConfig.Graph g = config.graph();
-        if ("postgres".equals(g.provider())) {
-            return new RelayStore(null);
-        }
-        return new RelayStore(GraphProviders.named(g.provider(), g.pluginsDir() == null ? null : Path.of(g.pluginsDir())).open(g.options(), ds));
-    }
-
     @Bean
-    GraphOutboxRelay graphOutboxRelay(SuciConfig config, DataSource ds, Cluster cluster, RelayStore store) {
-        return new GraphOutboxRelay(ds, cluster, store.store == null ? null : store.store.writer(), config.graph().provider(), config.node().id(), 500,
-                Duration.ofSeconds(30));
-    }
-
-    static final class RelayStore implements AutoCloseable {
-        final GraphStore store;
-
-        RelayStore(GraphStore store) {
-            this.store = store;
-        }
-
-        @Override
-        public void close() {
-            if (store != null) {
-                store.close();
-            }
-        }
+    GraphOutboxRelay graphOutboxRelay(SuciConfig config, DataSource ds, Cluster cluster, GraphStores stores) {
+        return new GraphOutboxRelay(ds, cluster, stores::relayWriter, config.graph().provider(), config.node().id(), 500, Duration.ofSeconds(30));
     }
 
     @Bean

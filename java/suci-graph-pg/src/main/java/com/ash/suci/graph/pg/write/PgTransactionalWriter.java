@@ -59,20 +59,27 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
     private static final System.Logger LOG = System.getLogger(PgTransactionalWriter.class.getName());
 
     private final DataSource ds;
+    // OutboxOnlyWriter (Sprint 12): the registry and the outbox rows only; the statements live in an external store
+    private final boolean registryOnly;
 
     /** @param ds the catalog's pool, used only by the non-transactional {@link #apply(List, GraphPosition, long)} */
     public PgTransactionalWriter(DataSource ds) {
+        this(ds, false);
+    }
+
+    PgTransactionalWriter(DataSource ds, boolean registryOnly) {
         this.ds = ds;
+        this.registryOnly = registryOnly;
     }
 
     @Override
     public GraphPosition apply(Connection c, List<GraphChange> changes) {
         long position = 0;
         try {
-            if (changes.stream().anyMatch(ch -> ch instanceof GraphChange.DropGraph)) {
+            if (!registryOnly && changes.stream().anyMatch(ch -> ch instanceof GraphChange.DropGraph)) {
                 TermCollector.exclusive(c);                   // before any row lock of the graph store: see TermCollector
             }
-            Freed freed = new Freed();
+            Freed freed = new Freed(registryOnly);
             for (GraphChange ch : changes) {
                 position = Math.max(position, one(c, ch, freed));
             }
@@ -166,6 +173,12 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
     /** The terms the dropped statements of one change list used: collected once, at its end. */
     private static final class Freed {
         final Set<Long> ids = new java.util.HashSet<>();
+        /** No statements are kept here (an external store holds them): only the registry and the outbox are written. */
+        final boolean registryOnly;
+
+        Freed(boolean registryOnly) {
+            this.registryOnly = registryOnly;
+        }
 
         void add(long[] used) {
             for (long id : used) {
@@ -216,8 +229,8 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         }
         switch (ch) {
             case GraphChange.CreateGraph g -> create(c, g, freed);
-            case GraphChange.AddQuads a -> add(c, a.quads());
-            case GraphChange.RemoveQuads r -> remove(c, r.quads());
+            case GraphChange.AddQuads a -> add(c, a.quads(), freed.registryOnly);
+            case GraphChange.RemoveQuads r -> remove(c, r.quads(), freed.registryOnly);
             case GraphChange.DropGraph d -> drop(c, d.graph(), freed);
         }
         return position;
@@ -331,6 +344,9 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
             txFrom = now(c);
         }
+        if (freed.registryOnly) {
+            return;
+        }
         term(c, g.graph());
         insertQuads(c, gid, g.graph(), g.quads(), txFrom);
     }
@@ -360,9 +376,11 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
      * a dropped graph's do, and its body stays in the outbox.
      */
     private static void retireOrphan(Connection c, long gid, String owner, Term.Iri graph, Freed freed) throws SQLException {
-        // rare (the catalogue changed underneath Sūci): here the exclusive term lock comes after this graph's row lock
-        TermCollector.exclusive(c);
-        freed.add(TermCollector.deleteStatements(c, gid));
+        if (!freed.registryOnly) {
+            // rare (the catalogue changed underneath Sūci): here the exclusive term lock comes after this graph's row lock
+            TermCollector.exclusive(c);
+            freed.add(TermCollector.deleteStatements(c, gid));
+        }
         try (PreparedStatement ps = c.prepareStatement("UPDATE rdf_graphs SET iri = iri || '#orphaned-' || graph_id, "
                 + "dropped_at = COALESCE(dropped_at, now()) WHERE graph_id = ?")) {
             ps.setLong(1, gid);
@@ -372,7 +390,7 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
                 + "so the card now holding that Edition number can be written.", graph.value(), owner);
     }
 
-    private static void add(Connection c, List<Quad> quads) throws SQLException {
+    private static void add(Connection c, List<Quad> quads, boolean registryOnly) throws SQLException {
         Timestamp now = now(c);
         for (Map.Entry<Term.Iri, List<Quad>> e : byGraph(quads).entrySet()) {
             GraphRow row = graphRow(c, e.getKey());
@@ -382,11 +400,13 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             if (row.tier == GraphTier.EDITION) {
                 throw new GraphException(GraphException.Kind.INVALID, "An Edition graph is written once and never changed.");
             }
-            insertQuads(c, row.id, e.getKey(), e.getValue(), now);
+            if (!registryOnly) {
+                insertQuads(c, row.id, e.getKey(), e.getValue(), now);
+            }
         }
     }
 
-    private static void remove(Connection c, List<Quad> quads) throws SQLException {
+    private static void remove(Connection c, List<Quad> quads, boolean registryOnly) throws SQLException {
         for (Map.Entry<Term.Iri, List<Quad>> e : byGraph(quads).entrySet()) {
             GraphRow row = graphRow(c, e.getKey());
             if (row == null || row.dropped) {
@@ -394,6 +414,9 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
             }
             if (row.tier == GraphTier.EDITION) {
                 throw new GraphException(GraphException.Kind.INVALID, "An Edition graph is written once and never changed.");
+            }
+            if (registryOnly) {
+                continue;
             }
             Map<Term, Long> ids = lookup(c, terms(e.getKey(), e.getValue()));
             List<long[]> spo = new ArrayList<>();
@@ -430,7 +453,9 @@ public final class PgTransactionalWriter implements TransactionalGraphWriter {
         if (row == null || row.dropped) {
             return;
         }
-        freed.add(TermCollector.deleteStatements(c, row.id));
+        if (!freed.registryOnly) {
+            freed.add(TermCollector.deleteStatements(c, row.id));
+        }
         try (PreparedStatement ps = c.prepareStatement("UPDATE rdf_graphs SET dropped_at = now() WHERE graph_id = ?")) {
             ps.setLong(1, row.id);
             ps.executeUpdate();
