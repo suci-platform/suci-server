@@ -19,8 +19,8 @@
 #       S12 (contract section 4a): --e2e 1 (default) starts the real server on the bench database (--models-dir or SUCI_TEST_MODELS_DIR: the
 #       suci-models folder) and times LibrarySearch.search itself, with the Card lookup, the in-server query embedding, the concept lane and the
 #       audit line inside, beside the lanes alone; --vectors real embeds every passage in-server (cached in --vector-cache, default
-#       <scratch>/s12-vectors, so a repeat reads them back), else synthetic; --gin-first 1 times GIN-first words in the cells (off by default, as in
-#       the server; the leakage run and the route sweep time both words routes either way). The run sets
+#       <scratch>/s12-vectors, so a repeat reads them back), else synthetic; GIN-first words is not timed (refused in production, left for R3;
+#       the leakage run and the route sweep time the scope, stop and as-of routes). The run sets
 #       suci.search.ef-search from recall (the server is restarted with it before anything is timed) and suci.search.as-of-most-documents from
 #       the as-of cells (the largest count with fused p95 under 3 s), both written under settingsFromThisRun. Every cell records who else used
 #       the machine (--max-foreign-cores 1.0: more on average and the cell waits --quiet-wait-seconds 300 and is measured again, up to

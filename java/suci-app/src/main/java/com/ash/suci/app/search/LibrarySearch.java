@@ -4,6 +4,7 @@ package com.ash.suci.app.search;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.graph.GraphScopes;
+import com.ash.suci.app.profile.ProductionProfile;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
@@ -99,7 +100,7 @@ public class LibrarySearch {
     /**
      * Whether a carved scope of now takes the GIN-first words route ({@code suci.search.words-gin-first}, S12 contract §4a item 1). Off by
      * default: in the bench's smoke run its time followed 10,000 hidden matching passages (paired shift 3.7 ms against a 0.5 ms gate), so it
-     * does not ship until a leakage run passes; the answers are the same either way.
+     * does not ship until a leakage run passes (R3); the answers are the same either way. The production profile refuses to start with it on.
      */
     private final boolean ginFirst;
     /** {@code hnsw.ef_search} for the reader of every Library ({@code suci.search.ef-search}), set from the bench's recall on real embeddings. */
@@ -107,12 +108,23 @@ public class LibrarySearch {
     /** The most documents a search as of a time may cover ({@code suci.search.as-of-most-documents}), set from the bench (p95 under 3 s). */
     private final int asOfMost;
 
+    /** Why the production profile refuses {@code suci.search.words-gin-first=true}, or null when it does not (development, or off). */
+    static String ginFirstRefusal(String profile, boolean ginFirst) {
+        return ginFirst && "production".equalsIgnoreCase(profile == null ? "" : profile.strip())
+                ? "suci.search.words-gin-first is on, and GIN-first words has not passed its leakage gate (it is planned for R3)." : null;
+    }
+
     public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
             SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait,
             @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget,
             @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:false}") boolean ginFirst,
             @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
-            @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost) {
+            @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost,
+            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile) {
+        String refusal = ginFirstRefusal(profile, ginFirst);
+        if (refusal != null) {
+            throw new IllegalStateException(ProductionProfile.message(List.of(refusal)));
+        }
         if (efSearch < 40 || efSearch > 1_000) {
             throw new IllegalArgumentException("suci.search.ef-search must be between 40 and 1000: " + efSearch);
         }
