@@ -242,6 +242,10 @@ public final class Scores {
             return subject.stream().anyMatch(s -> where.contains(s.toLowerCase(Locale.ROOT)));
         }
 
+        public int passages() {
+            return passages;
+        }
+
         public double recall() {
             return gold == 0 ? 1 : (double) recalled / gold;
         }

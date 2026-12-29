@@ -46,20 +46,34 @@ class ExamCliTest {
             int code = cli.run(new String[] {"exam", "run", "--local", "--exam", "t3-quantities", "--llm-url", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
                     "--model", "granite-3.3-2b", "--model-sha256", "a".repeat(64), "--limit", "2", "--out", reports.toString(), "--key-file",
                     dir.resolve("k.key").toString()});
-            assertEquals(1, code, out + " " + err);                    // nothing found: under the floor
+            assertEquals(1, code, out + " " + err);                    // a trial is not judged (and found nothing)
             assertEquals(6, calls.get(), "two passages a language");
-            assertTrue(out.toString().startsWith("FAILED"), out.toString());
+            assertTrue(out.toString().startsWith("NOT_JUDGED"), out.toString());
+            assertTrue(out.toString().contains("A trial over 2 passages a language is not judged"), out.toString());
             JsonNode report = json.readTree(Files.readString(reports.resolve("report.json")));
             assertEquals(2, report.path("limitedPerLanguage").asInt());
             assertEquals("a".repeat(64), report.path("modelSha256").asText());
             assertEquals(0.0, report.at("/scores/recall.fr").asDouble());
             assertTrue(Files.readString(reports.resolve("report.md")).contains("| fr | 2 |"));
+            JsonNode line = json.readTree(Files.readAllLines(reports.resolve("answers.jsonl")).getFirst());
+            assertEquals("{\"items\":[]}", line.at("/answer/raw").asText(), "the model's text is kept");
+
+            // scored again without the model: the answers are grounded again from their text
+            ByteArrayOutputStream rs = new ByteArrayOutputStream();
+            assertEquals(1, new ExamCli(new PrintStream(rs, true, StandardCharsets.UTF_8), System.err).run(new String[] {"exam", "rescore", "--answers",
+                    reports.resolve("answers.jsonl").toString()}), rs.toString());
+            assertEquals(6, calls.get(), "the model is not asked");
+            JsonNode re = json.readTree(Files.readString(reports.resolve("rescore").resolve("report.json")));
+            assertEquals(6, re.at("/rescoredFrom/regrounded").asInt());
+            assertEquals(2, re.path("limitedPerLanguage").asInt());
+            assertEquals("a".repeat(64), re.path("modelSha256").asText());
+            assertEquals(report.path("scores"), re.path("scores"));
 
             ByteArrayOutputStream v = new ByteArrayOutputStream();
             int ok = new ExamCli(new PrintStream(v, true, StandardCharsets.UTF_8), System.err).run(new String[] {"exam", "verify", "--report",
                     reports.resolve("report.json").toString(), "--signature", reports.resolve("report.sig.json").toString()});
             assertEquals(0, ok, v.toString());
-            Files.writeString(reports.resolve("report.json"), Files.readString(reports.resolve("report.json")).replace("FAILED", "PASSED"));
+            Files.writeString(reports.resolve("report.json"), Files.readString(reports.resolve("report.json")).replace("NOT_JUDGED", "PASSED"));
             assertEquals(1, new ExamCli(new PrintStream(new ByteArrayOutputStream()), System.err).run(new String[] {"exam", "verify", "--report",
                     reports.resolve("report.json").toString(), "--signature", reports.resolve("report.sig.json").toString()}));
 

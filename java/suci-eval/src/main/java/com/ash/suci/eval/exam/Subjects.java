@@ -28,17 +28,23 @@ public final class Subjects {
 
     /**
      * What the model answered for one passage. {@code invalid}: the answer failed its schema; {@code failed}: the provider did not answer
-     * (one sentence, never quoting the passage); {@code dropped}: items whose span is not in the passage, or whose value is not in its span.
+     * (one sentence, never quoting the passage); {@code dropped}: items whose span is not in the passage, or whose value is not in its span;
+     * {@code raw}: the model's text as received (kept so saved answers can be checked again).
      */
-    public record Answer(List<Item> items, int dropped, boolean invalid, String failed) {
+    public record Answer(List<Item> items, int dropped, boolean invalid, String failed, String raw) {
+        public Answer(List<Item> items, int dropped, boolean invalid, String failed) {
+            this(items, dropped, invalid, failed, null);
+        }
+
         public static Answer failure(String sentence) {
-            return new Answer(List.of(), 0, false, sentence);
+            return new Answer(List.of(), 0, false, sentence, null);
         }
     }
 
     /** Tier 3 over one passage, through the same checks as the gateway (schema, then span grounding). */
     public interface Tier3Reader {
-        Answer read(String passage);
+        /** @param lang the passage's language (ISO 639-1); it decides how numbers in spans are read */
+        Answer read(String passage, String lang);
 
         /** The provider and model digest, for the report. */
         String describe();
