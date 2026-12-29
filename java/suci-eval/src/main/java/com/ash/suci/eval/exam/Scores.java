@@ -170,6 +170,19 @@ public final class Scores {
      * A value as compared: lower case, without currency codes or symbols, the percent sign, thousands separators, spaces or a closing full
      * stop. A scale or a unit stays ({@code 50 Mio.} is not {@code 50}; {@code 30 days} is not {@code 30}).
      */
+    /**
+     * A value matches its gold: the same text once normalised ({@link #norm}), or the same amount, each read in the passage's language
+     * with any currency, percent sign or scale word ({@code GBP 15 million} is {@code 15000000}, {@code 83,25 %} of a French passage is
+     * {@code 83.25}).
+     */
+    static boolean same(String gold, String got, String lang) {
+        if (norm(gold).equals(norm(got))) {
+            return true;
+        }
+        java.math.BigDecimal g = com.ash.suci.llm.check.OutputCheck.amount(gold, lang), a = com.ash.suci.llm.check.OutputCheck.amount(got, lang);
+        return g != null && a != null && g.compareTo(a) == 0;
+    }
+
     static String norm(String v) {
         if (v == null) {
             return "";
@@ -191,6 +204,22 @@ public final class Scores {
 
     /** Tier 3 counts for one language, summed over its passages. */
     public static final class Tier3 {
+
+        private final String lang;
+
+        /** Scores of one language's passages: numbers are compared as numbers, read the way the language writes them. */
+        public Tier3(String lang) {
+            this.lang = lang;
+        }
+
+        public Tier3() {
+            this(null);
+        }
+
+        private boolean same(String gold, String got) {
+            return Scores.same(gold, got, lang);
+        }
+
         int gold, recalled, kept, dropped, invalid, failed, passages, relTp, relFp, relFn;
 
         /** Scores one passage's answer against its gold quantities. */
@@ -207,9 +236,9 @@ public final class Scores {
             dropped += a.dropped();
             boolean[] valueUsed = new boolean[a.items().size()], relUsed = new boolean[a.items().size()];
             for (Exam.Fact f : facts) {
-                String v = norm(f.value());
+                String v = f.value();
                 for (int i = 0; i < a.items().size(); i++) {
-                    if (!valueUsed[i] && norm(a.items().get(i).value()).equals(v)) {
+                    if (!valueUsed[i] && same(v, a.items().get(i).value())) {
                         valueUsed[i] = true;
                         recalled++;
                         break;
@@ -218,7 +247,7 @@ public final class Scores {
                 boolean rel = false;
                 for (int i = 0; i < a.items().size(); i++) {
                     Subjects.Item it = a.items().get(i);
-                    if (!relUsed[i] && norm(it.value()).equals(v) && (it.op() == null || op(it.op()).equals(op(f.op()))) && names(it, f.subject())) {
+                    if (!relUsed[i] && same(v, it.value()) && (it.op() == null || op(it.op()).equals(op(f.op()))) && names(it, f.subject())) {
                         relUsed[i] = true;
                         rel = true;
                         break;
