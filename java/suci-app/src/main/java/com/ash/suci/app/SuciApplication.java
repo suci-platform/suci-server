@@ -42,7 +42,7 @@ public class SuciApplication {
      */
     static java.nio.file.Path ownTempFolder() {
         String given = System.getProperty("java.io.tmpdir", "");
-        boolean systemDefault = given.isEmpty() || given.equals("/tmp") || given.equals("/tmp/") || given.equals("/var/tmp");
+        boolean systemDefault = isSystemTemp(given, System.getenv());
         java.nio.file.Path tmp;
         if (!systemDefault) {
             tmp = java.nio.file.Path.of(given);
@@ -63,5 +63,40 @@ public class SuciApplication {
         System.setProperty("server.tomcat.basedir", tmp.resolve("tomcat").toString());
         tempFolder = tmp;
         return tmp;
+    }
+
+    /**
+     * Whether a {@code java.io.tmpdir} is the system's shared folder: {@code /tmp} or {@code /var/tmp}, or on Windows {@code %TEMP%},
+     * {@code %TMP%}, {@code %LOCALAPPDATA%\Temp} or {@code %SystemRoot%\Temp} (compared without case, slash direction or a trailing slash).
+     */
+    static boolean isSystemTemp(String given, Map<String, String> env) {
+        if (given == null || given.isBlank()) {
+            return true;
+        }
+        java.util.List<String> system = new java.util.ArrayList<>(java.util.List.of("/tmp", "/var/tmp"));
+        for (String k : java.util.List.of("TEMP", "TMP")) {
+            String v = env.get(k);
+            if (v != null && !v.isBlank()) {
+                system.add(v);
+            }
+        }
+        String local = env.get("LOCALAPPDATA");
+        if (local != null && !local.isBlank()) {
+            system.add(local + "\\Temp");
+        }
+        String root = env.get("SystemRoot");
+        if (root != null && !root.isBlank()) {
+            system.add(root + "\\Temp");
+        }
+        String g = comparable(given);
+        return system.stream().map(SuciApplication::comparable).anyMatch(g::equals);
+    }
+
+    private static String comparable(String path) {
+        String p = path.strip().replace('\\', '/');
+        while (p.length() > 1 && p.endsWith("/")) {
+            p = p.substring(0, p.length() - 1);
+        }
+        return p.toLowerCase(java.util.Locale.ROOT);
     }
 }

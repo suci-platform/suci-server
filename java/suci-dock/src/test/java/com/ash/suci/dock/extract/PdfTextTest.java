@@ -251,4 +251,16 @@ class PdfTextTest {
         assertFalse(texts.read(file("policy.pdf"), PDF).isSkipped());
         System.out.println("PDF of 100 pages, " + out.size() + " bytes: " + millis + " ms a read; of 2 pages: " + (System.nanoTime() - t0) / 1_000_000 + " ms");
     }
+
+    @Test
+    void theReaderGetsNoEnvironmentButWhatAWindowsJvmNeeds() {
+        java.util.Map<String, String> env = new java.util.HashMap<>(java.util.Map.of("SystemRoot", "C:\\Windows", "windir", "C:\\Windows",
+                "TEMP", "C:\\suci\\tmp", "Tmp", "C:\\suci\\tmp", "SUCI_DB_PASSWORD", "secret", "PATH", "C:\\bin"));
+        java.util.Map<String, String> linux = new java.util.HashMap<>(env);
+        PdfText.childEnvironment(linux, false);
+        assertTrue(linux.isEmpty(), "nothing passes on Linux");
+        PdfText.childEnvironment(env, true);
+        assertEquals(new TreeSet<>(List.of("SystemRoot", "windir", "TEMP", "Tmp")), new TreeSet<>(env.keySet()));
+        assertEquals(PdfText.WINDOWS ? "NUL" : "/dev/null", PdfText.NULL_DEVICE);
+    }
 }

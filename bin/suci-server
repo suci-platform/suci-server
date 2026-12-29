@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-# suci-server: starts a Sūci Server node. Its temporary files stay in its own folder, never in the system's /tmp:
+# suci-server: starts a Sūci Server node (on Windows: bin\suci-server.cmd or bin\suci-server.ps1). Its temporary files stay in its own folder, never in the system's /tmp:
 #   SUCI_TEMP_DIR if set (kept as it is: it may be shared), else <SUCI_HOME>/tmp (emptied first: what a killed run left).
 # The JVM reads java.io.tmpdir once, at start, so it must be given here; setting it later does not reach Tomcat or the lake.
 #   SUCI_HOME=/var/lib/suci bin/suci-server -Dsuci.settings.file=/etc/suci/base.ini,/etc/suci/secrets.ini

@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -163,7 +164,7 @@ public final class PdfText {
                 // quick to start; one thread's work
                 "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xshare:auto",
                 // no file of its own: the JVM writes its counters and crash reports to /tmp or the current folder unless told not to
-                "-XX:-UsePerfData", "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=/dev/null",
+                "-XX:-UsePerfData", "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=" + NULL_DEVICE,
                 "-Djava.io.tmpdir=" + tmp, "-Duser.home=" + tmp, "-Djava.awt.headless=true",
                 // the same on every machine
                 "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=", "-Duser.timezone=UTC"));
@@ -171,8 +172,31 @@ public final class PdfText {
         c.addAll(List.of("-cp", String.join(java.io.File.pathSeparator, classPath(tmp).stream().map(Path::toString).toList()), PdfReader.class.getName(),
                 String.valueOf(settings.maxPages()), String.valueOf(settings.maxChars()), String.valueOf(settings.seconds())));
         ProcessBuilder b = new ProcessBuilder(c).directory(tmp.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-        b.environment().clear();                                      // the server's secrets may be in its environment
+        childEnvironment(b.environment(), WINDOWS);
         return b.start();
+    }
+
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+    /** Where the reader's crash report goes: nowhere. */
+    static final String NULL_DEVICE = WINDOWS ? "NUL" : "/dev/null";
+    /** What a JVM needs from the environment on Windows to start (sockets, its temporary files); nothing else is passed. */
+    static final List<String> WINDOWS_KEEP = List.of("SystemRoot", "WINDIR", "TEMP", "TMP");
+
+    /**
+     * The reader starts with an empty environment (the server's secrets may be in its own), except on Windows, where a JVM without
+     * {@code SystemRoot} cannot open a socket or load its libraries: those few names are kept, matched without regard to case.
+     */
+    static void childEnvironment(Map<String, String> env, boolean windows) {
+        Map<String, String> kept = new java.util.LinkedHashMap<>();
+        if (windows) {
+            for (Map.Entry<String, String> e : env.entrySet()) {
+                if (WINDOWS_KEEP.stream().anyMatch(k -> k.equalsIgnoreCase(e.getKey()))) {
+                    kept.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        env.clear();
+        env.putAll(kept);
     }
 
     /** The five jars the reader needs. Inside the server's jar they are not files, so they are copied once to the temporary folder. */

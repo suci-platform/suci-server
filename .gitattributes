@@ -1,3 +1,32 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Proprietary: see LICENSE.
+# Line endings (S11 Windows portability): text is LF in the repository and in every checkout, whatever core.autocrlf says, so that scripts
+# copied into images, checked-in data, golden files and SQL keep their bytes; Windows scripts are CRLF; binary files are never touched.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.onnx binary
+*.pdf binary
+*.zip binary
+*.part binary
+*.part-* binary
+*.gguf binary
+*.xlsx binary
+*.docx binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.parquet binary
+*.avro binary
+*.gz binary
+*.tgz binary
+*.tar binary
+*.jar binary
+*.pyc binary
 # the checked-in model (S11): bytes as they are on every system; no line-end conversion, no textual diff or merge
 models/** binary
-bin/*.cmd text eol=crlf
