@@ -31,11 +31,14 @@ import java.util.TreeMap;
  *
  * <p>A timing probe is judged as S11 ended (copied worlds, interleaved, the order-balanced paired shift two-sided within max(0.5 ms, 2%)), and
  * may also come back {@link Outcome#SHARED}: the machine was too loaded for its figures to decide either way, so the probe refused to judge.
- * The verdict is then {@code SHARED}, which does not pass: the run must be repeated on a quieter machine, as the 1M bench's is.
+ * The verdict is then {@code SHARED}, which does not pass: the run must be repeated on a quieter machine, as the 1M bench's is. A SHARED run
+ * counts (it may close a sprint, by the S13 ruling; the quiet run is due before the pilot bank) only when nothing was found, every non-timing
+ * probe is clean, every family's control fired, and the planted timing shift was detected in the same run: if the planted shift went
+ * undetected, the machine was too loaded to see even a known leak, and the run is {@code VOID}.
  *
  * <p>The result passes only when every family ran, no probe found anything, no probe failed to run or was refused a judgement, and each
  * family's planted-leak control fired. {@code java com.ash.suci.eval.leakage.LeakageV7 <dir>} joins the parts again, prints the summary and
- * exits 0 when it passes, 3 when it only shared the machine, 1 otherwise.
+ * exits 0 when it passes, 3 when it only shared the machine, 4 when it is void, 1 otherwise.
  */
 public final class LeakageV7 {
 
@@ -127,6 +130,7 @@ public final class LeakageV7 {
         ArrayNode findings = JSON.createArrayNode(), errors = JSON.createArrayNode(), shared = JSON.createArrayNode();
         ArrayNode residuals = JSON.createArrayNode(), measurements = JSON.createArrayNode();
         int timing = 0;
+        boolean plantedShift = false;
         for (JsonNode part : parts) {
             for (JsonNode p : part.path("probes")) {
                 ObjectNode fam = families.computeIfAbsent(p.path("family").asText(), k -> family());
@@ -135,6 +139,7 @@ public final class LeakageV7 {
                 fam.put(key(o), fam.path(key(o)).asInt() + 1);
                 if ("TIMING".equals(p.path("kind").asText())) {
                     timing++;
+                    plantedShift |= o == Outcome.CONTROL_FIRED;
                 }
                 ObjectNode line = JSON.createObjectNode().put("family", p.path("family").asText()).put("kind", p.path("kind").asText("LEAKAGE"))
                         .put("probe", p.path("name").asText()).put("outcome", o.name()).put("detail", p.path("detail").asText());
@@ -164,10 +169,10 @@ public final class LeakageV7 {
             fam.put("controlFired", fam.path(key(Outcome.CONTROL_FIRED)).asInt() > 0 && fam.path(key(Outcome.CONTROL_SILENT)).asInt() == 0);
         }
         boolean failed = !findings.isEmpty() || !errors.isEmpty() || !missing.isEmpty() || !silent.isEmpty();
-        String verdict = failed ? "FAIL" : !shared.isEmpty() ? "SHARED" : "PASS";
+        String verdict = failed ? "FAIL" : shared.isEmpty() ? "PASS" : plantedShift ? "SHARED" : "VOID";
         ObjectNode out = JSON.createObjectNode().put("suite", "leakage").put("version", "v7").put("at", Instant.now().toString())
                 .put("pass", "PASS".equals(verdict)).put("verdict", verdict).put("findingCount", findings.size()).put("errorCount", errors.size())
-                .put("sharedCount", shared.size()).put("timingProbes", timing);
+                .put("sharedCount", shared.size()).put("timingProbes", timing).put("plantedTimingShiftDetected", plantedShift);
         missing.forEach(out.putArray("missingFamilies")::add);
         silent.forEach(out.putArray("familiesWithoutAControl")::add);
         ObjectNode fams = out.putObject("families");
@@ -212,7 +217,8 @@ public final class LeakageV7 {
         StringBuilder b = new StringBuilder("# Leakage suite v7\n\n")
                 .append(switch (verdict) {
                     case "PASS" -> "**Pass.** ";
-                    case "SHARED" -> "**Shared machine: not judged.** ";
+                    case "SHARED" -> "**Shared machine: not judged.** The planted timing shift was detected in this run. ";
+                    case "VOID" -> "**Void: not a pass.** The machine was too loaded to detect even the planted timing shift. ";
                     default -> "**Fail.** ";
                 })
                 .append(r.path("findingCount").asInt()).append(" findings, ").append(r.path("errorCount").asInt()).append(" errors, ")
@@ -265,6 +271,11 @@ public final class LeakageV7 {
         JsonNode r = join(dir);
         System.out.println(markdown(r));
         String verdict = r.path("verdict").asText();
-        System.exit("PASS".equals(verdict) ? 0 : "SHARED".equals(verdict) ? 3 : 1);
+        System.exit(switch (verdict) {
+            case "PASS" -> 0;
+            case "SHARED" -> 3;
+            case "VOID" -> 4;
+            default -> 1;
+        });
     }
 }

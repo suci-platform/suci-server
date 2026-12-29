@@ -99,11 +99,17 @@ class LeakageV7TimingTest {
     static final UUID MISSING = UUID.fromString("0dd00000-0000-4000-8000-0000000000aa");
     static final CallNumber GHOST = DEN.child("cn", "Ghost"), HIDDEN_NODE = DEN.child("cn", "H0");
 
-    /** [0] as built, [1] its copy with the plants (the Shelves' hold on the hidden content) in. */
-    static final SearchDb[] worlds = new SearchDb[2];
-    static final PgShelves[] shelves = new PgShelves[2];
+    /**
+     * [0] with the hidden content, on no Shelf a reader sees; [1] its copy with the plants (the Shelves' hold on the hidden content) in; [2] a
+     * copy made before the hidden content, for the catalogue-size probe (as v6 timed hidden data against none).
+     */
+    static final SearchDb[] worlds = new SearchDb[3];
+    static final PgShelves[] shelves = new PgShelves[3];
+    /** Hidden Shelves (homed in the Vault) in both worlds; in the second each also holds Pub. */
+    static final int HIDDEN_SHELVES = 1_000;
+    static final List<UUID> hiddenShelves = new ArrayList<>();
     static String query;
-    static UUID dyn, stat, hidden, narrow;
+    static UUID dyn, stat, hidden, narrow, wing;
 
     @BeforeAll
     static void build() throws Exception {
@@ -144,6 +150,14 @@ class LeakageV7TimingTest {
         shelves[0].addMembers(WES, stat, List.of(new PgShelves.MemberSpec(PUB, "INCLUDE", null)));
         hidden = shelves[0].create(WES, new PgShelves.Draft("SHELF", VAULT, "Vault reading", null, "STATIC", null, null)).id();
         narrow = shelves[0].create(WES, new PgShelves.Draft("SHELF", RISK, "Risk reading", null, "STATIC", null, null)).id();
+        wing = shelves[0].create(WES, new PgShelves.Draft("SHELF", RISK, "Pub reading", null, "STATIC", null, null)).id();
+        shelves[0].addMembers(WES, wing, List.of(new PgShelves.MemberSpec(PUB, "INCLUDE", null)));
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(true);
+            SearchDb.run(c, "VACUUM ANALYZE");
+        }
+        worlds[2] = db.copy();
+        db = db.reopen();
         // the hidden content goes into both worlds, so that they hold the same Library and differ in the Shelves alone: a first design put it
         // in the second world only and the gate then timed the Library's size (every probe of a 50,000-card catalogue costs a little more than
         // one of a 41-card catalogue, the same plan rows, no hidden row read), not what a Shelf holds
@@ -158,7 +172,7 @@ class LeakageV7TimingTest {
         worlds[0] = db.copy();
         db.close();
         plant(worlds[1]);
-        for (int w = 0; w < 2; w++) {
+        for (int w = 0; w < 3; w++) {
             shelves[w] = new PgShelves(worlds[w].ds, "timing", TypeExpander.NONE);
             try (Connection c = worlds[w].ds.getConnection()) {
                 c.setAutoCommit(true);
@@ -285,6 +299,23 @@ class LeakageV7TimingTest {
                     + "WHERE n.ltree_path <@ '" + DEN.ltree() + "'"));
             assertTrue(hiddenPassages >= 10_000, "10,000 hidden passages: " + hiddenPassages);
         }
+        // hidden Shelves, in both worlds, so the member and match tables have the size of a Library in use: each holds the Vault's Wing; the
+        // first also holds a match of every hidden Edition (as a dynamic Shelf would), with its index rows
+        PgShelves made = new PgShelves(world.ds, "timing", TypeExpander.NONE);
+        for (int i = 0; i < HIDDEN_SHELVES; i++) {
+            UUID id = made.create(WES, new PgShelves.Draft("SHELF", VAULT, "Vault " + i, null, "STATIC", null, null)).id();
+            made.addMembers(WES, id, List.of(new PgShelves.MemberSpec(BOX, "INCLUDE", null)));
+            hiddenShelves.add(id);
+        }
+        try (Connection c = world.ds.getConnection()) {
+            c.setAutoCommit(true);
+            UUID big = hiddenShelves.getFirst();
+            SearchDb.run(c, "INSERT INTO shelf_matches (shelf_id, version, card_id, volume_node_id) SELECT '" + big + "', 1, cc.card_id, cc.volume_node_id "
+                    + "FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE n.ltree_path <@ '" + DEN.ltree() + "' OR n.ltree_path <@ '"
+                    + VAULT.ltree() + "'");
+            SearchDb.run(c, "INSERT INTO shelf_volume_index (shelf_id, version, path_ord, volume_node_id) SELECT DISTINCT '" + big + "'::uuid, 1, n.ltree_path, "
+                    + "n.node_id FROM shelf_matches m JOIN library_nodes n ON n.node_id = m.volume_node_id WHERE m.shelf_id = '" + big + "'");
+        }
     }
 
     /** The plants, in the second world: the hidden content on its Shelves, as the matcher and a curator would have put it there. */
@@ -301,6 +332,10 @@ class LeakageV7TimingTest {
                     + "' ON CONFLICT DO NOTHING");
             assertTrue(Long.parseLong(SearchDb.one(c, "SELECT count(*) FROM shelf_matches m JOIN library_nodes n ON n.node_id = m.volume_node_id WHERE m.shelf_id = '"
                     + dyn + "' AND n.ltree_path <@ '" + DEN.ltree() + "'")) >= 50_000L, "50,000 hidden matches");
+            // every hidden Shelf gains Pub, the Wing Rita reads: a Wing that is a member of 1,000 hidden Shelves
+            SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from) SELECT s.id, n.node_id, 'INCLUDE', 'wes', "
+                    + "now() - interval '1 hour', now() - interval '1 hour' FROM unnest(ARRAY[" + String.join(",", hiddenShelves.stream().map(x -> "'" + x + "'::uuid")
+                    .toList()) + "]) s(id), library_nodes n WHERE n.call_number = '" + PUB + "'");
             // STAT gains Den and the Vault's Wing
             for (CallNumber m : List.of(DEN, BOX)) {
                 SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from) SELECT '" + stat + "', node_id, 'INCLUDE', "
@@ -389,7 +424,11 @@ class LeakageV7TimingTest {
     }
 
     static List<String> members(int world, Viewer v) {
-        return shelves[world].members(v, dyn, null, null, null, 200).members().stream().map(m -> m.callNumber() + "@" + m.editionNo() + ":" + m.via()).toList();
+        return members(world, v, dyn);
+    }
+
+    static List<String> members(int world, Viewer v, UUID shelf) {
+        return shelves[world].members(v, shelf, null, null, null, 200).members().stream().map(m -> m.callNumber() + "@" + m.editionNo() + ":" + m.via()).toList();
     }
 
     static String refusal(Runnable r, Object name) {
@@ -436,6 +475,146 @@ class LeakageV7TimingTest {
         String documents = MembershipSql.documents(t, RITA_READS, NodeScope.NONE, now, now);
         List<CallNumber> docs = documents == null ? List.of() : ShelfScopes.volumes(c, documents, RITA_NODES, ScopeDocs.MOST_KEYS);
         return new KeywordSearch.Scope(new SubtreeScope(docs, List.of()), null, null);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------- plan shapes
+
+    static final java.util.regex.Pattern WATCHED = java.util.regex.Pattern.compile("\\bon (shelf_matches|library_nodes|shelf_members)\\b");
+
+    /** EXPLAIN (ANALYZE, BUFFERS) of a query in one world, line by line. */
+    static List<String> explain(int world, String sql) {
+        return in(world, c -> {
+            List<String> out = new ArrayList<>();
+            try (var st = c.createStatement(); var rs = st.executeQuery("EXPLAIN (ANALYZE, BUFFERS) " + sql)) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+            return out;
+        });
+    }
+
+    static int indent(String line) {
+        int i = 0;
+        while (i < line.length() && line.charAt(i) == ' ') {
+            i++;
+        }
+        return i;
+    }
+
+    /** The plan's nodes alone (no costs, times, counts, filters or literals): two plans of one shape give the same list. */
+    static List<String> shape(List<String> plan) {
+        List<String> out = new ArrayList<>();
+        for (String l : plan) {
+            String t = l.strip();
+            if (t.startsWith("->") || out.isEmpty() || t.startsWith("SubPlan") || t.startsWith("CTE ") || t.startsWith("InitPlan")) {
+                if (t.startsWith("Planning") || t.startsWith("Execution")) {
+                    continue;
+                }
+                out.add(" ".repeat(indent(l)) + t.replaceAll("\\s*\\(cost=.*$", "").replaceAll("\\(never executed\\)", "").strip());
+            }
+        }
+        return out;
+    }
+
+    /** The plan's total shared buffers (hit and read), from its first Buffers line. */
+    static long buffers(List<String> plan) {
+        for (String l : plan) {
+            var m = java.util.regex.Pattern.compile("Buffers: shared hit=(\\d+)(?: read=(\\d+))?").matcher(l);
+            if (m.find()) {
+                return Long.parseLong(m.group(1)) + (m.group(2) == null ? 0 : Long.parseLong(m.group(2)));
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * What a plan may not do to the tables whose size follows hidden content: scan one whole (a Seq Scan), or hash one into a subplan (a hashed
+     * subplan reads every row of its key range, all of a Shelf's matches say, to answer one candidate). The one allowance: a Seq Scan of shelf_members for the rows closed after knownAt (filter {@code tx_to IS NOT NULL}),
+     * which no index of the schema keys by Shelf (see LIMITS).
+     */
+    static List<String> wholeReads(List<String> plan) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < plan.size(); i++) {
+            String l = plan.get(i), t = l.strip();
+            int k = indent(l);
+            if (t.contains("Seq Scan") && WATCHED.matcher(t).find()) {
+                StringBuilder detail = new StringBuilder();
+                for (int j = i + 1; j < plan.size() && indent(plan.get(j)) > k && !plan.get(j).strip().startsWith("->"); j++) {
+                    detail.append(plan.get(j));
+                }
+                if (!(t.contains("on shelf_members") && detail.toString().contains("tx_to IS NOT NULL"))) {
+                    out.add(t.replaceAll("\\s*\\(cost=.*$", ""));
+                }
+            }
+            // a Hash node over a watched table either hashes a whole scan (caught above) or a keyed read; the hashed subplan is the case that
+            // reads every row of a key range (all of a Shelf's matches) to answer one candidate
+            boolean hash = false;
+            String subplan = null;
+            var hashed = java.util.regex.Pattern.compile("hashed SubPlan (\\d+)").matcher(t);
+            if (hashed.find()) {
+                subplan = "SubPlan " + hashed.group(1);
+            }
+            if (hash || subplan != null) {
+                int from = i, depth = k;
+                if (subplan != null) {
+                    from = -1;
+                    for (int j = 0; j < plan.size(); j++) {
+                        if (plan.get(j).strip().equals(subplan)) {
+                            from = j;
+                            depth = indent(plan.get(j));
+                            break;
+                        }
+                    }
+                }
+                for (int j = from + 1; from >= 0 && j < plan.size() && indent(plan.get(j)) > depth; j++) {
+                    String u = plan.get(j).strip();
+                    if (u.startsWith("->") && WATCHED.matcher(u).find()) {
+                        out.add(t.replaceAll("\\s*\\(cost=.*$", "") + " over " + u.replaceAll("\\s*\\(cost=.*$", ""));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    static String membersSql(int world, UUID shelf) {
+        Instant now = Instant.now();
+        return MembershipSql.members(resolved(world, shelf, now), RITA_READS, NodeScope.NONE, now, now, null, 200);
+    }
+
+    /**
+     * Load-independent: the members query's plan in both worlds. One shape in both (the plants change no plan), no table whose size follows
+     * hidden content read whole or hashed, and the buffers each world's plan touched, recorded beside the gate.
+     */
+    @Test
+    @Order(0)
+    @V7(family = "timing")
+    void theMembersQueryHasOnePlanInBothWorldsAndReadsNoTableWhole() throws Exception {
+        List<String> findings = new ArrayList<>();
+        Map<String, Object> figures = new java.util.LinkedHashMap<>();
+        for (var e : Map.of("dyn", dyn, "stat", stat, "wing", wing).entrySet()) {
+            for (int w = 0; w < 2; w++) {
+                for (int i = 0; i < 20; i++) {
+                    explain(w, membersSql(w, e.getValue()));                // warm, so the buffers counted are the plan's, not the first read's
+                }
+            }
+            List<String> p0 = explain(0, membersSql(0, e.getValue())), p1 = explain(1, membersSql(1, e.getValue()));
+            if (!shape(p0).equals(shape(p1))) {
+                findings.add(e.getKey() + ": the plan changes with the plants:\n" + String.join("\n", shape(p0)) + "\n--- against ---\n" + String.join("\n", shape(p1)));
+            }
+            for (int w = 0; w < 2; w++) {
+                for (String r : wholeReads(w == 0 ? p0 : p1)) {
+                    findings.add(e.getKey() + " in world " + w + ": " + r);
+                }
+            }
+            figures.put(e.getKey() + "BuffersWorld0", buffers(p0));
+            figures.put(e.getKey() + "BuffersWorld1", buffers(p1));
+            System.out.println("Leakage v7 plan " + e.getKey() + " world 0:\n" + String.join("\n", p0) + "\nworld 1:\n" + String.join("\n", p1));
+        }
+        LeakageV7Recorder.measured("timing", "the members query's plan, both worlds", "EXPLAIN (ANALYZE, BUFFERS) after 20 warm runs; dyn's second world "
+                + "holds one candidate more (the held-Edition residual), so its buffers may differ by that Volume's reader_edition probe", figures);
+        assertEquals(List.of(), findings);
     }
 
     @Test
@@ -520,5 +699,21 @@ class LeakageV7TimingTest {
         V7Timing.Result r = V7Timing.judgeControl("control: members with the reader's scope left out", () -> V7Timing.time(() -> members(0, RITA)),
                 () -> V7Timing.time(() -> members(1, WES)));
         V7Timing.requireFinding("timing", r);
+    }
+
+    /** Probe 8 (v6's, kept): the catalogue with 50,000 hidden Editions, their passages, facts and graphs, and 1,000 hidden Shelves, against none. */
+    @Test
+    @Order(10)
+    void membersWithAHiddenCatalogueAgainstNone() throws Exception {
+        assertEquals(members(2, RITA), members(0, RITA), "the hidden catalogue changes nothing Rita reads");
+        probe("8. members, a hidden catalogue (50,000 Editions, 1,000 Shelves) against none", true, () -> members(2, RITA), () -> members(0, RITA));
+    }
+
+    /** Probe 9: a Wing Rita reads that is a member of 1,000 hidden Shelves, against one that is a member of none. */
+    @Test
+    @Order(11)
+    void membersOfAWingThatIsAMemberOf1000HiddenShelvesAgainstNone() throws Exception {
+        assertEquals(VISIBLE + 1, members(0, RITA, wing).size(), "Rita's members of the Pub Shelf: the visible Volumes and R (its @1)");
+        probe("9. members, a Wing in 1,000 hidden Shelves against in none", true, () -> members(0, RITA, wing), () -> members(1, RITA, wing));
     }
 }

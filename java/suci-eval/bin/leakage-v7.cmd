@@ -1,11 +1,13 @@
 @echo off
 rem Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 rem Leakage v7 on Windows: the same run as leakage-v7.sh (read it for what it runs and needs), through mvnw.cmd, without heavy.sh.
-rem   suci-eval\bin\leakage-v7.cmd [result-folder]
-rem Exit status: 0 pass, 1 fail, 2 not run, 3 shared (repeat on a quieter machine). The result is <result-folder>\leakage-v7.json
+rem   suci-eval\bin\leakage-v7.cmd [--gate] [result-folder]
+rem --gate: every timing measurement at a one-minute load of 3 or less, and no probe may end SHARED (see leakage-v7.sh).
+rem Exit status: 0 pass, 1 fail, 2 not run, 3 shared (repeat on a quieter machine), 4 void (the planted timing shift went undetected). The result is <result-folder>\leakage-v7.json
 rem (default java\suci-app\target\leakage-v7).
 setlocal
 cd /d "%~dp0..\.."
+if "%~1"=="--gate" (set "SUCI_LEAKAGE_V7_GATE=true" & shift)
 set "out=%~1"
 if "%out%"=="" set "out=%CD%\suci-app\target\leakage-v7"
 if not exist "%out%" mkdir "%out%"
@@ -28,5 +30,7 @@ findstr /c:"\"verdict\" : \"PASS\"" "%out%\leakage-v7.json" >nul
 if not errorlevel 1 (echo leakage-v7: pass: %out%\leakage-v7.json & exit /b 0)
 findstr /c:"\"verdict\" : \"SHARED\"" "%out%\leakage-v7.json" >nul
 if not errorlevel 1 (echo leakage-v7: the machine was too loaded to judge every timing probe; repeat the run on a quieter machine. 1>&2 & exit /b 3)
+findstr /c:"\"verdict\" : \"VOID\"" "%out%\leakage-v7.json" >nul
+if not errorlevel 1 (echo leakage-v7: void, not a pass: the machine was too loaded to detect even the planted timing shift. 1>&2 & exit /b 4)
 echo leakage-v7: fail: %out%\leakage-v7.json 1>&2
 exit /b 1

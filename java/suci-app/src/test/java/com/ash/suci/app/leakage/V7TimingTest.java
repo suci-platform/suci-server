@@ -48,4 +48,24 @@ class V7TimingTest {
         assertThrows(MachineShared.class, () -> V7Timing.require("timing", shared));
         assertThrows(AssertionError.class, () -> V7Timing.require("timing", new V7Timing.Result("leak", V7Timing.Verdict.FINDING, List.of(t))));
     }
+
+    @Test
+    void aSharedProbePastTheGateOnOneSideEveryTimeIsReportedOneSided() {
+        V7Timing.Attempt above = new V7Timing.Attempt(600, 1, 1.6, 0.6, 0.2, 1.0, 0.5, 0.1, 0.5, 0.05, 30, 12);
+        V7Timing.Attempt within = new V7Timing.Attempt(600, 1, 1.2, 0.2, -0.3, 0.7, 0.5, 0.1, 0.5, 0.05, 30, 12);
+        V7Timing.Result one = new V7Timing.Result("one", V7Timing.Verdict.SHARED, List.of(above, above, above));
+        V7Timing.Result mixed = new V7Timing.Result("mixed", V7Timing.Verdict.SHARED, List.of(above, within, above));
+        assertEquals(true, one.oneSided());
+        assertEquals(true, one.toString().contains("one-sided"));
+        assertEquals(true, one.figures().containsKey("oneSided"));
+        assertEquals(false, mixed.oneSided());
+    }
+
+    @Test
+    void theLoadLimitIsThePhysicalCoresUnlessOverridden() {
+        if (V7Timing.loadOverride() == null && !V7Timing.gate()) {
+            assertEquals(V7Timing.physicalCores(), V7Timing.maxLoad());
+        }
+        assertEquals(true, V7Timing.physicalCores() >= 1 && V7Timing.physicalCores() <= Runtime.getRuntime().availableProcessors());
+    }
 }

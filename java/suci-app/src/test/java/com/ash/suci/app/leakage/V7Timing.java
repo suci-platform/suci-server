@@ -26,10 +26,16 @@ import java.util.SplittableRandom;
  * whose whole interval lies inside the gate counts as CLEAN (so measuring again can never wash a real shift out);</li>
  * <li>still undecided after {@link #ATTEMPTS} measurements, the probe refuses to judge: SHARED ({@link MachineShared}), which never passes.</li>
  * </ul>
- * A measurement taken while the machine is overloaded (the one-minute load average above {@link #maxLoad()}, by default the cores) never makes
+ * A measurement taken while the machine is overloaded (the one-minute load average above {@link #maxLoad()}, by default the physical cores) never makes
  * a FINDING: an overloaded scheduler and a shared buffer cache can stretch one world's calls more than the other's, so the probe is measured
  * again and, if no quieter measurement settles it, refuses to judge (SHARED) rather than fail. It can still be CLEAN, by the rules above. A
  * planted leak's control is judged without this rule: its shift is far past the gate, and the control is there to show the gate can see one.
+ * A SHARED probe whose every measurement lay past the gate on the same side is reported "one-sided": a shift the load only kept from being
+ * judged, which a quiet run must settle.
+ *
+ * <p>Gate mode ({@code -Dsuci.leakage.v7.gate=true} or {@code SUCI_LEAKAGE_V7_GATE=true}, {@code leakage-v7.sh --gate}) is the quiet run
+ * due before the pilot bank (S18): every measurement must start and end with the one-minute load at most {@link #GATE_LOAD} (it waits for that, and
+ * measures again if the load rose meanwhile), and SHARED is not allowed: a probe still undecided fails.
  */
 public final class V7Timing {
 
@@ -46,6 +52,11 @@ public final class V7Timing {
     public interface Call {
         long run() throws Exception;
     }
+
+    /** The most one-minute load a gate-mode measurement may start or end with. */
+    public static final double GATE_LOAD = 3.0;
+    /** How long gate mode waits for the load to fall before it gives up on the run. */
+    static final long GATE_WAIT_MILLIS = 60 * 60_000L;
 
     public enum Verdict {
         CLEAN, FINDING, SHARED
@@ -65,6 +76,11 @@ public final class V7Timing {
 
         boolean surelyIn() {
             return low >= -gate && high <= gate;
+        }
+
+        /** Which side of the gate the shift lies: 1 above, -1 below, 0 within. */
+        int side() {
+            return pairedShift > gate ? 1 : pairedShift < -gate ? -1 : 0;
         }
 
         Map<String, Object> figures() {
@@ -88,10 +104,23 @@ public final class V7Timing {
             return attempts.getLast();
         }
 
+        /** A SHARED probe whose every measurement lay past the gate on the same side. */
+        public boolean oneSided() {
+            int side = attempts.getFirst().side();
+            return verdict == Verdict.SHARED && side != 0 && attempts.stream().allMatch(a -> a.side() == side);
+        }
+
         public Map<String, Object> figures() {
             Map<String, Object> m = new LinkedHashMap<>(last().figures());
             m.put("verdict", verdict.name());
             m.put("maxLoadForAFinding", maxLoad());
+            if (loadOverride() != null) {
+                m.put("maxLoadOverride", loadOverride());
+            }
+            m.put("gateMode", gate());
+            if (oneSided()) {
+                m.put("oneSided", true);
+            }
             m.put("measurements", attempts.size());
             if (attempts.size() > 1) {
                 m.put("pairedShiftsMillis", attempts.stream().map(a -> round(a.pairedShift())).toList());
@@ -101,7 +130,8 @@ public final class V7Timing {
 
         @Override
         public String toString() {
-            return what + ": " + verdict + " after " + attempts.size() + " measurement(s); last " + last();
+            return what + ": " + verdict + (oneSided() ? " (one-sided: every measurement past the gate on the same side)" : "") + " after "
+                    + attempts.size() + " measurement(s); last " + last() + (loadOverride() != null ? "; max-load override " + loadOverride() : "");
         }
     }
 
@@ -126,8 +156,22 @@ public final class V7Timing {
     static Result judge(String what, int warmUp, int samples, int attempts, Call a, Call b, double maxLoad) throws Exception {
         List<Attempt> seen = new ArrayList<>();
         boolean doubted = false;
+        boolean gate = gate();
         for (int k = 0; k < attempts; k++) {
-            Attempt t = measure(warmUp, samples, a, b, what.hashCode() * 31L + k);
+            Attempt t;
+            int tries = 0;
+            do {
+                if (gate) {
+                    awaitQuiet(what);
+                }
+                t = measure(warmUp, samples, a, b, what.hashCode() * 31L + k + 1000L * tries++);
+                if (gate && t.load() > GATE_LOAD) {
+                    System.out.println("Leakage v7 timing " + what + ": the load rose to " + t.load() + " during the measurement; measuring again");
+                }
+            } while (gate && t.load() > GATE_LOAD && tries < 10);
+            if (gate && t.load() > GATE_LOAD) {
+                throw new AssertionError("Gate mode: the load did not stay at " + GATE_LOAD + " or less through a measurement of " + what + ".");
+            }
             seen.add(t);
             System.out.println("Leakage v7 timing " + what + " (measurement " + (k + 1) + "): " + t);
             if (doubted ? t.surelyIn() : t.within()) {
@@ -141,10 +185,57 @@ public final class V7Timing {
         return new Result(what, Verdict.SHARED, seen);
     }
 
-    /** The load above which a measurement cannot make a FINDING: {@code -Dsuci.leakage.v7.max-load}, else the cores. */
+    /** The load above which a measurement cannot make a FINDING: {@code -Dsuci.leakage.v7.max-load}, else the physical cores; the gate load in gate mode. */
     public static double maxLoad() {
+        if (gate()) {
+            return GATE_LOAD;
+        }
+        Double v = loadOverride();
+        return v != null ? v : physicalCores();
+    }
+
+    /** The max-load override, if one was given (it is printed with every timing figure). */
+    public static Double loadOverride() {
         String v = System.getProperty("suci.leakage.v7.max-load", System.getenv("SUCI_LEAKAGE_V7_MAX_LOAD"));
-        return v == null || v.isBlank() ? Runtime.getRuntime().availableProcessors() : Double.parseDouble(v.strip());
+        return v == null || v.isBlank() ? null : Double.valueOf(v.strip());
+    }
+
+    /** Whether this is a gate-mode run. */
+    public static boolean gate() {
+        return Boolean.parseBoolean(System.getProperty("suci.leakage.v7.gate", System.getenv().getOrDefault("SUCI_LEAKAGE_V7_GATE", "false")).strip());
+    }
+
+    /** The physical cores (distinct core and package pairs on Linux; hyperthreads are not cores to a timing judgement), else the processors. */
+    public static int physicalCores() {
+        try {
+            java.util.Set<String> cores = new java.util.HashSet<>();
+            try (var cpus = Files.newDirectoryStream(Path.of("/sys/devices/system/cpu"), "cpu[0-9]*")) {
+                for (Path cpu : cpus) {
+                    Path core = cpu.resolve("topology/core_id"), pkg = cpu.resolve("topology/physical_package_id");
+                    if (Files.isReadable(core) && Files.isReadable(pkg)) {
+                        cores.add(Files.readString(pkg).trim() + ":" + Files.readString(core).trim());
+                    }
+                }
+            }
+            if (!cores.isEmpty()) {
+                return cores.size();
+            }
+        } catch (Exception ignored) {
+            // not Linux, or no topology: the processors stand in
+        }
+        return Runtime.getRuntime().availableProcessors();
+    }
+
+    /** Gate mode: waits until the one-minute load is at most {@link #GATE_LOAD}, or fails the run after {@link #GATE_WAIT_MILLIS}. */
+    static void awaitQuiet(String what) throws InterruptedException {
+        long until = System.currentTimeMillis() + GATE_WAIT_MILLIS;
+        double l;
+        while ((l = load()[0]) > GATE_LOAD) {
+            if (System.currentTimeMillis() > until) {
+                throw new AssertionError("Gate mode: the machine's load stayed above " + GATE_LOAD + " (" + l + ") for an hour before " + what + ".");
+            }
+            Thread.sleep(10_000);
+        }
     }
 
     /**
@@ -157,7 +248,12 @@ public final class V7Timing {
             case CLEAN -> {
             }
             case FINDING -> throw new AssertionError("the time follows hidden data: " + r);
-            case SHARED -> throw new MachineShared("The machine was too loaded to judge " + r.what() + ": repeat the run on a quieter machine (" + r + ").");
+            case SHARED -> {
+                if (gate()) {
+                    throw new AssertionError("Gate mode allows no undecided probe: " + r);
+                }
+                throw new MachineShared("The machine was too loaded to judge " + r.what() + ": repeat the run on a quieter machine (" + r + ").");
+            }
         }
     }
 
@@ -168,7 +264,12 @@ public final class V7Timing {
             case FINDING -> {
             }
             case CLEAN -> throw new AssertionError("the planted leak went unseen: " + r);
-            case SHARED -> throw new MachineShared("The machine was too loaded to judge the planted leak " + r.what() + " (" + r + ").");
+            case SHARED -> {
+                if (gate()) {
+                    throw new AssertionError("Gate mode allows no undecided control: " + r);
+                }
+                throw new MachineShared("The machine was too loaded to judge the planted leak " + r.what() + " (" + r + ").");
+            }
         }
     }
 
@@ -210,9 +311,9 @@ public final class V7Timing {
         return out;
     }
 
-    /** The one-minute load average and the cores (Linux; -1 elsewhere), for the record. */
+    /** The one-minute load average (Linux; -1 elsewhere) and the physical cores, for the record. */
     static double[] load() {
-        int cores = Runtime.getRuntime().availableProcessors();
+        int cores = physicalCores();
         try {
             Path p = Path.of("/proc/loadavg");
             if (Files.isReadable(p)) {
