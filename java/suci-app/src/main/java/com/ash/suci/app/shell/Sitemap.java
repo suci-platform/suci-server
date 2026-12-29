@@ -56,8 +56,15 @@ public class Sitemap {
         return new ShellModel(u, u.admin(), out, ts);
     }
 
+    /** {@code requires} is one power, or a list of which any one is enough. */
     static boolean holds(UserProfile u, Object power) {
-        return power == null || u.powers().contains("*") || u.powers().contains(String.valueOf(power));
+        if (power == null || u.powers().contains("*")) {
+            return true;
+        }
+        if (power instanceof List<?> any) {
+            return any.stream().anyMatch(p -> u.powers().contains(String.valueOf(p)));
+        }
+        return u.powers().contains(String.valueOf(power));
     }
 
     private static String planned(Map<?, ?> m) {
