@@ -3,7 +3,7 @@ package com.ash.suci.plugin.sparql;
 
 import java.net.URI;
 
-/** A SPARQL store the plugin's tests run against, in this process on loopback: the mini endpoint, or Fuseki with {@code -Pfuseki}. */
+/** A SPARQL store the plugin's tests run against, in this process on loopback: the mini endpoint, or embedded Fuseki. */
 interface Endpoint extends AutoCloseable {
 
     URI query();

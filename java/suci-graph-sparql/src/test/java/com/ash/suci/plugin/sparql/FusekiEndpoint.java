@@ -7,7 +7,7 @@ import org.apache.jena.sparql.core.DatasetGraphFactory;
 
 /**
  * Apache Jena Fuseki embedded in this process, on loopback, on a free port, over an in-memory transactional dataset: the store the plugin is
- * certified on (owner decision 1). Compiled only with {@code -Pfuseki} (jena-fuseki-main, test scope, never shipped).
+ * certified on (owner decision 1). jena-fuseki-main is test scope and never shipped.
  */
 final class FusekiEndpoint implements Endpoint {
 

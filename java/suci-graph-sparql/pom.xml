@@ -14,17 +14,12 @@
     <!-- tests only: the conformance kit (it brings the server's SPARQL parser and scoped reader, and Jena in memory as the oracle and as the
          in-process SPARQL endpoint the plugin is tested against) -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-kit</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <!-- tests only: Apache Jena Fuseki (Apache-2.0), embedded on loopback, the store the plugin is certified on -->
+    <dependency><groupId>org.apache.jena</groupId><artifactId>jena-fuseki-main</artifactId><version>${jena.version}</version><scope>test</scope></dependency>
   </dependencies>
 
   <build>
     <plugins>
-      <plugin>
-        <artifactId>maven-compiler-plugin</artifactId>
-        <configuration>
-          <!-- the Fuseki certification run compiles only with -Pfuseki (jena-fuseki-main is not in every local repository) -->
-          <testExcludes><exclude>**/Fuseki*.java</exclude></testExcludes>
-        </configuration>
-      </plugin>
       <plugin>
         <artifactId>maven-jar-plugin</artifactId>
         <executions>
@@ -42,24 +37,4 @@
       </plugin>
     </plugins>
   </build>
-
-  <profiles>
-    <!-- mvn -Pfuseki: the kit and the leakage expectations against Apache Jena Fuseki, embedded in-process on loopback -->
-    <profile>
-      <id>fuseki</id>
-      <dependencies>
-        <dependency><groupId>org.apache.jena</groupId><artifactId>jena-fuseki-main</artifactId><version>${jena.version}</version><scope>test</scope></dependency>
-      </dependencies>
-      <build>
-        <plugins>
-          <plugin>
-            <artifactId>maven-compiler-plugin</artifactId>
-            <configuration>
-              <testExcludes combine.self="override"/>
-            </configuration>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
-  </profiles>
 </project>
