@@ -170,8 +170,9 @@ class LakeEditionsTest {
     }
 
     @Test
-    void refusesWhatIsNotAnEditionReference() {
+    void refusesWhatIsNotAnEditionReference(@TempDir Path tmp) {
         assertThrows(LakeEditionException.class, () -> LakeEditions.versionOf("../../etc@1"));
-        assertThrows(IllegalArgumentException.class, () -> new LakeEditions("/tmp/x", "delta", Path.of("/tmp/w")).append(UUID.randomUUID(), Map.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LakeEditions(tmp.resolve("x").toString(), "delta", tmp.resolve("w")).append(UUID.randomUUID(), Map.of()));
     }
 }

@@ -46,7 +46,9 @@ class SigningKeyTest {
         SigningKey b = SigningKeyFile.loadOrCreate(f);
         assertEquals(a.keyId(), b.keyId());
         assertTrue(SigningKey.verify(a.publicKeys(), "p", DATA, b.sign("p", DATA)));
-        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(f)));
+        if (f.getFileSystem().supportedFileAttributeViews().contains("posix")) {   // on Windows the folder's ACL protects it
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(f)));
+        }
         assertFalse(a.toString().contains(java.util.Base64.getEncoder().encodeToString(a.encoded()).substring(0, 20)));
     }
 

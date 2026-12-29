@@ -845,15 +845,24 @@ public final class Bench {
     private Map<String, Object> machine() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("cores", Runtime.getRuntime().availableProcessors());
-        try {
-            m.put("loadAverage", Files.readString(Path.of("/proc/loadavg")).trim());
-            for (String l : Files.readAllLines(Path.of("/proc/meminfo"))) {
-                if (l.startsWith("MemAvailable:")) {
-                    m.put("memAvailableGb", Math.round(Long.parseLong(l.replaceAll("[^0-9]", "")) / 1048576.0));
+        if (Files.isReadable(Path.of("/proc/meminfo"))) {
+            try {
+                m.put("loadAverage", Files.readString(Path.of("/proc/loadavg")).trim());
+                for (String l : Files.readAllLines(Path.of("/proc/meminfo"))) {
+                    if (l.startsWith("MemAvailable:")) {
+                        m.put("memAvailableGb", Math.round(Long.parseLong(l.replaceAll("[^0-9]", "")) / 1048576.0));
+                    }
                 }
+            } catch (IOException | RuntimeException e) {
+                m.put("unreadable", e.toString());
             }
-        } catch (IOException | RuntimeException e) {
-            m.put("unreadable", e.toString());
+        } else {                                                     // no /proc (Windows, macOS): the JVM's own view of the machine
+            java.lang.management.OperatingSystemMXBean os = java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+            double load = os.getSystemLoadAverage();                 // -1 where the system has none (Windows)
+            m.put("loadAverage", load < 0 ? "unavailable" : String.valueOf(Stats.round(load)));
+            if (os instanceof com.sun.management.OperatingSystemMXBean sun) {
+                m.put("memAvailableGb", Math.round(sun.getFreeMemorySize() / 1073741824.0));
+            }
         }
         m.put("diskFreeGb", Guard.freeBytes(existing(scratch)) / 1073741824L);
         m.put("jvmMaxHeapMb", Runtime.getRuntime().maxMemory() >> 20);
@@ -861,7 +870,14 @@ public final class Bench {
     }
 
     private static long rssKb() {
-        try (Stream<String> l = Files.lines(Path.of("/proc/self/status"))) {
+        Path status = Path.of("/proc/self/status");
+        if (!Files.isReadable(status)) {                             // no /proc (Windows, macOS): the heap and off-heap the JVM can see
+            Runtime rt = Runtime.getRuntime();
+            long direct = java.lang.management.ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class).stream()
+                    .mapToLong(java.lang.management.BufferPoolMXBean::getMemoryUsed).sum();
+            return (rt.totalMemory() + Math.max(0, direct)) >> 10;
+        }
+        try (Stream<String> l = Files.lines(status)) {
             return l.filter(s -> s.startsWith("VmRSS:")).mapToLong(s -> Long.parseLong(s.replaceAll("[^0-9]", ""))).findFirst().orElse(0);
         } catch (IOException e) {
             return 0;

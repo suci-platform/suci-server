@@ -1,7 +1,11 @@
 #!/bin/sh
 # Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-# suci-admin: Sūci administration from a terminal. Build once: (cd java && ./mvnw -pl suci-admin package)
+# suci-admin: Sūci administration from a terminal. Build once: (cd java && ./mvnw -pl suci-admin package). On Windows use bin\suci-admin.cmd.
+# Its temporary files go to Sūci's own folder, never /tmp: SUCI_TEMP_DIR if set, else <SUCI_HOME>/tmp (not emptied: a server may use it).
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 jar="${SUCI_ADMIN_JAR:-$here/../java/suci-admin/target/suci-admin.jar}"
 [ -f "$jar" ] || { echo "suci-admin: no $jar; build it with: (cd java && ./mvnw -pl suci-admin package)" >&2; exit 2; }
-exec java -jar "$jar" "$@"
+tmp="${SUCI_TEMP_DIR:-${SUCI_HOME:-.}/tmp}"
+mkdir -p "$tmp" || exit 2
+tmp=$(CDPATH= cd -- "$tmp" && pwd)
+exec java -Djava.io.tmpdir="$tmp" -jar "$jar" "$@"

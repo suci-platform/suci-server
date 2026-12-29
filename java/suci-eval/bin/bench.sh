@@ -21,6 +21,8 @@
 #
 # The database is the test PostgreSQL (SUCI_TEST_DB_URL, SUCI_TEST_DB_USER, SUCI_TEST_DB_PASSWORD, default localhost:55432). Maven runs offline from
 # MAVEN_REPO (default ~/suci-bench-scratch/lake-m2). The JVM heap is BENCH_HEAP (default 16g); the Lens keeps its edges off-heap.
+# Java is SUCI_JAVA_HOME (default /usr/lib/jvm/java-25-openjdk-amd64). The bench is Linux-only by design (bash, nice, heavy.sh, a bench
+# container); on Windows run single test classes with mvnw.cmd instead (docs/WINDOWS.md).
 # Check the machine first: free -g, df -h ~, uptime, and run a 1M-vertex run to estimate the database size (sizesAtEnd.databaseGb in the JSON).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"            # the java/ folder
