@@ -343,6 +343,25 @@ class EmbedServerTest {
         return json.readTree(send(who, "/api/v1/search", json.writeValueAsString(java.util.Map.of("query", query, "modes", modes))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
     }
 
+    /** The Editions under {@code under} that readers see now with a passage whose vector is exactly {@code vector}. */
+    java.util.Set<String> tiedInScope(String vector, String under) throws Exception {
+        try (Connection c = DriverManager.getConnection(url, user, pw)) {
+            c.createStatement().execute("SET search_path = suci, public");
+            java.sql.PreparedStatement ps = c.prepareStatement("SELECT DISTINCT cc.card_id::text "
+                + "FROM chunk_index i JOIN catalog_cards cc ON cc.card_no = i.card_no JOIN library_nodes n ON n.node_id = i.volume_node_id "
+                + "WHERE i.embedding = ?::halfvec AND n.ltree_path <@ ?::ltree");
+            ps.setString(1, vector);
+            ps.setString(2, CallNumber.parse(under).ltree());
+            java.util.Set<String> out = new java.util.TreeSet<>();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+            return out;
+        }
+    }
+
     @Test
     void searchByMeaningStaysInTheReadersScopeAndFallsBackToWords() throws Exception {
         String text = doc("MEANING" + RUN, "EUR 9m");
@@ -352,7 +371,14 @@ class EmbedServerTest {
         // the stand-in gives a text one axis, so a query that is a passage's text is nearest to that passage
         String query = worker.asked.stream().flatMap(r -> r.getPassagesList().stream()).map(com.ash.suci.ml.v1.Passage::getText).filter(t -> t.contains("MEANING" + RUN)).findFirst().orElseThrow();
         JsonNode near = search("rita", query, List.of("vector"));
-        assertEquals(mine, near.get("hits").get(0).get("cardId").asText(), "hers, not the equal one she may not read: " + near);
+        // The stand-in has only 384 axes, so a passage another test published in her scope can lie on the same axis: an exact tie, which the
+        // lane breaks by passage number (deterministic). Her nearest is then any of the tied Editions she may read, never the hidden one, and
+        // hers is among the first as many hits as there are tied Editions.
+        String asked = FakeEmbedServer.axis(Math.floorMod(query.hashCode(), 384)).getValuesList().toString();
+        java.util.Set<String> tied = tiedInScope(asked, RISK);
+        assertTrue(tied.contains(mine) && !tied.contains(hidden), "the tie group is hers and in her scope: " + tied);
+        assertTrue(tied.contains(near.get("hits").get(0).get("cardId").asText()), "hers, or one equal to it that she may read, not the hidden one: " + near);
+        assertTrue(cards(near).subList(0, Math.min(tied.size(), cards(near).size())).contains(mine), "hers among the tied first hits: " + near);
         assertEquals(1, near.get("hits").get(0).get("ranks").get("vector").asInt(), "nor a gap where the other would be");
         assertFalse(near.toString().contains(hidden));
         assertEquals("multilingual-e5-small", near.get("embedModel").asText());
@@ -360,9 +386,9 @@ class EmbedServerTest {
         assertEquals(0, search("noah", query, List.of("vector")).get("hits").size());
         JsonNode both = search("rita", query, List.of("lexical", "vector"));
         assertEquals(mine, both.get("hits").get(0).get("cardId").asText());
-        assertEquals("{\"lexical\":1,\"vector\":1}", both.get("hits").get(0).get("ranks").toString(), both.toString());
+        assertEquals(1, both.get("hits").get(0).get("ranks").get("lexical").asInt(), both.toString());
+        assertTrue(both.get("hits").get(0).get("ranks").get("vector").asInt() <= tied.size(), "by meaning, first among the tied: " + both);
         var scope = new KeywordSearch.Scope(new com.ash.suci.app.security.SubtreeScope(List.of(CallNumber.parse(RISK)), List.of()), null, null);
-        String asked = FakeEmbedServer.axis(Math.floorMod(query.hashCode(), 384)).getValuesList().toString();
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
             c.setAutoCommit(false);
             c.createStatement().execute("SET search_path = suci, public");
