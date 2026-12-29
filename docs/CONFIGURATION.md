@@ -249,6 +249,18 @@ and searches by words and concepts; the reason is one sentence in the log, in `G
 checks a folder. The JVM needs `--enable-native-access=ALL-UNNAMED` (the launcher and the container give it), and ONNX Runtime unpacks its
 native library into `java.io.tmpdir`; where that folder is `noexec`, `-Donnxruntime.native.path=<dir>` loads an unpacked copy.
 
+### Model cards and the model gate (Sprint 12)
+
+Under `suci.profile=production`, Tier 2, embedding and Tier 3 run only when the model's SHA-256 is that of an APPROVED model card (for Tier 3,
+the provider's `model-digest`). Until then the run is held: it waits, the Dock shows why, and the wait does not count as an attempt. A card is
+written with `POST /api/v1/models/cards` (the shipped one: `{"builtin":"multilingual-e5-small"}`), proposed with `/{id}/propose` and approved
+on Admin > Approvals by a second person holding `model.approve`, after a passing Library Exam run on that card.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.models.gate.enforce` | `false` | Turns the gate on outside production; production cannot turn it off |
+| `suci.models.held-retry-seconds` | `60` | How long a held run waits before it looks again |
+
 ## Write protection of the lake
 
 Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * What Tier 2 finds in one document: windows (Java), the worker's entities with code-point offsets turned into Java offsets, the rows of
@@ -40,15 +41,24 @@ public final class Tier2Extractor {
 
     /** What one document gave. {@code runtime}: the worker's facts, as the fingerprint's inputs. */
     public record Result(List<PgDock.Extraction> rows, List<Quad> quads, String graph, String fingerprint, Map<String, Object> runtime,
-            String resultSha256, String sliceSha256, int windows, Map<String, Integer> found) {
+            String resultSha256, String sliceSha256, int windows, Map<String, Integer> found, String modelSha256, String lockSha256) {
     }
 
     private final Tier2Client client;
     private final Tier2Settings settings;
 
+    /** Sees what the worker runs before it sees a word of the document: the model gate (throws to hold the run). */
+    private final Consumer<InfoResponse> gate;
+
     public Tier2Extractor(Tier2Client client, Tier2Settings settings) {
+        this(client, settings, info -> {
+        });
+    }
+
+    public Tier2Extractor(Tier2Client client, Tier2Settings settings, Consumer<InfoResponse> gate) {
         this.client = client;
         this.settings = settings;
+        this.gate = gate;
     }
 
     public Result extract(String text, UUID cardId, String editionIri) {
@@ -61,6 +71,7 @@ public final class Tier2Extractor {
         if (info.getMaxTokens() < settings.windowWords()) {
             throw new Tier2Client.Refused("the ML worker takes windows of " + info.getMaxTokens() + " words; this server cuts " + settings.windowWords());
         }
+        gate.accept(info);
         Map<String, Object> runtime = new TreeMap<>();
         runtime.put("model", facts.getModelId());
         runtime.put("modelSha256", facts.getModelSha256());
@@ -118,7 +129,8 @@ public final class Tier2Extractor {
         if (!bad.isEmpty()) {
             throw new IllegalStateException("the mentions do not conform to suci:MentionShape: " + bad.getFirst());
         }
-        return new Result(rows, sorted, graph, fingerprint, runtime, sha256(rows), EditionGraphBuilder.sha256(sorted), windows.size(), counts);
+        return new Result(rows, sorted, graph, fingerprint, runtime, sha256(rows), EditionGraphBuilder.sha256(sorted), windows.size(), counts,
+                facts.getModelSha256(), info.getModelsLockSha256());
     }
 
     private record Found(int start, int end, String label, BigDecimal score, String text) {

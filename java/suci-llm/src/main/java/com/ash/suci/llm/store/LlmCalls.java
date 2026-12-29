@@ -21,7 +21,23 @@ public final class LlmCalls {
     public record Row(UUID callId, UUID cardId, String principal, String provider, String model, String modelDigest, String promptId, int promptVersion,
             String promptSha256, String schemaSha256, String requestSha256, String responseSha256, String paramsJson, Integer tokensIn, Integer tokensOut,
             BigDecimal cost, String currency, String residency, int attempt, String status, String cacheKey, UUID replayedFrom, int generation,
-            String promptText, String responseText, byte[] promptEnc, byte[] responseEnc) {
+            String promptText, String responseText, byte[] promptEnc, byte[] responseEnc, UUID modelCardId) {
+
+        /** A call under no model card. */
+        public Row(UUID callId, UUID cardId, String principal, String provider, String model, String modelDigest, String promptId, int promptVersion,
+            String promptSha256, String schemaSha256, String requestSha256, String responseSha256, String paramsJson, Integer tokensIn, Integer tokensOut,
+            BigDecimal cost, String currency, String residency, int attempt, String status, String cacheKey, UUID replayedFrom, int generation, String
+            promptText, String responseText, byte[] promptEnc, byte[] responseEnc) {
+            this(callId, cardId, principal, provider, model, modelDigest, promptId, promptVersion, promptSha256, schemaSha256, requestSha256,
+                responseSha256, paramsJson, tokensIn, tokensOut, cost, currency, residency, attempt, status, cacheKey, replayedFrom, generation,
+                promptText, responseText, promptEnc, responseEnc, null);
+        }
+
+        /** The same call, under {@code card} (Sprint 12; null: none). */
+        public Row under(UUID card) {
+            return new Row(callId, cardId, principal, provider, model, modelDigest, promptId, promptVersion, promptSha256, schemaSha256, requestSha256, responseSha256, paramsJson, tokensIn, tokensOut, cost, currency, residency, attempt, status, cacheKey, replayedFrom, generation, promptText, responseText, promptEnc, responseEnc, card);
+        }
+
         @Override
         public String toString() {
             return "Row[" + callId + " " + status + "]";
@@ -52,11 +68,11 @@ public final class LlmCalls {
     public static void insert(Connection c, Row r) throws SQLException {
         Jdbc.exec(c, "INSERT INTO llm_calls (call_id, card_id, principal, provider, model, model_digest, prompt_id, prompt_version, prompt_sha256, "
                 + "schema_sha256, request_sha256, response_sha256, params, tokens_in, tokens_out, cost, currency, residency, attempt, status, cache_key, "
-                + "replayed_from, generation, prompt_text, response_text, prompt_enc, response_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, "
-                + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.callId(), r.cardId(), r.principal(), r.provider(), r.model(), r.modelDigest(), r.promptId(),
+                + "replayed_from, generation, prompt_text, response_text, prompt_enc, response_enc, model_card_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, "
+                + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.callId(), r.cardId(), r.principal(), r.provider(), r.model(), r.modelDigest(), r.promptId(),
                 r.promptVersion(), r.promptSha256(), r.schemaSha256(), r.requestSha256(), r.responseSha256(), r.paramsJson(), r.tokensIn(), r.tokensOut(),
                 r.cost(), r.currency(), r.residency(), Math.max(1, r.attempt()), r.status(), r.cacheKey(), r.replayedFrom(), r.generation(), r.promptText(),
-                r.responseText(), r.promptEnc(), r.responseEnc());
+                r.responseText(), r.promptEnc(), r.responseEnc(), r.modelCardId());
     }
 
     /** The newest successful answer of this Edition under this key; never another Edition's. */

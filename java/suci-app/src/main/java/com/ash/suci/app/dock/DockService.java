@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.dock;
 
+import com.ash.suci.app.models.ModelHeld;
+import com.ash.suci.app.models.ModelRuns;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.editions.EditionService;
@@ -622,6 +624,7 @@ public final class DockService {
         return dock.finish(work, nodeId, acquisition, card.cardId(), "extract", json(detail), c -> {
             keyActive(c, card);                                          // extracted text is plaintext: never after a shred
             PgDock.writeExtractions(c, card.cardId(), 1, rows);
+            ModelRuns.recordRules(c, card.cardId(), Tier1.VERSION);
         }, next);
     }
 
@@ -638,6 +641,8 @@ public final class DockService {
         m.put("finishedAt", a.finishedAt());
         m.put("error", a.error());
         List<Map<String, Object>> steps = new ArrayList<>();
+        // a held run (no APPROVED model card) waits at its step; its one sentence is shown there
+        String held = "RUNNING".equals(a.state()) ? dock.waitingFor(a.cardId(), ModelHeld.PREFIX).orElse(null) : null;
         for (var s : STEPS.entrySet()) {
             Map<String, Object> st = new LinkedHashMap<>();
             st.put("step", s.getKey());
@@ -654,6 +659,10 @@ public final class DockService {
                 st.put("state", "HELD");                                  // on the Hold Shelf until a curator resolves it
             } else {
                 st.put("state", "FAILED".equals(a.state()) ? "NOT_RUN" : "WAITING");
+                if (held != null) {
+                    st.put("reason", held);
+                    held = null;
+                }
             }
             steps.add(st);
         }

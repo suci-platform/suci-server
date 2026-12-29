@@ -1,0 +1,43 @@
+{
+  "model": "multilingual-e5-small",
+  "kind": "EMBED",
+  "lockEntry": {
+    "role": "embed",
+    "exported_with": "",
+    "files": {
+      "config.json": {
+        "sha256": "bbb7c1333fc4b3e27fbc9cd5d2070aabcc1d4dfb99917c3633e772f97545a6b6",
+        "size": 653
+      },
+      "model.onnx": {
+        "sha256": "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665",
+        "size": 470268510
+      },
+      "tokenizer.json": {
+        "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+        "size": 17082730
+      }
+    },
+    "format": "onnx (published by the author in onnx/; fetched with tools/fetch_model.py; no pickled objects at run time)",
+    "kind": "e5-text-encoder",
+    "licence": "MIT",
+    "licence_evidence": {
+      "line": "license: mit",
+      "url": "https://huggingface.co/intfloat/multilingual-e5-small"
+    },
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "source": "https://huggingface.co/intfloat/multilingual-e5-small",
+    "card": {
+      "path": "multilingual-e5-small/card.md",
+      "sha256": "9d72b1c0d3c893bbcbdae22e5fd28e0d1ec3bb6e155363c0ad292e60dabdff86"
+    }
+  },
+  "intendedUse": "Finding passages of bank documents by meaning, across languages: passages and questions are embedded and compared to rank search results.",
+  "outOfScopeUse": "Not a classifier or a judge of truth: a similarity is never a fact, a match or an approval, and it is never used alone to take a decision about a person or a customer.",
+  "limits": "Similarities only rank and sit in a narrow high band; at most 512 tokens of a passage are read; vectors depend on the model file, the runtime and the CPU's vector instructions; a vector reveals something of its text and is protected as the text is; not evaluated for bias or on banking documents.",
+  "trainingData": "Pre-trained by its publisher (intfloat, 'Multilingual E5 Text Embeddings: A Technical Report', arXiv 2402.05672) on public multilingual text pairs; Suci neither trains nor fine-tunes it and sends it no bank data for training.",
+  "riskTier": "MEDIUM",
+  "owner": "The bank's model owner for Suci search, named when the card is approved.",
+  "monitoring": "The Library Exam (search recall@10 and nDCG@10, and leakage) on each new card version; a model file that no longer matches its pinned SHA-256 is refused at load.",
+  "humanOversight": "A second person with model.approve approves the card after a passing exam run; readers judge every result, which links to its source document."
+}

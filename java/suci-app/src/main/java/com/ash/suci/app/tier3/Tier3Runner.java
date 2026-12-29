@@ -2,6 +2,7 @@
 package com.ash.suci.app.tier3;
 
 import com.ash.suci.app.editions.EditionService;
+import com.ash.suci.app.models.ModelRuns;
 import com.ash.suci.core.keys.EditionKeys;
 import com.ash.suci.dock.extract.DocumentText;
 import com.ash.suci.dock.graph.EditionGraphBuilder;
@@ -106,6 +107,7 @@ public final class Tier3Runner {
         List<Found> found = new ArrayList<>();
         int calls = 0, replayed = 0, dropped = 0, invalid = 0;
         boolean fresh = false;
+        UUID lastCall = null;
         for (int[] p : passages) {
             String passage = text.substring(p[0], p[1]);
             if (passage.isBlank()) {
@@ -120,6 +122,7 @@ public final class Tier3Runner {
                         replayed++;
                     } else {
                         fresh = true;
+                        lastCall = r.callId();
                     }
                     JsonNode out = parse(r.outputJson());
                     dropped += out.path("dropped").asInt(0);
@@ -133,7 +136,12 @@ public final class Tier3Runner {
                 }
             }
         }
-        PgDock.Results results = fresh ? results(card, found, generation) : null;
+        PgDock.Results written = fresh ? results(card, found, generation) : null;
+        UUID ran = lastCall;
+        PgDock.Results results = written == null ? null : c -> {
+            written.write(c);
+            ModelRuns.recordCall(c, card.cardId(), ran);
+        };
         return new Outcome(Status.OK, Optional.empty(), null, generation, passages.size(), truncated, calls, replayed, found.size(), dropped, invalid, results);
     }
 

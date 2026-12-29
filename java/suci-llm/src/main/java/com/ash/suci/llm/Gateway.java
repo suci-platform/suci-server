@@ -53,7 +53,14 @@ public final class Gateway implements LlmGateway {
     private final LlmCalls calls;
     private final LlmPrompts prompts;
 
+    private final ModelCards cards;
+
     public Gateway(DataSource ds, LlmSettings settings, List<Route> routes) {
+        this(ds, settings, routes, ModelCards.NONE);
+    }
+
+    public Gateway(DataSource ds, LlmSettings settings, List<Route> routes, ModelCards cards) {
+        this.cards = cards;
         this.ds = ds;
         this.settings = settings;
         this.routes = List.copyOf(routes);
@@ -138,6 +145,15 @@ public final class Gateway implements LlmGateway {
         Route route = chosen.get();
         ProviderInfo info = route.info();
         LlmSettings.Provider cfg = route.config();
+        ModelCards.Verdict verdict = cards.of(info.modelDigest());
+        if (verdict.held() != null) {
+            String inputHash = sealer != null ? sealer.mac(utf8(r.passage())) : Hashes.sha256(r.passage());
+            record(new LlmCalls.Row(callId, r.cardId(), r.principal(), info.name(), info.model(), info.modelDigest(), prompt.id(), prompt.version(),
+                    prompt.sha256(), schemaSha, inputHash, null, "{}", null, null, null, null, info.residency().wire(), 1, Status.POLICY.name(), null, null,
+                    r.generation(), null, null, null, null));
+            return refusal(callId, Status.POLICY, Optional.empty(), r.generation(), verdict.held());
+        }
+        UUID cardOfModel = verdict.cardId();
 
         Redaction redaction = info.residency() == Residency.LOCAL ? Redaction.none(r.passage()) : Redaction.of(r.passage(), r.sensitive());
         Prompt.Rendered rendered = prompt.render(redaction.text(), schema);
@@ -170,7 +186,7 @@ public final class Gateway implements LlmGateway {
             Status st = checked.invalid() ? Status.INVALID_OUTPUT : Status.OK;
             record(new LlmCalls.Row(callId, r.cardId(), r.principal(), info.name(), info.model(), info.modelDigest(), prompt.id(), prompt.version(),
                     prompt.sha256(), schemaSha, requestSha, Hashes.sha256(answer == null ? "" : answer), paramsJson, 0, 0, BigDecimal.ZERO, cfg.currency(),
-                    info.residency().wire(), 1, st.name(), cacheKey, rec.callId(), rec.generation(), null, null, null, null));
+                    info.residency().wire(), 1, st.name(), cacheKey, rec.callId(), rec.generation(), null, null, null, null).under(cardOfModel));
             LOG.debug("Tier 3 call {} replayed {} ({})", callId, rec.callId(), st);
             return new Result(callId, st, st == Status.OK ? OutputCheck.json(checked) : null, true, Optional.empty(), rec.generation(),
                     checked.reason());
@@ -183,7 +199,7 @@ public final class Gateway implements LlmGateway {
             Status st = res.currencyMismatch() ? Status.POLICY : Status.OVER_BUDGET;
             record(new LlmCalls.Row(callId, r.cardId(), r.principal(), info.name(), info.model(), info.modelDigest(), prompt.id(), prompt.version(),
                     prompt.sha256(), schemaSha, requestSha, null, paramsJson, null, null, null, null, info.residency().wire(), 1, st.name(), cacheKey, null,
-                    r.generation(), null, null, null, null));
+                    r.generation(), null, null, null, null).under(cardOfModel));
             return refusal(callId, st, res.retryAt(), r.generation(), res.currencyMismatch()
                     ? "A cost budget over this Edition is in another currency than the provider's prices." : "A budget covering this Edition is spent.");
         }
@@ -197,7 +213,7 @@ public final class Gateway implements LlmGateway {
             budgets.release(reservation, callId);
             Status st = f.last() != null && f.last().kind() == ProviderException.Kind.TIMEOUT ? Status.TIMEOUT : Status.PROVIDER_ERROR;
             record(evidence(callId, r, info, prompt, schemaSha, requestSha, null, paramsJson, null, null, null, cfg, Math.max(1, f.attempts()), st, cacheKey,
-                    promptText, null, sealer));
+                    promptText, null, sealer).under(cardOfModel));
             LOG.warn("Tier 3 call {} to {}: {} after {} tries ({})", callId, info.name(), st, f.attempts(), f.getMessage());
             return refusal(callId, st, Optional.empty(), r.generation(), f.getMessage());
         } catch (RuntimeException e) {
@@ -220,7 +236,7 @@ public final class Gateway implements LlmGateway {
             why = checked.reason();
         }
         LlmCalls.Row row = evidence(callId, r, info, prompt, schemaSha, requestSha, Hashes.sha256(c.text()), paramsJson, in, out, cost, cfg, answer.attempts(),
-                st, cacheKey, promptText, c.text(), sealer);
+                st, cacheKey, promptText, c.text(), sealer).under(cardOfModel);
         com.ash.suci.llm.store.Jdbc.tx(ds, conn -> {
             LlmBudgets.settle(conn, reservation, (long) in + out, cost, callId);
             LlmCalls.insert(conn, row);

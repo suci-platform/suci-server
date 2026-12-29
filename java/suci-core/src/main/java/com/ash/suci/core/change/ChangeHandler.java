@@ -37,6 +37,14 @@ public interface ChangeHandler {
         return null;
     }
 
+    /**
+     * The permission its approver must hold over {@link #scope}: change.approve unless the kind has an approver of its own (a model card's is
+     * model.approve).
+     */
+    default String approvePermission() {
+        return "change.approve";
+    }
+
     /** The Directory node the change applies at; null for the whole installation. Refuses a payload it cannot read (IllegalArgumentException). */
     CallNumber scope(String payloadJson);
 
