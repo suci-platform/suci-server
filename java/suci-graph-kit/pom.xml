@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-graph-kit</artifactId>
+  <name>Sūci Server: graph conformance kit</name>
+  <description>The graph conformance kit (Sprint 12): the SPARQL and property-path cases, the Jena oracle and the reference provider, as abstract
+    JUnit tests a store's own test extends with how to load it. Test scope only: never on the server's class path.</description>
+  <dependencies>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
+    <!-- SPARQL text is parsed by suci-query, as the server parses it; the scope rewriter and the scoped reader are proved here too -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-query</artifactId><version>${project.version}</version></dependency>
+    <!-- Jena in memory is the oracle -->
+    <dependency><groupId>org.apache.jena</groupId><artifactId>jena-arq</artifactId></dependency>
+    <!-- the kit is JUnit tests a provider's own test class extends, so JUnit is a main dependency of this module (and test scope everywhere it is used) -->
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>compile</scope></dependency>
+  </dependencies>
+</project>

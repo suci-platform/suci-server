@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.graph.pg;
+package com.ash.suci.graph.kit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 class ScopeRewriterConformanceTest {
 
     static final ScopeRewriter REWRITER = new ValuesScopeRewriter();
-    static final List<Quad> QUADS = Oracle.trig(PgPathConformanceTest.DATA);
+    static final List<Quad> QUADS = Oracle.trig(KitCases.PATH_DATA);
     static final JenaReferenceProvider EVERYTHING = new JenaReferenceProvider(QUADS);
     static final List<Term.Iri> GRAPHS = QUADS.stream().map(Quad::graph).distinct().sorted(java.util.Comparator.comparing(Term.Iri::value)).toList();
 
@@ -49,12 +49,12 @@ class ScopeRewriterConformanceTest {
     }
 
     static String q(String query) {
-        return PgSparqlConformanceTest.PREFIXES + query;
+        return KitCases.PREFIXES + query;
     }
 
     /** The cases a provider given graphs answers: every case of the first part, and the paths on a constant graph. */
     static Map<String, String> cases() {
-        Map<String, String> out = new LinkedHashMap<>(PgSparqlConformanceTest.CASES);
+        Map<String, String> out = new LinkedHashMap<>(KitCases.CASES);
         out.putAll(NAMED_PATHS);
         return out;
     }

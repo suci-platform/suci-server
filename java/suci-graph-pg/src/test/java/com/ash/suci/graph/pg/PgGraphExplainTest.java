@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.graph.kit.Oracle;
 import com.ash.suci.graph.model.GraphTier;
 import com.ash.suci.graph.model.Quad;
 import com.ash.suci.graph.model.Term;

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
-package com.ash.suci.graph.pg;
+package com.ash.suci.graph.kit;
 
 import com.ash.suci.graph.model.Quad;
 import com.ash.suci.graph.model.Term;
@@ -76,18 +76,18 @@ import org.apache.jena.sparql.path.P_ZeroOrOne;
 import org.apache.jena.sparql.path.Path;
 
 /**
- * A reference graph provider for the conformance kit (test scope): it runs a plan on Jena in memory over <b>every</b> graph it holds,
+ * A reference graph provider for the conformance kit: it runs a plan on Jena in memory over <b>every</b> graph it holds,
  * applying no scope at all, so whatever keeps a hidden graph out of its answers must be in the plan. It is how a rewritten plan
  * ({@code ScopeRewriter}) is shown to be scoped: run here unscoped, it must answer what the oracle answers over the scope's graphs alone.
  *
  * <p>The default graph of the dataset is the union of every graph, so a pattern the rewriter left on the default graph would read hidden
  * graphs and fail the comparison.
  */
-final class JenaReferenceProvider {
+public final class JenaReferenceProvider {
 
     private final DatasetGraph dsg = DatasetGraphFactory.create();
 
-    JenaReferenceProvider(Collection<Quad> quads) {
+    public JenaReferenceProvider(Collection<Quad> quads) {
         for (Quad q : quads) {
             Node g = JenaTerms.node(q.graph());
             Node s = JenaTerms.node(q.subject());
@@ -99,7 +99,7 @@ final class JenaReferenceProvider {
     }
 
     /** The solutions of a plan, each as variable to term (sorted by variable), in the order the plan gives them. */
-    List<Map<String, Term>> select(QueryPlan plan) {
+    public List<Map<String, Term>> select(QueryPlan plan) {
         List<Map<String, Term>> out = new ArrayList<>();
         QueryIterator it = Algebra.exec(op(plan), dsg);
         try {
