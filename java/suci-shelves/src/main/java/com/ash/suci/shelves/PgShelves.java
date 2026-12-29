@@ -642,6 +642,122 @@ public final class PgShelves {
         return ShelfRule.sha256(sb.toString());
     }
 
+    // ---- re-homing and publishing ------------------------------------------------------------------------------------------------------
+
+    /** A live Shelf's facts, for a maker-checker handler's description: never for a caller's own answer. */
+    public record Facts(String kind, CallNumber home, String owner, String name) {
+    }
+
+    /** The facts of a live Shelf, or null when there is none (retired, expired or never made). */
+    public Facts facts(Connection c, UUID id) throws SQLException {
+        Shelf s = shelf(c, id);
+        if (s == null || !live(c, id)) {
+            return null;
+        }
+        return new Facts(s.kind(), s.home(), s.owner(), current(c, id).name());
+    }
+
+    /**
+     * Whether the caller may propose to give a Shelf a new home ({@code rehome}: an editor of a homed Shelf who may make one at the new home)
+     * or to make their own Study Table a homed Shelf ({@code publish}: its owner, who reads that home; the approver is the curator there).
+     * Writes nothing; refuses as every other door does. Agents propose neither.
+     */
+    public void checkMove(Viewer v, UUID id, boolean publish, CallNumber home) {
+        read(v, publish ? "shelf.publish.propose" : "shelf.rehome.propose", id, c -> {
+            Shelf s = visibleNow(c, v, id);
+            if (v.agent()) {
+                throw ShelfException.forbidden("An agent may not move or publish a Shelf.");
+            }
+            if (publish) {
+                if (!s.kind().equals("STUDY_TABLE")) {
+                    throw ShelfException.invalid("Only a Study Table is published.");
+                }
+                if (!s.owner().equals(v.principal())) {
+                    throw ShelfException.forbidden("Only its owner may publish a Study Table.");
+                }
+            } else {
+                if (!s.kind().equals("SHELF")) {
+                    throw ShelfException.invalid("A Study Table is published, not re-homed.");
+                }
+                if (!v.curate().covers(s.home())) {
+                    throw ShelfException.forbidden("Re-homing a Shelf needs content.curate at its home.");
+                }
+            }
+            Node n = node(c, v, home);
+            if (!n.type().equals("LIBRARY") && !n.type().equals("WING")) {
+                throw ShelfException.invalid("A Shelf's home is a Library or a Wing.");
+            }
+            if (!publish) {
+                if (home.equals(s.home())) {
+                    throw ShelfException.invalid("The Shelf is already homed there.");
+                }
+                if (!v.permits().holds(ShelfVocabulary.CREATE, home) || !v.curate().covers(home)) {
+                    throw ShelfException.forbidden("Making a Shelf at " + home + " needs shelf.create and content.curate there.");
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Applies an approved re-home or publish in the approval's own transaction: a new homed Shelf with the same owner, name, members and rule
+     * that names the one it replaces, which is retired with its shares. A rule starts again as PENDING with its own backfill. Returns the new
+     * id; refuses with IllegalStateException (one sentence) when the old one is gone.
+     */
+    public UUID applyMove(Connection c, UUID id, CallNumber home, String proposer, UUID changeId) throws SQLException {
+        Shelf s = shelf(c, id);
+        if (s == null || !live(c, id)) {
+            throw new IllegalStateException("There is no shelf " + id + ".");
+        }
+        Version cur = current(c, id);
+        UUID homeId;
+        try (PreparedStatement ps = c.prepareStatement("SELECT node_id FROM library_nodes WHERE ltree_path = ?::ltree AND node_type IN ('LIBRARY', 'WING')")) {
+            ps.setString(1, home.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("The new home is no longer a Library or a Wing.");
+                }
+                homeId = rs.getObject(1, UUID.class);
+            }
+        }
+        UUID next;
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelves (kind, home_node_id, owner, created_by, replaces) VALUES ('SHELF', ?, ?, ?, ?) "
+                + "RETURNING shelf_id")) {
+            ps.setObject(1, homeId);
+            ps.setString(2, s.owner());
+            ps.setString(3, proposer);
+            ps.setObject(4, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                next = rs.getObject(1, UUID.class);
+            }
+        }
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_members (shelf_id, node_id, effect, pinned_card, added_by) "
+                + "SELECT ?, node_id, effect, pinned_card, added_by FROM shelf_members WHERE shelf_id = ? AND tx_to IS NULL "
+                + "AND (valid_to IS NULL OR valid_to > now())")) {
+            ps.setObject(1, next);
+            ps.setObject(2, id);
+            ps.executeUpdate();
+        }
+        close(c, id);
+        if (cur.rule() == null) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_versions (shelf_id, version, name, description, mode, state, active_from, "
+                    + "created_by) VALUES (?, 1, ?, ?, 'STATIC', 'ACTIVE', now(), ?)")) {
+                ps.setObject(1, next);
+                ps.setString(2, cur.name());
+                ps.setString(3, cur.description());
+                ps.setString(4, proposer);
+                ps.executeUpdate();
+            }
+        } else {
+            ShelfRule rule = ShelfRule.parse(cur.rule());
+            pending(c, next, 1, cur.name(), cur.description(), cur.mode(), rule, RuleSql.compile(rule, types, List.of()), proposer);
+        }
+        audit(c, proposer, null, s.kind().equals("STUDY_TABLE") ? "shelf.publish" : "shelf.rehome", id.toString(), "ALLOWED",
+                "{\"changeId\": \"" + changeId + "\", \"newShelfId\": \"" + next + "\"}");
+        return next;
+    }
+
     // ---- visibility ------------------------------------------------------------------------------------------------------------------
 
     /** The Shelf, when the viewer sees it now; otherwise the one 404. */

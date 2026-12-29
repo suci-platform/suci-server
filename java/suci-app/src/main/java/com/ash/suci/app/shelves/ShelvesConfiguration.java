@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.shelves;
 
+import com.ash.suci.core.change.ChangeHandler;
 import com.ash.suci.core.cluster.Cluster;
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.shelves.PgShelves;
@@ -47,5 +48,15 @@ public class ShelvesConfiguration {
     @Bean
     ShelfExpiry shelfExpiry(DataSource ds, PgShelves pgShelves, SuciConfig config) {
         return new ShelfExpiry(ds, pgShelves, config.node().id());
+    }
+
+    @Bean
+    ChangeHandler shelfRehomeChange(PgShelves pgShelves) {
+        return new ShelfMoveChange(pgShelves, false);
+    }
+
+    @Bean
+    ChangeHandler shelfPublishChange(PgShelves pgShelves) {
+        return new ShelfMoveChange(pgShelves, true);
     }
 }

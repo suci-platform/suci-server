@@ -915,7 +915,7 @@ class SuciServerTest {
 
         try (var bot = mcp("risk-bot")) {
             var tools = bot.listTools().tools().stream().map(io.modelcontextprotocol.spec.McpSchema.Tool::name).sorted().toList();
-            org.junit.jupiter.api.Assertions.assertEquals(List.of("get_edition", "query_graph", "search_catalog"), tools);
+            org.junit.jupiter.api.Assertions.assertEquals(List.of("get_edition", "get_shelf", "list_shelves", "query_graph", "search_catalog", "study_table_add"), tools);
             org.junit.jupiter.api.Assertions.assertTrue(bot.listTools().tools().get(0).annotations().readOnlyHint());
 
             var found = bot.callTool(new io.modelcontextprotocol.spec.McpSchema.CallToolRequest("search_catalog", java.util.Map.of("query", "wrong-way 5493001KJTIIGC8Y1R12")));

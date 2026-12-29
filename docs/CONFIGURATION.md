@@ -291,6 +291,28 @@ then switched on in one step; new Editions are matched after publication by the 
 | `suci.shelves.expire-seconds` | `30` | How often a node runs the Study Table expiries that are due |
 | `suci.shelves.expire-sweep-seconds` | `300` | How often a node expires every due Study Table, queued or not |
 
+## The Shelves API (Sprint 13)
+
+A Shelf selects Volumes and grants nothing: every answer is cut to the caller's own Library Card. A Shelf or node the caller cannot see is 404,
+never 403. Pages are `{members, cursor}` or `{shelves, cursor}`, with no totals.
+
+| Request | What it does |
+|---|---|
+| `POST /api/v1/shelves` `{kind, home, name, description, mode, rule, days}` | A Shelf (`shelf.create` and `content.curate` at its home) or a Study Table; 201 with an ETag |
+| `GET /api/v1/shelves?kind=&under=&cursor=&limit=` | The Shelves you see |
+| `GET`, `DELETE /api/v1/shelves/{id}` | Read (with an ETag), or retire; rule and node list are for editors |
+| `PATCH /api/v1/shelves/{id}` with `If-Match` | `{name, description, expiresAt}`, or `{mode, rule}`, not both |
+| `GET /api/v1/shelves/{id}/members?validAt=&knownAt=&cursor=&limit=` | Members you see (limit at most 200), with `via` STATIC, RULE or PIN |
+| `POST`, `DELETE /api/v1/shelves/{id}/members` | Add `{members: [{node, effect, pinnedEditionNo}]}`; remove `?node=&effect=` |
+| `POST /api/v1/shelves/{id}/shares` `{principal, role, reason}` | 200 when applied at once, 202 with a `changeId` when a second person must approve |
+| `DELETE /api/v1/shelves/{id}/shares/{principal}` | End a share at once |
+| `POST /api/v1/shelves/{id}/proposals` `{action: rehome or publish, home, reason}` | 202 with a `changeId`; on approval a new Shelf replaces the old one, whose shares end |
+| `POST /api/v1/shelves/rules/validate`, `/rules/preview` `{rule, limit}` | Check a rule, or see the first page it would select for you |
+
+The changes `shelf.share`, `shelf.rehome` and `shelf.publish` wait on Admin > Approvals for a second person holding `shelf.share` over the
+Shelf's home (the new home for a move; the installation for a personal Study Table). A rule moved with its Shelf is built again, so its
+members by rule appear when the backfill ends.
+
 ## Write protection of the lake
 
 Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:
@@ -335,8 +357,10 @@ it, or with anyone behind it inactive, reads nothing.
 | `search_catalog` (`query`, `under`, `limit`) | Editions in effect whose Volume name or extracted facts (front matter, identifiers, terms, amounts, tables) hold every word of the query |
 | `get_edition` (`edition`, `maxChars`) | An Edition by name (`<Volume>@<n>`), by Volume (the one in effect), or by card id: checked (signature, card, lake, hashes) before it is served, with its text and extracts |
 | `query_graph` (`sparql`, `validAt`, `under`, `limit` ≤ 500, default 100) | A SPARQL SELECT or ASK over the graphs the card may read (Sprint 9), as `POST /api/v1/graph/query` answers it, as JSON text; cut to at most 64,000 characters (rows dropped from the end, marked truncated by rows) |
+| `list_shelves` (`kind`, `under`, `cursor`, `limit` ≤ 50), `get_shelf` (`shelf`, `cursor`, `limit`, `validAt`) | The Shelves the card sees, and one with a page of its members (Sprint 13) |
+| `study_table_add` (`members`, `shelf` or `name`) | Adds to the agent's own Study Table, making one when none is named; agents get no rule, share or publish tools |
 
-All three only read. Full-text and semantic search arrive with the index (Sprint 11); `ask_reading_room`, `compare_editions` and the governed
+The search and graph tools only read; `study_table_add` is the one that writes. Full-text and semantic search arrive with the index (Sprint 11); `ask_reading_room`, `compare_editions` and the governed
 write tools follow (R2–R4). Example, from an MCP client that takes HTTP servers:
 
     claude mcp add --transport http suci http://<node>:19490/api/v1/mcp --header "Authorization: Bearer <the agent's card>"

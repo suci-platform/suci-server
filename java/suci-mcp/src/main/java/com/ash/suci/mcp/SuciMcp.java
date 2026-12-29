@@ -21,7 +21,7 @@ import java.util.function.Function;
  * Sūci's MCP server (F-MCP-01, skeleton): Streamable HTTP without sessions, so any node of the cluster answers any request. Every call
  * runs as the principal of the request's Library Card (a bearer token checked before the request reaches here), and is audited by the
  * catalogue behind it. Tools: {@code search_catalog} and {@code get_edition}; both only read. {@code query_graph} (Sprint 9) is added by the
- * server once its graph door is ready ({@link #addGraph}).
+ * server once its graph door is ready ({@link #addGraph}), and the Shelf tools (Sprint 13) likewise ({@link #addShelves}).
  */
 public final class SuciMcp {
 
@@ -69,6 +69,13 @@ public final class SuciMcp {
     /** Adds {@code query_graph}, answered by {@code graph}. */
     public void addGraph(McpGraph graph) {
         server.addTool(queryGraph(graph, json));
+    }
+
+    /** Adds {@code list_shelves}, {@code get_shelf} and {@code study_table_add} (Sprint 13), answered by {@code shelves}. */
+    public void addShelves(McpShelves shelves) {
+        server.addTool(listShelves(shelves, json));
+        server.addTool(getShelf(shelves, json));
+        server.addTool(studyTableAdd(shelves, json));
     }
 
     /** The change feed's base address: {@code suci://events} starts a feed, {@code suci://events/<cursor>} continues one. */
@@ -243,6 +250,72 @@ public final class SuciMcp {
                 Map<String, Object> answer = graph.query(principal(ctx), sparql, string(a, "validAt"), string(a, "under"), strings(a, "kg"), limit,
                         GRAPH_MAX_CHARS);
                 // the JSON once, as text: the same payload again as structured content would double what is sent past the cap
+                return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).isError(false).build();
+            } catch (McpCatalog.Refused e) {
+                return refused(e);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                return refused(new McpCatalog.Refused("the answer could not be written."));
+            }
+        }).build();
+    }
+
+    static McpStatelessServerFeatures.SyncToolSpecification listShelves(McpShelves shelves, ObjectMapper json) {
+        Map<String, Object> schema = Map.of("type", "object", "properties", Map.of(
+                "kind", Map.of("type", "string", "enum", List.of("SHELF", "STUDY_TABLE")),
+                "under", Map.of("type", "string", "description", "Only Shelves homed under this node, by its Call Number"),
+                "cursor", Map.of("type", "string", "description", "The cursor of the page before"),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", MAX_LIMIT, "default", 20)));
+        McpSchema.Tool tool = McpSchema.Tool.builder().name("list_shelves").title("List Shelves")
+                .description("Lists the Shelves and Study Tables your Library Card may see. A Shelf selects Volumes; it grants nothing.")
+                .inputSchema(schema).annotations(readOnly("List Shelves")).build();
+        return shelfTool(tool, json, (who, a) -> shelves.list(who, string(a, "kind"), string(a, "under"), string(a, "cursor"), page(a, 20)));
+    }
+
+    static McpStatelessServerFeatures.SyncToolSpecification getShelf(McpShelves shelves, ObjectMapper json) {
+        Map<String, Object> schema = Map.of("type", "object", "required", List.of("shelf"), "properties", Map.of(
+                "shelf", Map.of("type", "string", "description", "The Shelf's id, as list_shelves gives it"),
+                "cursor", Map.of("type", "string", "description", "The cursor of the page before"),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", MAX_LIMIT, "default", 20),
+                "validAt", Map.of("type", "string", "description", "Members as of this time (ISO-8601); now when left out")));
+        McpSchema.Tool tool = McpSchema.Tool.builder().name("get_shelf").title("Read a Shelf")
+                .description("Reads a Shelf and a page of the members your Library Card may see. There is no total.")
+                .inputSchema(schema).annotations(readOnly("Read a Shelf")).build();
+        return shelfTool(tool, json, (who, a) -> {
+            String shelf = string(a, "shelf");
+            if (shelf == null || shelf.isBlank()) {
+                throw new McpCatalog.Refused("name the shelf");
+            }
+            return shelves.get(who, shelf.strip(), string(a, "cursor"), page(a, 20), string(a, "validAt"));
+        });
+    }
+
+    static McpStatelessServerFeatures.SyncToolSpecification studyTableAdd(McpShelves shelves, ObjectMapper json) {
+        Map<String, Object> schema = Map.of("type", "object", "required", List.of("members"), "properties", Map.of(
+                "shelf", Map.of("type", "string", "description", "Your Study Table's id; left out, a new one is made"),
+                "name", Map.of("type", "string", "description", "The name of the new Study Table"),
+                "members", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Volumes, Stacks or Wings, by Call Number")));
+        McpSchema.Tool tool = McpSchema.Tool.builder().name("study_table_add").title("Add to a Study Table")
+                .description("Adds documents to your own Study Table, a private list that expires, making one when you name none.")
+                .inputSchema(schema).annotations(new McpSchema.ToolAnnotations("Add to a Study Table", false, false, false, false, null)).build();
+        return shelfTool(tool, json, (who, a) -> {
+            List<String> members = strings(a, "members");
+            if (members.isEmpty()) {
+                throw new McpCatalog.Refused("give the members to add");
+            }
+            return shelves.studyTableAdd(who, string(a, "shelf"), string(a, "name"), members);
+        });
+    }
+
+    private static int page(Map<String, Object> a, int dflt) {
+        return Math.max(1, Math.min(MAX_LIMIT, integer(a, "limit", dflt)));
+    }
+
+    private static McpStatelessServerFeatures.SyncToolSpecification shelfTool(McpSchema.Tool tool, ObjectMapper json,
+            java.util.function.BiFunction<String, Map<String, Object>, Map<String, Object>> work) {
+        return McpStatelessServerFeatures.SyncToolSpecification.builder().tool(tool).callHandler((ctx, req) -> {
+            try {
+                Map<String, Object> a = req.arguments() == null ? Map.of() : req.arguments();
+                Map<String, Object> answer = work.apply(principal(ctx), a);
                 return McpSchema.CallToolResult.builder().addTextContent(json.writeValueAsString(answer)).isError(false).build();
             } catch (McpCatalog.Refused e) {
                 return refused(e);
