@@ -16,5 +16,15 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-lens</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-llm</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
+    <!-- the Library Exam (S12): exams are YAML; reports are signed with the Edition signer (ML-DSA-65 + Ed25519) -->
+    <dependency><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId></dependency>
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-trust</artifactId><version>${project.version}</version></dependency>
   </dependencies>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <!-- the exams, their corpus and its lock, packaged as /exams/... so the server and the CLI read the same bytes -->
+      <resource><directory>exams</directory><targetPath>exams</targetPath></resource>
+    </resources>
+  </build>
 </project>

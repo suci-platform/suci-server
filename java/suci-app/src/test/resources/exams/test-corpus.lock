@@ -1,0 +1,21 @@
+# A small corpus for the server tests: Bank of Example and the generated passages the test questions expect.
+3015f559cc8b04a0fa6e1fa35ac1a4a29f5b2cdaa21f69bdedd3c710b94da902  bank-of-example/board/board-minutes-2027-02/@1.md
+dfb6a250a6ebf00ab7829559cfd9400b6d93b8975e5a3fe9616217d95ffadf54  bank-of-example/compliance/control-register/@3.md
+5494998be3c5e7ab03b63f3eced475641efbc95bbbb4cf65304cba1c25e959ed  bank-of-example/compliance/obligations-register/@2.md
+eeb0ad4f2b825fc578569cbc2e766c1e260f84cb3a1468c0da24332e843fa3ed  bank-of-example/credit-risk/counterparty-credit-policy/@6.md
+3ae6cbacc3beb26d882dcffa7233d6433c844f1af8ba9b9d337b0faa7659b254  bank-of-example/credit-risk/counterparty-credit-policy/@7.md
+31a66de2c132095ebfcb4c1bff3401167db72cba85a5e2e5afbc9e139c035f67  bank-of-example/erm/issues-and-exceptions/@2.md
+df5e06de00134c4a6ffe7d539951f0b27d908e93b5676f4ed0f904921d6b39d6  bank-of-example/erm/risk-appetite-statement/@3.md
+4c8a64982fc0a494c1177fbc26e7a83d89e3ee73fad96cce93dbde955835c97b  bank-of-example/erm/risk-register/@5.md
+166646713ce252ea8c5ac5bfb75e143377a90beea869b5fa97d1b2c76e478267  bank-of-example/market-risk/daily-var-monitoring/@2.md
+7faf8664d1e9c257eeb509d5bd428aa0266e602acac24a6c050d1fe4f1a9fe65  bank-of-example/market-risk/fx-desk-limits/@1.md
+2d9d32a2460abe448c68241b650b5179ef9fb73b38d7f0f226f054b811287d63  bank-of-example/market-risk/market-risk-limits-policy/@4.md
+83c814b997248b6722e5c6a9a3d570023faf55b25e043568fddc0d724ea271af  bank-of-example/market-risk/market-risk-limits-policy/@5.md
+dbf9858263abd51a497f72ec9202cb6e57e535daca68ce47526ad7dceb17cf2d  bank-of-example/market-risk/rates-desk-escalation/@1.md
+d17861cc6b5b17dfd932400c26f2505e78e0fdf5c3028bad5fad07e1d32b36e1  bank-of-example/model-risk/model-inventory/@4.md
+03349f685a6b1630e4286a89ec15a9c2d6d4ac0d74a61a4783d22aa8955ce290  bank-of-example/model-risk/model-risk-standard/@2.md
+f66ed66be2bf7d7b2d4c576774c36b476da371ee41c290ddc5edbbe0680971c0  bank-of-example/treasury/treasury-limits-handbook/@3.md
+074ae8b72228d18d86840617f8af82ef8e0619f2d4e53485788b1c864d5e6dc2  generated/en/p-001/@1.md
+fa7b27e23cb80155cd7954b404e1b0951645624df9cb71a8607a603f243ef7b5  generated/en/p-005/@1.md
+1690a00bd12006f668c990c3de7514bc4c0e5e2320812eb5dc22fa1c64495db4  generated/en/p-009/@1.md
+9a6de593771438746894ef7746c4bc1d8c5126044b0eee80276548ef6f5dbe92  generated/en/p-013/@1.md

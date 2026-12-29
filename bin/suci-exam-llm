@@ -1,0 +1,27 @@
+#!/bin/sh
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# suci-exam-llm: the Tier 3 Library Exam (t3-quantities: 180 passages, EN, FR and DE) on one local GGUF model, to choose the bundled model
+# (Bundled_LLM.md): starts llama.cpp's llama-server on the model, runs bin/suci-eval exam run --local against it, stops the server it started.
+# About 8 to 20 s a passage on 12 CPU threads: 30 to 60 minutes a model. Writes report.json, report.md and report.sig.json into OUT.
+#   bin/suci-exam-llm <model.gguf> <name> <out folder> [port] [extra suci-eval options, such as --limit 5]
+#   LLAMA_SERVER (default ~/suci-bench-scratch/llama.cpp/build/bin/llama-server), LLAMA_THREADS (default 12)
+set -eu
+[ $# -ge 3 ] || { sed -n '3,8p' "$0" >&2; exit 2; }
+gguf=$1; name=$2; out=$3; port=${4:-18431}; [ $# -ge 4 ] && shift 4 || shift 3
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+server="${LLAMA_SERVER:-$HOME/suci-bench-scratch/llama.cpp/build/bin/llama-server}"
+[ -f "$gguf" ] || { echo "suci-exam-llm: no model file $gguf" >&2; exit 2; }
+[ -x "$server" ] || { echo "suci-exam-llm: no llama-server at $server (set LLAMA_SERVER)" >&2; exit 2; }
+sha=$(sha256sum "$gguf" | cut -d' ' -f1)
+mkdir -p "$out"
+"$server" -m "$gguf" --host 127.0.0.1 --port "$port" -c 8192 -t "${LLAMA_THREADS:-12}" -np 1 --temp 0 >"$out/llama-server.log" 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null || true' EXIT INT TERM
+i=0
+until curl -sf "http://127.0.0.1:$port/health" >/dev/null 2>&1; do
+  i=$((i + 1)); [ $i -lt 300 ] || { echo "suci-exam-llm: llama-server did not start; see $out/llama-server.log" >&2; exit 2; }
+  kill -0 $pid 2>/dev/null || { echo "suci-exam-llm: llama-server stopped; see $out/llama-server.log" >&2; exit 2; }
+  sleep 1
+done
+"$here/suci-eval" exam run --local --exam t3-quantities --llm-url "http://127.0.0.1:$port/v1" --model "$name" --model-sha256 "$sha" \
+  --out "$out" --key-file "$out/exam-signing.key" "$@"

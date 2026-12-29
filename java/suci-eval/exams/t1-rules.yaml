@@ -1,0 +1,651 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# Written by tools/generate_exams.py; do not edit by hand.
+id: t1-rules
+version: "1"
+kind: T1_EXTRACT
+title: Tier 1 rules over English, French and German passages (335 labelled spans)
+corpus: exam-corpus.lock
+labels: [AMOUNT, IDENTIFIER, TERM]
+thresholds:
+  f1.iou: {min: 0.80}
+  precision.exact: {min: 0.80}
+items:
+  - file: generated/en/p-001/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 44, end: 68, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 124, end: 132, text: "CTL-9334"}
+  - file: generated/en/p-003/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 136, end: 156, text: "Common Equity Tier 1"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 205, end: 209, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 264, end: 284, text: "E5710056LWH8CQYZLI74"}
+  - file: generated/en/p-004/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 106, end: 120, text: "GBP 20,000,000"}
+      - {label: "TERM:suci:CET1Capital", start: 148, end: 168, text: "Common Equity Tier 1"}
+  - file: generated/en/p-005/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 125, end: 145, text: "Common Equity Tier 1"}
+      - {label: "AMOUNT:CAD", start: 264, end: 279, text: "150,000,000 CAD"}
+      - {label: "IDENTIFIER:ISIN", start: 303, end: 315, text: "USZAVYIT0UO6"}
+  - file: generated/en/p-006/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 188, end: 203, text: "250,000,000 USD"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 233, end: 257, text: "liquidity coverage ratio"}
+  - file: generated/en/p-007/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 43, end: 47, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 101, end: 121, text: "LDXP00EVCKR6M91Z8F75"}
+  - file: generated/en/p-008/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 42, end: 66, text: "liquidity coverage ratio"}
+  - file: generated/en/p-009/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 69, end: 83, text: "12,000,000 CAD"}
+      - {label: "AMOUNT:GBP", start: 154, end: 168, text: "GBP 15 million"}
+      - {label: "IDENTIFIER:CONTROL", start: 206, end: 214, text: "CTL-6331"}
+  - file: generated/en/p-010/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 39, end: 63, text: "liquidity coverage ratio"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 111, end: 115, text: "NSFR"}
+      - {label: "TERM:suci:LeverageRatio", start: 160, end: 174, text: "leverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 230, end: 238, text: "CTL-8585"}
+  - file: generated/en/p-011/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 41, end: 65, text: "liquidity coverage ratio"}
+      - {label: "TERM:suci:LeverageRatio", start: 116, end: 130, text: "leverage ratio"}
+      - {label: "IDENTIFIER:LEI", start: 187, end: 207, text: "33QS00BCGVLL5B95B156"}
+  - file: generated/en/p-012/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 41, end: 55, text: "leverage ratio"}
+      - {label: "AMOUNT:GBP", start: 253, end: 268, text: "GBP 250,000,000"}
+      - {label: "IDENTIFIER:CONTROL", start: 306, end: 314, text: "CTL-4902"}
+  - file: generated/en/p-013/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 45, end: 69, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 129, end: 136, text: "CTL-529"}
+  - file: generated/en/p-014/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 45, end: 49, text: "NSFR"}
+      - {label: "TERM:suci:LeverageRatio", start: 100, end: 114, text: "leverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 216, end: 223, text: "CTL-236"}
+  - file: generated/en/p-015/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 40, end: 54, text: "leverage ratio"}
+      - {label: "IDENTIFIER:LEI", start: 108, end: 128, text: "X8SE00W93T8I34GZ3454"}
+  - file: generated/en/p-016/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 38, end: 62, text: "liquidity coverage ratio"}
+      - {label: "TERM:suci:LeverageRatio", start: 111, end: 125, text: "leverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 232, end: 240, text: "CTL-7287"}
+  - file: generated/en/p-017/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 78, end: 92, text: "EUR 20 million"}
+      - {label: "TERM:suci:CET1Capital", start: 121, end: 141, text: "Common Equity Tier 1"}
+  - file: generated/en/p-018/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 77, end: 91, text: "CAD 40 million"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 120, end: 124, text: "NSFR"}
+      - {label: "AMOUNT:USD", start: 220, end: 235, text: "150,000,000 USD"}
+      - {label: "IDENTIFIER:ISIN", start: 259, end: 271, text: "DEETDNEWX5V9"}
+  - file: generated/en/p-019/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 88, end: 102, text: "20,000,000 USD"}
+      - {label: "AMOUNT:EUR", start: 167, end: 181, text: "12,000,000 EUR"}
+  - file: generated/en/p-021/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 43, end: 47, text: "NSFR"}
+      - {label: "AMOUNT:EUR", start: 139, end: 154, text: "EUR 250 million"}
+      - {label: "AMOUNT:EUR", start: 221, end: 235, text: "EUR 10,000,000"}
+  - file: generated/en/p-022/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 107, end: 121, text: "EUR 20 million"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 149, end: 173, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:LEI", start: 230, end: 250, text: "14HQ00WB2TS77RGLCB98"}
+  - file: generated/en/p-023/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 39, end: 59, text: "Common Equity Tier 1"}
+      - {label: "AMOUNT:USD", start: 174, end: 189, text: "120,000,000 USD"}
+      - {label: "IDENTIFIER:CONTROL", start: 227, end: 235, text: "CTL-8800"}
+  - file: generated/en/p-024/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 41, end: 61, text: "Common Equity Tier 1"}
+      - {label: "TERM:suci:LeverageRatio", start: 112, end: 126, text: "leverage ratio"}
+  - file: generated/en/p-025/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 84, end: 98, text: "CAD 75,000,000"}
+  - file: generated/en/p-026/@1.md
+    spans:
+      - {label: "IDENTIFIER:CONTROL", start: 165, end: 172, text: "CTL-291"}
+  - file: generated/en/p-027/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 155, end: 175, text: "Common Equity Tier 1"}
+      - {label: "IDENTIFIER:ISIN", start: 305, end: 317, text: "US8TZ1SJ0PG9"}
+      - {label: "IDENTIFIER:LEI", start: 350, end: 370, text: "JYQE00NTUYBN8Z3FRD70"}
+  - file: generated/en/p-028/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 108, end: 123, text: "USD 150 million"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 152, end: 176, text: "liquidity coverage ratio"}
+  - file: generated/en/p-029/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 129, end: 133, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 189, end: 209, text: "AF0U00DNQH5XJMVWS373"}
+      - {label: "IDENTIFIER:ISIN", start: 233, end: 245, text: "CAJMZ4YO1D50"}
+  - file: generated/en/p-030/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 161, end: 185, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:LEI", start: 287, end: 307, text: "E3HN00YMM3UJH8DXOH78"}
+  - file: generated/en/p-031/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 42, end: 66, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 124, end: 132, text: "CTL-1832"}
+  - file: generated/en/p-032/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 216, end: 228, text: "CAJLJKRWT0J1"}
+  - file: generated/en/p-033/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 126, end: 140, text: "leverage ratio"}
+      - {label: "IDENTIFIER:ISIN", start: 183, end: 195, text: "CAR9LS8TAWD8"}
+  - file: generated/en/p-034/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 220, end: 234, text: "GBP 10 million"}
+      - {label: "IDENTIFIER:LEI", start: 267, end: 287, text: "MEKR00YFN0I9EMLXAF23"}
+  - file: generated/en/p-035/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 134, end: 158, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:LEI", start: 208, end: 228, text: "F6XU00WTTVS6S9T6BO38"}
+  - file: generated/en/p-036/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 44, end: 58, text: "leverage ratio"}
+      - {label: "AMOUNT:USD", start: 147, end: 160, text: "USD 5 million"}
+      - {label: "IDENTIFIER:CONTROL", start: 198, end: 206, text: "CTL-3156"}
+  - file: generated/en/p-037/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 40, end: 60, text: "Common Equity Tier 1"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 198, end: 202, text: "NSFR"}
+  - file: generated/en/p-038/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 40, end: 64, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:ISIN", start: 226, end: 238, text: "USMQOM9YPDF0"}
+  - file: generated/en/p-039/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 39, end: 63, text: "liquidity coverage ratio"}
+      - {label: "TERM:suci:LeverageRatio", start: 112, end: 126, text: "leverage ratio"}
+      - {label: "IDENTIFIER:ISIN", start: 175, end: 187, text: "USJEP09WV9T2"}
+  - file: generated/en/p-040/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 42, end: 56, text: "leverage ratio"}
+      - {label: "TERM:suci:CET1Capital", start: 105, end: 125, text: "Common Equity Tier 1"}
+  - file: generated/en/p-041/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 41, end: 61, text: "Common Equity Tier 1"}
+      - {label: "AMOUNT:EUR", start: 153, end: 167, text: "EUR 60,000,000"}
+      - {label: "IDENTIFIER:CONTROL", start: 241, end: 249, text: "CTL-9658"}
+  - file: generated/en/p-043/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 84, end: 98, text: "EUR 12 million"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 126, end: 130, text: "NSFR"}
+      - {label: "IDENTIFIER:CONTROL", start: 190, end: 198, text: "CTL-2711"}
+      - {label: "IDENTIFIER:ISIN", start: 222, end: 234, text: "CANS353U8W33"}
+  - file: generated/en/p-044/@1.md
+    spans:
+      - {label: "IDENTIFIER:LEI", start: 138, end: 158, text: "L1J400ZA12KHT4DU8253"}
+      - {label: "IDENTIFIER:ISIN", start: 182, end: 194, text: "FRGRTOW5R4B5"}
+  - file: generated/en/p-045/@1.md
+    spans:
+      - {label: "IDENTIFIER:CONTROL", start: 141, end: 149, text: "CTL-9589"}
+  - file: generated/en/p-046/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 76, end: 91, text: "EUR 250,000,000"}
+      - {label: "TERM:suci:LeverageRatio", start: 212, end: 226, text: "leverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 281, end: 289, text: "CTL-7233"}
+  - file: generated/en/p-047/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 85, end: 99, text: "40,000,000 EUR"}
+  - file: generated/en/p-048/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 108, end: 121, text: "5,000,000 USD"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 150, end: 174, text: "liquidity coverage ratio"}
+  - file: generated/en/p-049/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 77, end: 91, text: "75,000,000 EUR"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 119, end: 143, text: "liquidity coverage ratio"}
+  - file: generated/en/p-050/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 195, end: 209, text: "CAD 40 million"}
+      - {label: "IDENTIFIER:LEI", start: 242, end: 262, text: "JA3Y00EC5PMS23BELW17"}
+  - file: generated/en/p-051/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 77, end: 91, text: "USD 50 million"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 120, end: 124, text: "NSFR"}
+      - {label: "IDENTIFIER:CONTROL", start: 185, end: 193, text: "CTL-2935"}
+  - file: generated/en/p-052/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 162, end: 177, text: "EUR 150,000,000"}
+  - file: generated/en/p-053/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 87, end: 102, text: "250,000,000 EUR"}
+      - {label: "IDENTIFIER:ISIN", start: 126, end: 138, text: "CA2HKHQTP6X6"}
+      - {label: "IDENTIFIER:CONTROL", start: 176, end: 184, text: "CTL-1735"}
+  - file: generated/en/p-054/@1.md
+    spans:
+      - {label: "TERM:suci:LeverageRatio", start: 43, end: 57, text: "leverage ratio"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 204, end: 228, text: "liquidity coverage ratio"}
+      - {label: "IDENTIFIER:CONTROL", start: 334, end: 342, text: "CTL-5732"}
+  - file: generated/fr/p-001/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 165, end: 168, text: "LCR"}
+      - {label: "AMOUNT:CAD", start: 277, end: 291, text: "CAD 20 000 000"}
+      - {label: "IDENTIFIER:CONTROL", start: 332, end: 340, text: "CTL-1744"}
+      - {label: "IDENTIFIER:LEI", start: 381, end: 401, text: "0BBS00CTK2T2RSHETE97"}
+  - file: generated/fr/p-002/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 56, end: 60, text: "NSFR"}
+      - {label: "TERM:suci:CET1Capital", start: 123, end: 127, text: "CET1"}
+  - file: generated/fr/p-003/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 99, end: 115, text: "CAD 120 millions"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 177, end: 180, text: "LCR"}
+      - {label: "IDENTIFIER:ISIN", start: 247, end: 259, text: "CAFNOW1BBSX8"}
+  - file: generated/fr/p-005/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 211, end: 226, text: "CAD 120 000 000"}
+  - file: generated/fr/p-006/@1.md
+    spans:
+      - {label: "IDENTIFIER:LEI", start: 319, end: 339, text: "SN2L00WNW6CW9HMW4K04"}
+  - file: generated/fr/p-007/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 58, end: 62, text: "CET1"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 128, end: 132, text: "NSFR"}
+      - {label: "AMOUNT:GBP", start: 257, end: 272, text: "GBP 40 millions"}
+      - {label: "IDENTIFIER:ISIN", start: 304, end: 316, text: "CAMI9SWNEGY1"}
+  - file: generated/fr/p-008/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 130, end: 145, text: "CAD 40 millions"}
+      - {label: "IDENTIFIER:CONTROL", start: 266, end: 273, text: "CTL-328"}
+  - file: generated/fr/p-009/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 105, end: 120, text: "150 000 000 CAD"}
+      - {label: "AMOUNT:EUR", start: 216, end: 232, text: "EUR 250 millions"}
+  - file: generated/fr/p-010/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 224, end: 227, text: "LCR"}
+      - {label: "IDENTIFIER:ISIN", start: 292, end: 304, text: "XSPB31DBP644"}
+  - file: generated/fr/p-011/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 148, end: 152, text: "CET1"}
+      - {label: "IDENTIFIER:CONTROL", start: 406, end: 414, text: "CTL-1422"}
+  - file: generated/fr/p-012/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 100, end: 114, text: "75 000 000 GBP"}
+      - {label: "AMOUNT:GBP", start: 194, end: 208, text: "GBP 15 000 000"}
+  - file: generated/fr/p-013/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 214, end: 228, text: "USD 20 000 000"}
+      - {label: "AMOUNT:GBP", start: 316, end: 330, text: "GBP 50 000 000"}
+  - file: generated/fr/p-014/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 99, end: 114, text: "EUR 12 millions"}
+      - {label: "IDENTIFIER:LEI", start: 279, end: 299, text: "3X36002K4NBU29QI2K10"}
+  - file: generated/fr/p-015/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 54, end: 58, text: "CET1"}
+      - {label: "AMOUNT:USD", start: 154, end: 169, text: "USD 25 millions"}
+      - {label: "IDENTIFIER:LEI", start: 210, end: 230, text: "G4MR00JX6GPZGCM6FA85"}
+      - {label: "IDENTIFIER:CONTROL", start: 271, end: 279, text: "CTL-2144"}
+  - file: generated/fr/p-016/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 85, end: 88, text: "LCR"}
+      - {label: "AMOUNT:EUR", start: 186, end: 199, text: "5 000 000 EUR"}
+      - {label: "IDENTIFIER:LEI", start: 292, end: 312, text: "P7ZC00ARCGK7SZZ6FU14"}
+  - file: generated/fr/p-017/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 187, end: 201, text: "CAD 60 000 000"}
+      - {label: "IDENTIFIER:ISIN", start: 233, end: 245, text: "DE398KF9EIA6"}
+  - file: generated/fr/p-018/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 57, end: 61, text: "CET1"}
+      - {label: "IDENTIFIER:ISIN", start: 248, end: 260, text: "US3KYNYWWHC9"}
+  - file: generated/fr/p-019/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 57, end: 61, text: "CET1"}
+  - file: generated/fr/p-020/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 238, end: 253, text: "CAD 25 millions"}
+      - {label: "AMOUNT:USD", start: 333, end: 348, text: "USD 120 000 000"}
+      - {label: "IDENTIFIER:CONTROL", start: 389, end: 397, text: "CTL-4335"}
+  - file: generated/fr/p-021/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 185, end: 188, text: "LCR"}
+      - {label: "IDENTIFIER:LEI", start: 262, end: 282, text: "K2R400CRRBVCXQXZIC68"}
+  - file: generated/fr/p-022/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 197, end: 201, text: "CET1"}
+      - {label: "IDENTIFIER:CONTROL", start: 273, end: 281, text: "CTL-7821"}
+      - {label: "IDENTIFIER:ISIN", start: 313, end: 325, text: "XS8QC2Y51QE4"}
+  - file: generated/fr/p-024/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 190, end: 205, text: "CAD 150 000 000"}
+      - {label: "IDENTIFIER:ISIN", start: 237, end: 249, text: "FRZ948YR8251"}
+  - file: generated/fr/p-025/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 58, end: 62, text: "CET1"}
+      - {label: "AMOUNT:EUR", start: 172, end: 186, text: "EUR 75 000 000"}
+      - {label: "IDENTIFIER:LEI", start: 227, end: 247, text: "IZQ9009NFHYRPRAZ7H95"}
+  - file: generated/fr/p-026/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 197, end: 213, text: "EUR 250 millions"}
+      - {label: "AMOUNT:USD", start: 294, end: 309, text: "USD 120 000 000"}
+      - {label: "IDENTIFIER:CONTROL", start: 402, end: 410, text: "CTL-6150"}
+  - file: generated/fr/p-028/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 109, end: 124, text: "EUR 150 000 000"}
+      - {label: "IDENTIFIER:LEI", start: 377, end: 397, text: "SG4X00NR4IG51M37G873"}
+  - file: generated/fr/p-029/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 133, end: 137, text: "NSFR"}
+      - {label: "IDENTIFIER:ISIN", start: 202, end: 214, text: "XS41PAQ57SO8"}
+  - file: generated/fr/p-030/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 118, end: 132, text: "10 000 000 EUR"}
+  - file: generated/fr/p-031/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 87, end: 90, text: "LCR"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 281, end: 285, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 346, end: 366, text: "FZEJ008LY7E1E03ERV23"}
+  - file: generated/fr/p-032/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 58, end: 62, text: "CET1"}
+      - {label: "AMOUNT:EUR", start: 200, end: 214, text: "EUR 15 000 000"}
+      - {label: "IDENTIFIER:CONTROL", start: 255, end: 263, text: "CTL-6660"}
+  - file: generated/fr/p-033/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 83, end: 86, text: "LCR"}
+      - {label: "TERM:suci:CET1Capital", start: 137, end: 141, text: "CET1"}
+      - {label: "IDENTIFIER:LEI", start: 213, end: 233, text: "4WRO00U0QJAABKDAD671"}
+  - file: generated/fr/p-034/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 280, end: 292, text: "XSR2A6LKN178"}
+  - file: generated/fr/p-036/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 58, end: 62, text: "NSFR"}
+      - {label: "TERM:suci:CET1Capital", start: 130, end: 134, text: "CET1"}
+      - {label: "IDENTIFIER:LEI", start: 283, end: 303, text: "19BY00RPWZ5MI4ODTO66"}
+  - file: generated/fr/p-037/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 58, end: 62, text: "NSFR"}
+      - {label: "AMOUNT:EUR", start: 187, end: 201, text: "50 000 000 EUR"}
+      - {label: "IDENTIFIER:LEI", start: 242, end: 262, text: "B6ON00TNG94F7X2I4F41"}
+  - file: generated/fr/p-038/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 58, end: 62, text: "CET1"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 133, end: 137, text: "NSFR"}
+      - {label: "IDENTIFIER:CONTROL", start: 259, end: 267, text: "CTL-5423"}
+  - file: generated/fr/p-039/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 60, end: 64, text: "NSFR"}
+      - {label: "AMOUNT:GBP", start: 264, end: 278, text: "GBP 10 000 000"}
+      - {label: "IDENTIFIER:LEI", start: 319, end: 339, text: "E5R400L1V8QJDVA7OH96"}
+  - file: generated/fr/p-040/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 184, end: 200, text: "EUR 250 millions"}
+  - file: generated/fr/p-041/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 201, end: 215, text: "EUR 40 000 000"}
+  - file: generated/fr/p-042/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 98, end: 113, text: "120 000 000 EUR"}
+      - {label: "AMOUNT:CAD", start: 184, end: 198, text: "CAD 10 000 000"}
+      - {label: "IDENTIFIER:ISIN", start: 230, end: 242, text: "USQ7MSA71KP7"}
+  - file: generated/fr/p-043/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 131, end: 145, text: "25 000 000 EUR"}
+      - {label: "IDENTIFIER:ISIN", start: 177, end: 189, text: "USV6VH44G906"}
+  - file: generated/fr/p-044/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 56, end: 60, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 131, end: 151, text: "IQDX00HXWDAU0LN64205"}
+      - {label: "IDENTIFIER:CONTROL", start: 192, end: 200, text: "CTL-8697"}
+  - file: generated/fr/p-045/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 97, end: 111, text: "25 000 000 CAD"}
+      - {label: "IDENTIFIER:CONTROL", start: 152, end: 160, text: "CTL-1645"}
+  - file: generated/fr/p-046/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 58, end: 62, text: "CET1"}
+      - {label: "AMOUNT:CAD", start: 180, end: 196, text: "CAD 150 millions"}
+      - {label: "AMOUNT:EUR", start: 301, end: 315, text: "40 000 000 EUR"}
+  - file: generated/fr/p-047/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 126, end: 140, text: "50 000 000 CAD"}
+      - {label: "IDENTIFIER:ISIN", start: 172, end: 184, text: "DEFR3JAJWHD4"}
+  - file: generated/fr/p-048/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 107, end: 122, text: "EUR 40 millions"}
+  - file: generated/fr/p-049/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 60, end: 64, text: "CET1"}
+      - {label: "AMOUNT:EUR", start: 176, end: 191, text: "EUR 25 millions"}
+  - file: generated/fr/p-050/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 56, end: 60, text: "CET1"}
+      - {label: "IDENTIFIER:LEI", start: 134, end: 154, text: "J8Y2003FRF9F9G7R8665"}
+  - file: generated/fr/p-051/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 95, end: 109, text: "USD 5 millions"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 172, end: 175, text: "LCR"}
+  - file: generated/fr/p-053/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 109, end: 123, text: "25 000 000 EUR"}
+  - file: generated/fr/p-054/@1.md
+    spans:
+      - {label: "TERM:suci:CET1Capital", start: 57, end: 61, text: "CET1"}
+      - {label: "IDENTIFIER:LEI", start: 122, end: 142, text: "697V00G4KSSF9WRUX312"}
+  - file: generated/de/p-001/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 151, end: 155, text: "NSFR"}
+  - file: generated/de/p-002/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 86, end: 100, text: "75 000 000 GBP"}
+  - file: generated/de/p-003/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 112, end: 124, text: "CAMCAV89GP10"}
+  - file: generated/de/p-004/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 84, end: 87, text: "LCR"}
+      - {label: "IDENTIFIER:CONTROL", start: 201, end: 209, text: "CTL-7644"}
+  - file: generated/de/p-005/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 91, end: 105, text: "20 000 000 CAD"}
+      - {label: "IDENTIFIER:CONTROL", start: 258, end: 266, text: "CTL-2266"}
+  - file: generated/de/p-006/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 79, end: 82, text: "LCR"}
+      - {label: "AMOUNT:CAD", start: 182, end: 196, text: "60 000 000 CAD"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 258, end: 262, text: "NSFR"}
+      - {label: "IDENTIFIER:CONTROL", start: 319, end: 327, text: "CTL-7542"}
+  - file: generated/de/p-007/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 155, end: 159, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 223, end: 243, text: "ZZT8008T3CJLFMVLIC13"}
+  - file: generated/de/p-008/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 137, end: 150, text: "5 000 000 CAD"}
+      - {label: "IDENTIFIER:ISIN", start: 332, end: 344, text: "XSUG57JJYZE1"}
+  - file: generated/de/p-009/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 117, end: 128, text: "20 Mio. EUR"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 197, end: 200, text: "LCR"}
+      - {label: "IDENTIFIER:ISIN", start: 244, end: 256, text: "CAIR98508D88"}
+  - file: generated/de/p-010/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 84, end: 94, text: "GBP 5 Mio."}
+      - {label: "AMOUNT:USD", start: 170, end: 184, text: "10 000 000 USD"}
+      - {label: "IDENTIFIER:ISIN", start: 338, end: 350, text: "CARYLAWZUH69"}
+  - file: generated/de/p-011/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 234, end: 238, text: "NSFR"}
+      - {label: "IDENTIFIER:LEI", start: 382, end: 402, text: "1WU900EPYPOW8XSU7P30"}
+  - file: generated/de/p-012/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 76, end: 79, text: "LCR"}
+  - file: generated/de/p-013/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 77, end: 80, text: "LCR"}
+      - {label: "AMOUNT:EUR", start: 161, end: 171, text: "EUR 5 Mio."}
+      - {label: "IDENTIFIER:ISIN", start: 204, end: 216, text: "CAPLVD1JIUB2"}
+  - file: generated/de/p-014/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 110, end: 121, text: "25 Mio. CAD"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 201, end: 204, text: "LCR"}
+  - file: generated/de/p-015/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 171, end: 186, text: "120 000 000 CAD"}
+      - {label: "IDENTIFIER:ISIN", start: 304, end: 316, text: "DEUGIJWEDA86"}
+  - file: generated/de/p-016/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 81, end: 85, text: "NSFR"}
+  - file: generated/de/p-017/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 118, end: 132, text: "40 000 000 CAD"}
+      - {label: "IDENTIFIER:ISIN", start: 226, end: 238, text: "DE0ULQ1NYKC5"}
+      - {label: "IDENTIFIER:LEI", start: 276, end: 296, text: "3Y5C00MZDJ1RY3VK5V44"}
+  - file: generated/de/p-018/@1.md
+    spans:
+      - {label: "IDENTIFIER:CONTROL", start: 121, end: 129, text: "CTL-5204"}
+      - {label: "IDENTIFIER:ISIN", start: 163, end: 175, text: "FRGXRC2XWEG7"}
+  - file: generated/de/p-019/@1.md
+    spans:
+      - {label: "IDENTIFIER:LEI", start: 170, end: 190, text: "4WQ800XM2277DP5BT693"}
+  - file: generated/de/p-020/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 199, end: 211, text: "FRT33J5UPFM4"}
+  - file: generated/de/p-021/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 270, end: 282, text: "150 Mio. USD"}
+      - {label: "IDENTIFIER:CONTROL", start: 326, end: 334, text: "CTL-3900"}
+  - file: generated/de/p-022/@1.md
+    spans:
+      - {label: "IDENTIFIER:LEI", start: 202, end: 222, text: "55PR00E19OFUYDU26I09"}
+  - file: generated/de/p-024/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 83, end: 87, text: "NSFR"}
+      - {label: "AMOUNT:EUR", start: 175, end: 186, text: "25 Mio. EUR"}
+      - {label: "IDENTIFIER:LEI", start: 231, end: 251, text: "8SN2009SS757Z6P1W319"}
+  - file: generated/de/p-025/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 83, end: 97, text: "15 000 000 EUR"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 163, end: 166, text: "LCR"}
+  - file: generated/de/p-026/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 118, end: 129, text: "USD 40 Mio."}
+      - {label: "AMOUNT:EUR", start: 262, end: 275, text: "5 000 000 EUR"}
+      - {label: "IDENTIFIER:CONTROL", start: 317, end: 325, text: "CTL-7528"}
+  - file: generated/de/p-027/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 257, end: 269, text: "GBP 120 Mio."}
+      - {label: "IDENTIFIER:LEI", start: 314, end: 334, text: "EIMW00UZ1UXWELH3K309"}
+  - file: generated/de/p-028/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 115, end: 126, text: "15 Mio. EUR"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 193, end: 197, text: "NSFR"}
+      - {label: "IDENTIFIER:ISIN", start: 316, end: 328, text: "FRZ86PPGA617"}
+  - file: generated/de/p-029/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 371, end: 383, text: "FR3IX7BQU227"}
+      - {label: "IDENTIFIER:LEI", start: 421, end: 441, text: "EGX800Z5DEW7ECVATI61"}
+  - file: generated/de/p-030/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 88, end: 99, text: "60 Mio. EUR"}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 167, end: 171, text: "NSFR"}
+      - {label: "IDENTIFIER:ISIN", start: 333, end: 345, text: "DEJW0G2A5IM7"}
+  - file: generated/de/p-031/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 75, end: 86, text: "EUR 20 Mio."}
+      - {label: "IDENTIFIER:LEI", start: 194, end: 214, text: "WUL2009RJ08XGNSNQ144"}
+  - file: generated/de/p-032/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 77, end: 80, text: "LCR"}
+  - file: generated/de/p-033/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 87, end: 98, text: "CAD 40 Mio."}
+      - {label: "IDENTIFIER:ISIN", start: 131, end: 143, text: "XSSS3L59F728"}
+  - file: generated/de/p-034/@1.md
+    spans:
+      - {label: "IDENTIFIER:ISIN", start: 174, end: 186, text: "FRTPQV1JN524"}
+  - file: generated/de/p-035/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 237, end: 248, text: "GBP 12 Mio."}
+      - {label: "IDENTIFIER:CONTROL", start: 290, end: 298, text: "CTL-1867"}
+  - file: generated/de/p-036/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 143, end: 155, text: "120 Mio. EUR"}
+      - {label: "IDENTIFIER:CONTROL", start: 355, end: 363, text: "CTL-8958"}
+  - file: generated/de/p-037/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 118, end: 132, text: "40 000 000 EUR"}
+      - {label: "AMOUNT:EUR", start: 206, end: 217, text: "10 Mio. EUR"}
+  - file: generated/de/p-038/@1.md
+    spans:
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 150, end: 153, text: "LCR"}
+      - {label: "IDENTIFIER:LEI", start: 200, end: 220, text: "ASTM006NPE0DQO8D0H89"}
+      - {label: "IDENTIFIER:ISIN", start: 246, end: 258, text: "FRBWLINXBIT0"}
+  - file: generated/de/p-039/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 227, end: 231, text: "NSFR"}
+      - {label: "IDENTIFIER:CONTROL", start: 285, end: 293, text: "CTL-5514"}
+  - file: generated/de/p-040/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 82, end: 93, text: "EUR 20 Mio."}
+      - {label: "TERM:suci:NetStableFundingRatio", start: 231, end: 235, text: "NSFR"}
+  - file: generated/de/p-041/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 114, end: 125, text: "50 Mio. EUR"}
+      - {label: "IDENTIFIER:CONTROL", start: 290, end: 298, text: "CTL-6453"}
+  - file: generated/de/p-042/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 79, end: 90, text: "USD 12 Mio."}
+      - {label: "IDENTIFIER:CONTROL", start: 215, end: 222, text: "CTL-954"}
+  - file: generated/de/p-043/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 199, end: 212, text: "5 000 000 USD"}
+      - {label: "IDENTIFIER:LEI", start: 257, end: 277, text: "IQB400TKPCY848KOG275"}
+  - file: generated/de/p-045/@1.md
+    spans:
+      - {label: "IDENTIFIER:LEI", start: 242, end: 262, text: "07N8008PZ1333TUSG854"}
+  - file: generated/de/p-046/@1.md
+    spans:
+      - {label: "TERM:suci:NetStableFundingRatio", start: 81, end: 85, text: "NSFR"}
+      - {label: "IDENTIFIER:ISIN", start: 210, end: 222, text: "CA7CLY9PLO32"}
+  - file: generated/de/p-047/@1.md
+    spans:
+      - {label: "AMOUNT:GBP", start: 83, end: 94, text: "15 Mio. GBP"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 163, end: 166, text: "LCR"}
+      - {label: "IDENTIFIER:ISIN", start: 327, end: 339, text: "DEX4FDPCJJS6"}
+  - file: generated/de/p-048/@1.md
+    spans:
+      - {label: "IDENTIFIER:CONTROL", start: 130, end: 138, text: "CTL-7343"}
+  - file: generated/de/p-049/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 90, end: 101, text: "EUR 25 Mio."}
+      - {label: "IDENTIFIER:ISIN", start: 136, end: 148, text: "FRTNRZ9YDBR3"}
+  - file: generated/de/p-050/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 147, end: 157, text: "5 Mio. USD"}
+  - file: generated/de/p-051/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 79, end: 90, text: "CAD 25 Mio."}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 155, end: 158, text: "LCR"}
+      - {label: "AMOUNT:GBP", start: 251, end: 262, text: "15 Mio. GBP"}
+  - file: generated/de/p-052/@1.md
+    spans:
+      - {label: "AMOUNT:USD", start: 84, end: 96, text: "120 Mio. USD"}
+      - {label: "TERM:suci:LiquidityCoverageRatio", start: 178, end: 181, text: "LCR"}
+      - {label: "IDENTIFIER:CONTROL", start: 244, end: 252, text: "CTL-2237"}
+  - file: generated/de/p-053/@1.md
+    spans:
+      - {label: "AMOUNT:CAD", start: 75, end: 86, text: "15 Mio. CAD"}
+      - {label: "IDENTIFIER:CONTROL", start: 121, end: 129, text: "CTL-9439"}
+  - file: generated/de/p-054/@1.md
+    spans:
+      - {label: "AMOUNT:EUR", start: 87, end: 98, text: "EUR 75 Mio."}

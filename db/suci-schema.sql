@@ -1381,12 +1381,13 @@ CREATE INDEX extraction_runs_model ON extraction_runs (model_card_id);
 -- markdown), signed with the Edition signer (ML-DSA-65 + Ed25519); report_sha256 is over the canonical JSON. model_card_id and
 -- model_card_sha256 name the card under test (none for a leakage exam); an approval needs a passing run on that exact card_sha256. A run is
 -- QUEUED (work kind exam.run), then RUNNING, then PASSED, FAILED (a threshold or leakage miss) or ERROR (it could not finish); a finished run
--- never changes again. A report is all-or-nothing: a caller without READ on the whole exam Library sees no report.
+-- never changes again. A report is all-or-nothing: a caller without READ on the whole exam Library sees no report. T3_EXTRACT (the exam
+-- lane): Tier 3 scored per language, the run an LLM card needs.
 CREATE TABLE exam_runs (
   run_id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   exam_id            TEXT NOT NULL,
   exam_version       TEXT NOT NULL,
-  exam_kind          TEXT NOT NULL CHECK (exam_kind IN ('T1_EXTRACT','T2_EXTRACT','SEARCH','LEAKAGE')),
+  exam_kind          TEXT NOT NULL CHECK (exam_kind IN ('T1_EXTRACT','T2_EXTRACT','T3_EXTRACT','SEARCH','LEAKAGE')),
   exam_sha256        TEXT NOT NULL CHECK (exam_sha256 ~ '^[0-9a-f]{64}$'),
   corpus_sha256      TEXT NOT NULL CHECK (corpus_sha256 ~ '^[0-9a-f]{64}$'),
   exam_library_id    UUID REFERENCES library_nodes(node_id),

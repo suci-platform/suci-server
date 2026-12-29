@@ -1,0 +1,12 @@
+#!/bin/sh
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# suci-eval: the Library Exam from the command line (S12), with the same class (com.ash.suci.eval.exam.ExamCli) and the same packaged exams
+# as the server. On Windows use bin\suci-eval.cmd.
+#   bin/suci-eval exam list
+#   bin/suci-eval exam run --server https://suci.example --token-file ~/.suci/token --exam t1-rules --card <uuid> --out exam-t1
+#   bin/suci-eval exam run --local --exam t3-quantities --llm-url http://127.0.0.1:18431/v1 --model granite --model-sha256 <hex> --out exam-granite
+#   bin/suci-eval exam verify --report exam-t1/report.json --signature exam-t1/report.sig.json
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+jar="${SUCI_SERVER_JAR:-$here/../java/suci-app/target/suci-app-0.1.0-SNAPSHOT.jar}"
+[ -f "$jar" ] || { echo "suci-eval: no $jar; build it with: (cd java && ./mvnw -o package -DskipTests -pl suci-app -am)" >&2; exit 2; }
+exec "${JAVA:-java}" -cp "$jar" -Dloader.main=com.ash.suci.eval.exam.ExamCli org.springframework.boot.loader.launch.PropertiesLauncher "$@"

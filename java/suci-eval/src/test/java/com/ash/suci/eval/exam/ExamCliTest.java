@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.eval.exam;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** {@code suci-eval exam run --local} against a stand-in for llama-server, and {@code verify} on what it wrote. */
+class ExamCliTest {
+
+    @Test
+    void aLocalTierThreeRunWritesASignedReportThatVerifies(@TempDir Path dir) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        ObjectMapper json = new ObjectMapper();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/v1/chat/completions", ex -> {
+            JsonNode req = json.readTree(ex.getRequestBody());
+            calls.incrementAndGet();
+            assertEquals(0.0, req.path("temperature").asDouble());
+            assertEquals("json_schema", req.at("/response_format/type").asText());
+            byte[] b = json.writeValueAsBytes(java.util.Map.of("choices", java.util.List.of(java.util.Map.of("message", java.util.Map.of("content", "{\"items\":[]}"))),
+                    "usage", java.util.Map.of("prompt_tokens", 100, "completion_tokens", 5)));
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        server.start();
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
+            ExamCli cli = new ExamCli(new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+            Path reports = dir.resolve("granite");
+            int code = cli.run(new String[] {"exam", "run", "--local", "--exam", "t3-quantities", "--llm-url", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "--model", "granite-3.3-2b", "--model-sha256", "a".repeat(64), "--limit", "2", "--out", reports.toString(), "--key-file",
+                    dir.resolve("k.key").toString()});
+            assertEquals(1, code, out + " " + err);                    // nothing found: under the floor
+            assertEquals(6, calls.get(), "two passages a language");
+            assertTrue(out.toString().startsWith("FAILED"), out.toString());
+            JsonNode report = json.readTree(Files.readString(reports.resolve("report.json")));
+            assertEquals(2, report.path("limitedPerLanguage").asInt());
+            assertEquals("a".repeat(64), report.path("modelSha256").asText());
+            assertEquals(0.0, report.at("/scores/recall.fr").asDouble());
+            assertTrue(Files.readString(reports.resolve("report.md")).contains("| fr | 2 |"));
+
+            ByteArrayOutputStream v = new ByteArrayOutputStream();
+            int ok = new ExamCli(new PrintStream(v, true, StandardCharsets.UTF_8), System.err).run(new String[] {"exam", "verify", "--report",
+                    reports.resolve("report.json").toString(), "--signature", reports.resolve("report.sig.json").toString()});
+            assertEquals(0, ok, v.toString());
+            Files.writeString(reports.resolve("report.json"), Files.readString(reports.resolve("report.json")).replace("FAILED", "PASSED"));
+            assertEquals(1, new ExamCli(new PrintStream(new ByteArrayOutputStream()), System.err).run(new String[] {"exam", "verify", "--report",
+                    reports.resolve("report.json").toString(), "--signature", reports.resolve("report.sig.json").toString()}));
+
+            ByteArrayOutputStream e2 = new ByteArrayOutputStream();
+            assertEquals(2, new ExamCli(new PrintStream(new ByteArrayOutputStream()), new PrintStream(e2, true, StandardCharsets.UTF_8))
+                    .run(new String[] {"exam", "run", "--local", "--exam", "t1-rules"}));
+            assertEquals("A local run takes a T3_EXTRACT exam; the others run in the server (suci-eval exam run --server).", e2.toString().strip());
+        } finally {
+            server.stop(0);
+        }
+    }
+}

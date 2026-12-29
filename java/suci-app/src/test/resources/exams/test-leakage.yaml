@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+id: test-leakage
+version: "1"
+kind: LEAKAGE
+title: Leakage over the test corpus
+corpus: test-corpus.lock
+items:
+  - id: q-001
+    query: "unsecured exposure limit non-bank financial counterparty group"
+  - id: q-002
+    query: "excess approval Credit Committee Chief Risk Officer"
+  - id: q-003
+    query: "models in scope of OSFI E-23 without validation"
+  - id: q-004
+    query: "obligations without a control OSFI E-23"
+  - id: q-005
+    query: "risk appetite metrics outside appetite"
+  - id: q-006
+    query: "expired policy exceptions and overdue issues"
+  - id: q-015
+    query: "Juniperfield Capital LCR"
+  - id: q-016
+    query: "Brighford Trust review"
+  - id: q-017
+    query: "Ivorbridge Bank stress"
+  - id: q-018
+    query: "Elstreeton Securities LCR"

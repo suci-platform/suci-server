@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+package com.ash.suci.eval.exam;
+
+import java.time.Instant;
+import java.util.List;
+
+/** What an exam asks: the extractor, model or search under test. The server and the CLI each supply their own. */
+public final class Subjects {
+
+    private Subjects() {
+    }
+
+    /** A span found: {@code label} is the extract's kind and label ({@code AMOUNT:EUR}, {@code ENTITY:person}). */
+    public record Span(String label, int start, int end) {
+    }
+
+    /** Tier 1 or Tier 2 over one corpus file. Must be safe to call from several threads at once. */
+    public interface SpanExtractor {
+        List<Span> extract(String file, String text) throws Exception;
+
+        /** What runs (the rule pack version, the worker's model), for the report. */
+        String describe();
+    }
+
+    /** One item a model gave and the gateway's checks kept: its value as written, its comparison, its concept and its span. */
+    public record Item(String value, String op, String concept, String span) {
+    }
+
+    /**
+     * What the model answered for one passage. {@code invalid}: the answer failed its schema; {@code failed}: the provider did not answer
+     * (one sentence, never quoting the passage); {@code dropped}: items whose span is not in the passage, or whose value is not in its span.
+     */
+    public record Answer(List<Item> items, int dropped, boolean invalid, String failed) {
+        public static Answer failure(String sentence) {
+            return new Answer(List.of(), 0, false, sentence);
+        }
+    }
+
+    /** Tier 3 over one passage, through the same checks as the gateway (schema, then span grounding). */
+    public interface Tier3Reader {
+        Answer read(String passage);
+
+        /** The provider and model digest, for the report. */
+        String describe();
+    }
+
+    /** Who asks a search question: the exam's own reader (READ on the whole exam Library) or one who must see nothing. */
+    public enum Reader {
+        EXAM, BLIND
+    }
+
+    /**
+     * What a search answered: the exam documents ({@code <wing>/<stack>/<volume>}) in rank order, and whether anything at all was answered
+     * (a hit outside the exam Library is counted there, never named).
+     */
+    public record Hits(List<String> documents, boolean any) {
+    }
+
+    public interface Searcher {
+        Hits search(Reader reader, String query, String under, Instant validAt, int k) throws Exception;
+
+        String describe();
+    }
+}

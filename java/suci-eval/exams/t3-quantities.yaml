@@ -1,0 +1,1067 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# Written by tools/generate_exams.py; do not edit by hand.
+# The Tier 3 floor (S12 section 5, Bundled_LLM.md): per language, recall of the stated quantities (the value as written, without currency,
+# percent sign, thousands separators or spaces), F1 of the relation (a value tied to its subject, named in the item's span or concept; its
+# comparison counted when the model gives one, as the prompt does not ask for it) and the share of items dropped because their span is
+# not in the passage. A local model reads about one passage in 8 s on CPU, so 180 passages
+# take about half an hour to an hour; the exam runs as a background batch and is a non-deterministic component (no replay cache here).
+id: t3-quantities
+version: "1"
+kind: T3_EXTRACT
+title: Tier 3 quantities, per language (EN, FR, DE), 180 passages
+corpus: exam-corpus.lock
+thresholds:
+  recall.en: {min: 0.70}
+  relationF1.en: {min: 0.50}
+  groundingRejects.en: {max: 0.20}
+  recall.fr: {min: 0.70}
+  relationF1.fr: {min: 0.50}
+  groundingRejects.fr: {max: 0.20}
+  recall.de: {min: 0.70}
+  relationF1.de: {min: 0.50}
+  groundingRejects.de: {max: 0.20}
+items:
+  - id: en-001
+    lang: en
+    file: generated/en/p-001/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "122.25%"}
+  - id: en-002
+    lang: en
+    file: generated/en/p-002/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "30 days"}
+  - id: en-003
+    lang: en
+    file: generated/en/p-003/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">", value: "11"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "37%"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">=", value: "125%"}
+  - id: en-004
+    lang: en
+    file: generated/en/p-004/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "GBP 20,000,000"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "120%"}
+  - id: en-005
+    lang: en
+    file: generated/en/p-005/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "45 days"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "23%"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">=", value: "150,000,000 CAD"}
+  - id: en-006
+    lang: en
+    file: generated/en/p-006/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">=", value: "3%"}
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "250,000,000 USD"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "34.25%"}
+  - id: en-007
+    lang: en
+    file: generated/en/p-007/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "86.5%"}
+  - id: en-008
+    lang: en
+    file: generated/en/p-008/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "51.25%"}
+  - id: en-009
+    lang: en
+    file: generated/en/p-009/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "12,000,000 CAD"}
+      - {subject: ["VaR"], op: ">=", value: "GBP 15 million"}
+  - id: en-010
+    lang: en
+    file: generated/en/p-010/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<=", value: "65.75%"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "4%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "=", value: "105.25%"}
+  - id: en-011
+    lang: en
+    file: generated/en/p-011/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "61.5%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">=", value: "116.5%"}
+  - id: en-012
+    lang: en
+    file: generated/en/p-012/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "72%"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">=", value: "83%"}
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "GBP 250,000,000"}
+  - id: en-013
+    lang: en
+    file: generated/en/p-013/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<=", value: "58.75%"}
+  - id: en-014
+    lang: en
+    file: generated/en/p-014/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "39%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "=", value: "78.75%"}
+  - id: en-015
+    lang: en
+    file: generated/en/p-015/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<=", value: "14.5%"}
+  - id: en-016
+    lang: en
+    file: generated/en/p-016/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "67.25%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">=", value: "15%"}
+  - id: en-017
+    lang: en
+    file: generated/en/p-017/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "EUR 20 million"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "136%"}
+  - id: en-018
+    lang: en
+    file: generated/en/p-018/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "CAD 40 million"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "65.25%"}
+      - {subject: ["VaR"], op: "<", value: "150,000,000 USD"}
+  - id: en-019
+    lang: en
+    file: generated/en/p-019/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">=", value: "20,000,000 USD"}
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "12,000,000 EUR"}
+  - id: en-020
+    lang: en
+    file: generated/en/p-020/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<", value: "45 days"}
+  - id: en-021
+    lang: en
+    file: generated/en/p-021/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "120.75%"}
+      - {subject: ["VaR"], op: "=", value: "EUR 250 million"}
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "EUR 10,000,000"}
+  - id: en-022
+    lang: en
+    file: generated/en/p-022/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "EUR 20 million"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<", value: "105.75%"}
+  - id: en-023
+    lang: en
+    file: generated/en/p-023/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "91.25%"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "120,000,000 USD"}
+  - id: en-024
+    lang: en
+    file: generated/en/p-024/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "90.25%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">", value: "92.25%"}
+  - id: en-025
+    lang: en
+    file: generated/en/p-025/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<", value: "CAD 75,000,000"}
+  - id: en-026
+    lang: en
+    file: generated/en/p-026/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "39%"}
+  - id: en-027
+    lang: en
+    file: generated/en/p-027/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "140.5%"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "13%"}
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "30 days"}
+  - id: en-028
+    lang: en
+    file: generated/en/p-028/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "USD 150 million"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "134%"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "14 days"}
+  - id: en-029
+    lang: en
+    file: generated/en/p-029/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "10 days"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "10.75%"}
+  - id: en-030
+    lang: en
+    file: generated/en/p-030/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "53.25%"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "61%"}
+  - id: en-031
+    lang: en
+    file: generated/en/p-031/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "17%"}
+  - id: en-032
+    lang: en
+    file: generated/en/p-032/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">", value: "31"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "10 days"}
+  - id: en-033
+    lang: en
+    file: generated/en/p-033/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "90 days"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<=", value: "20%"}
+  - id: en-034
+    lang: en
+    file: generated/en/p-034/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "102%"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "GBP 10 million"}
+  - id: en-035
+    lang: en
+    file: generated/en/p-035/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "26"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "103.5%"}
+  - id: en-036
+    lang: en
+    file: generated/en/p-036/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "97%"}
+      - {subject: ["VaR"], op: "=", value: "USD 5 million"}
+  - id: en-037
+    lang: en
+    file: generated/en/p-037/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "121.25%"}
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "90 days"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "60.75%"}
+  - id: en-038
+    lang: en
+    file: generated/en/p-038/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "56.5%"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "60.75%"}
+  - id: en-039
+    lang: en
+    file: generated/en/p-039/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "33.25%"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">=", value: "105.25%"}
+  - id: en-040
+    lang: en
+    file: generated/en/p-040/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<=", value: "124%"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "113.5%"}
+  - id: en-041
+    lang: en
+    file: generated/en/p-041/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "101%"}
+      - {subject: ["VaR"], op: "=", value: "EUR 60,000,000"}
+  - id: en-042
+    lang: en
+    file: generated/en/p-042/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "60 days"}
+  - id: en-043
+    lang: en
+    file: generated/en/p-043/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<=", value: "EUR 12 million"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "90.75%"}
+  - id: en-044
+    lang: en
+    file: generated/en/p-044/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "17"}
+  - id: en-045
+    lang: en
+    file: generated/en/p-045/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "14 days"}
+  - id: en-046
+    lang: en
+    file: generated/en/p-046/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "EUR 250,000,000"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<", value: "21"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "=", value: "119.5%"}
+  - id: en-047
+    lang: en
+    file: generated/en/p-047/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<=", value: "40,000,000 EUR"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "12"}
+  - id: en-048
+    lang: en
+    file: generated/en/p-048/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">", value: "5,000,000 USD"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<=", value: "35.75%"}
+  - id: en-049
+    lang: en
+    file: generated/en/p-049/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "75,000,000 EUR"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<", value: "64.5%"}
+  - id: en-050
+    lang: en
+    file: generated/en/p-050/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "78.75%"}
+      - {subject: ["VaR"], op: "=", value: "CAD 40 million"}
+  - id: en-051
+    lang: en
+    file: generated/en/p-051/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "USD 50 million"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "77.25%"}
+  - id: en-052
+    lang: en
+    file: generated/en/p-052/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">", value: "13"}
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "EUR 150,000,000"}
+  - id: en-053
+    lang: en
+    file: generated/en/p-053/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">=", value: "250,000,000 EUR"}
+  - id: en-054
+    lang: en
+    file: generated/en/p-054/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<=", value: "123.25%"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "12"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "47.25%"}
+  - id: en-055
+    lang: en
+    file: generated/en/p-055/@1.md
+    facts: []
+  - id: en-056
+    lang: en
+    file: generated/en/p-056/@1.md
+    facts: []
+  - id: en-057
+    lang: en
+    file: generated/en/p-057/@1.md
+    facts: []
+  - id: en-058
+    lang: en
+    file: generated/en/p-058/@1.md
+    facts: []
+  - id: en-059
+    lang: en
+    file: generated/en/p-059/@1.md
+    facts: []
+  - id: en-060
+    lang: en
+    file: generated/en/p-060/@1.md
+    facts: []
+  - id: fr-001
+    lang: fr
+    file: generated/fr/p-001/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">=", value: "28,25 %"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "82,75 %"}
+      - {subject: ["VaR"], op: ">", value: "CAD 20 000 000"}
+  - id: fr-002
+    lang: fr
+    file: generated/fr/p-002/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "58,25 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "133 %"}
+  - id: fr-003
+    lang: fr
+    file: generated/fr/p-003/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "CAD 120 millions"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "109,25 %"}
+  - id: fr-004
+    lang: fr
+    file: generated/fr/p-004/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "69 %"}
+  - id: fr-005
+    lang: fr
+    file: generated/fr/p-005/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<", value: "38"}
+      - {subject: ["VaR"], op: ">=", value: "CAD 120 000 000"}
+  - id: fr-006
+    lang: fr
+    file: generated/fr/p-006/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "=", value: "21,75 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "2"}
+  - id: fr-007
+    lang: fr
+    file: generated/fr/p-007/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "5,5 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "=", value: "71,25 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "GBP 40 millions"}
+  - id: fr-008
+    lang: fr
+    file: generated/fr/p-008/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">", value: "CAD 40 millions"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "14 jours"}
+  - id: fr-009
+    lang: fr
+    file: generated/fr/p-009/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<=", value: "150 000 000 CAD"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "EUR 250 millions"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">", value: "32"}
+  - id: fr-010
+    lang: fr
+    file: generated/fr/p-010/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "50 %"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "4,25 %"}
+  - id: fr-011
+    lang: fr
+    file: generated/fr/p-011/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "45 jours"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "41 %"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<=", value: "124 %"}
+  - id: fr-012
+    lang: fr
+    file: generated/fr/p-012/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "75 000 000 GBP"}
+      - {subject: ["VaR"], op: "<=", value: "GBP 15 000 000"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "30 jours"}
+  - id: fr-013
+    lang: fr
+    file: generated/fr/p-013/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "28"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "USD 20 000 000"}
+      - {subject: ["VaR"], op: "<", value: "GBP 50 000 000"}
+  - id: fr-014
+    lang: fr
+    file: generated/fr/p-014/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "EUR 12 millions"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "=", value: "104 %"}
+  - id: fr-015
+    lang: fr
+    file: generated/fr/p-015/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "83,25 %"}
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "USD 25 millions"}
+  - id: fr-016
+    lang: fr
+    file: generated/fr/p-016/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "134 %"}
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "5 000 000 EUR"}
+  - id: fr-017
+    lang: fr
+    file: generated/fr/p-017/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "31"}
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "CAD 60 000 000"}
+  - id: fr-018
+    lang: fr
+    file: generated/fr/p-018/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "111,25 %"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "=", value: "117,75 %"}
+  - id: fr-019
+    lang: fr
+    file: generated/fr/p-019/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "101,25 %"}
+  - id: fr-020
+    lang: fr
+    file: generated/fr/p-020/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<=", value: "30 %"}
+      - {subject: ["VaR"], op: "<=", value: "CAD 25 millions"}
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "USD 120 000 000"}
+  - id: fr-021
+    lang: fr
+    file: generated/fr/p-021/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "10 jours"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "83,75 %"}
+  - id: fr-022
+    lang: fr
+    file: generated/fr/p-022/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "92,75 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "7,25 %"}
+  - id: fr-023
+    lang: fr
+    file: generated/fr/p-023/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "32"}
+  - id: fr-024
+    lang: fr
+    file: generated/fr/p-024/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "10 jours"}
+      - {subject: ["VaR"], op: "<=", value: "CAD 150 000 000"}
+  - id: fr-025
+    lang: fr
+    file: generated/fr/p-025/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "42,5 %"}
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "EUR 75 000 000"}
+  - id: fr-026
+    lang: fr
+    file: generated/fr/p-026/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<", value: "36"}
+      - {subject: ["VaR"], op: "=", value: "EUR 250 millions"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "USD 120 000 000"}
+  - id: fr-027
+    lang: fr
+    file: generated/fr/p-027/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">", value: "110,75 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "37"}
+  - id: fr-028
+    lang: fr
+    file: generated/fr/p-028/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<", value: "EUR 150 000 000"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">", value: "135 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "6"}
+  - id: fr-029
+    lang: fr
+    file: generated/fr/p-029/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">", value: "17 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "48,75 %"}
+  - id: fr-030
+    lang: fr
+    file: generated/fr/p-030/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "10 000 000 EUR"}
+  - id: fr-031
+    lang: fr
+    file: generated/fr/p-031/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "121 %"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<=", value: "25,75 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "=", value: "131,5 %"}
+  - id: fr-032
+    lang: fr
+    file: generated/fr/p-032/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "44 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">", value: "EUR 15 000 000"}
+  - id: fr-033
+    lang: fr
+    file: generated/fr/p-033/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "20 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "49 %"}
+  - id: fr-034
+    lang: fr
+    file: generated/fr/p-034/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "45 jours"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<", value: "25"}
+  - id: fr-035
+    lang: fr
+    file: generated/fr/p-035/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<", value: "10 jours"}
+  - id: fr-036
+    lang: fr
+    file: generated/fr/p-036/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "139 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "131 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "30 jours"}
+  - id: fr-037
+    lang: fr
+    file: generated/fr/p-037/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "46,25 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "50 000 000 EUR"}
+  - id: fr-038
+    lang: fr
+    file: generated/fr/p-038/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "117,75 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "113,25 %"}
+  - id: fr-039
+    lang: fr
+    file: generated/fr/p-039/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "136,25 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "7"}
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "GBP 10 000 000"}
+  - id: fr-040
+    lang: fr
+    file: generated/fr/p-040/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "60 jours"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "EUR 250 millions"}
+  - id: fr-041
+    lang: fr
+    file: generated/fr/p-041/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "60 jours"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "EUR 40 000 000"}
+  - id: fr-042
+    lang: fr
+    file: generated/fr/p-042/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "120 000 000 EUR"}
+      - {subject: ["VaR"], op: "=", value: "CAD 10 000 000"}
+  - id: fr-043
+    lang: fr
+    file: generated/fr/p-043/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "25 000 000 EUR"}
+  - id: fr-044
+    lang: fr
+    file: generated/fr/p-044/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "122,75 %"}
+  - id: fr-045
+    lang: fr
+    file: generated/fr/p-045/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<=", value: "25 000 000 CAD"}
+  - id: fr-046
+    lang: fr
+    file: generated/fr/p-046/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "117,75 %"}
+      - {subject: ["VaR"], op: "<", value: "CAD 150 millions"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "40 000 000 EUR"}
+  - id: fr-047
+    lang: fr
+    file: generated/fr/p-047/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "50 000 000 CAD"}
+  - id: fr-048
+    lang: fr
+    file: generated/fr/p-048/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">=", value: "EUR 40 millions"}
+  - id: fr-049
+    lang: fr
+    file: generated/fr/p-049/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "116 %"}
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "EUR 25 millions"}
+  - id: fr-050
+    lang: fr
+    file: generated/fr/p-050/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "100,75 %"}
+  - id: fr-051
+    lang: fr
+    file: generated/fr/p-051/@1.md
+    facts:
+      - {subject: ["VaR"], op: "=", value: "USD 5 millions"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "129 %"}
+  - id: fr-052
+    lang: fr
+    file: generated/fr/p-052/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "140 %"}
+  - id: fr-053
+    lang: fr
+    file: generated/fr/p-053/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">", value: "25 000 000 EUR"}
+  - id: fr-054
+    lang: fr
+    file: generated/fr/p-054/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "93,75 %"}
+  - id: fr-055
+    lang: fr
+    file: generated/fr/p-055/@1.md
+    facts: []
+  - id: fr-056
+    lang: fr
+    file: generated/fr/p-056/@1.md
+    facts: []
+  - id: fr-057
+    lang: fr
+    file: generated/fr/p-057/@1.md
+    facts: []
+  - id: fr-058
+    lang: fr
+    file: generated/fr/p-058/@1.md
+    facts: []
+  - id: fr-059
+    lang: fr
+    file: generated/fr/p-059/@1.md
+    facts: []
+  - id: fr-060
+    lang: fr
+    file: generated/fr/p-060/@1.md
+    facts: []
+  - id: de-001
+    lang: de
+    file: generated/de/p-001/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "7,25 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "86,75 %"}
+  - id: de-002
+    lang: de
+    file: generated/de/p-002/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">", value: "75 000 000 GBP"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "40"}
+  - id: de-003
+    lang: de
+    file: generated/de/p-003/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "85 %"}
+  - id: de-004
+    lang: de
+    file: generated/de/p-004/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "98,25 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "30 Tage"}
+  - id: de-005
+    lang: de
+    file: generated/de/p-005/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">=", value: "20 000 000 CAD"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">=", value: "36"}
+  - id: de-006
+    lang: de
+    file: generated/de/p-006/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "65,25 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "60 000 000 CAD"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "109,25 %"}
+  - id: de-007
+    lang: de
+    file: generated/de/p-007/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "90 Tage"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "60 %"}
+  - id: de-008
+    lang: de
+    file: generated/de/p-008/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "=", value: "59,5 %"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "5 000 000 CAD"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "11,5 %"}
+  - id: de-009
+    lang: de
+    file: generated/de/p-009/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">", value: "20 Mio. EUR"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "79 %"}
+  - id: de-010
+    lang: de
+    file: generated/de/p-010/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "GBP 5 Mio."}
+      - {subject: ["VaR"], op: "=", value: "10 000 000 USD"}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "13,5 %"}
+  - id: de-011
+    lang: de
+    file: generated/de/p-011/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<", value: "10 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<=", value: "90,75 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "10 Tage"}
+  - id: de-012
+    lang: de
+    file: generated/de/p-012/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "81,25 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "45 Tage"}
+  - id: de-013
+    lang: de
+    file: generated/de/p-013/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "100,75 %"}
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "EUR 5 Mio."}
+  - id: de-014
+    lang: de
+    file: generated/de/p-014/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<=", value: "25 Mio. CAD"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<", value: "59,5 %"}
+  - id: de-015
+    lang: de
+    file: generated/de/p-015/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "132,5 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "120 000 000 CAD"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "90 Tage"}
+  - id: de-016
+    lang: de
+    file: generated/de/p-016/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">=", value: "17,25 %"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "=", value: "139,75 %"}
+  - id: de-017
+    lang: de
+    file: generated/de/p-017/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">=", value: "40 000 000 CAD"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "102 %"}
+  - id: de-018
+    lang: de
+    file: generated/de/p-018/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">", value: "75,75 %"}
+  - id: de-019
+    lang: de
+    file: generated/de/p-019/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">=", value: "23"}
+  - id: de-020
+    lang: de
+    file: generated/de/p-020/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">=", value: "33 %"}
+  - id: de-021
+    lang: de
+    file: generated/de/p-021/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<=", value: "57 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">=", value: "150 Mio. USD"}
+  - id: de-022
+    lang: de
+    file: generated/de/p-022/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: ">=", value: "96 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: ">=", value: "133 %"}
+  - id: de-023
+    lang: de
+    file: generated/de/p-023/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "82 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "=", value: "66,25 %"}
+  - id: de-024
+    lang: de
+    file: generated/de/p-024/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "7,75 %"}
+      - {subject: ["VaR"], op: ">", value: "25 Mio. EUR"}
+  - id: de-025
+    lang: de
+    file: generated/de/p-025/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "15 000 000 EUR"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "5,75 %"}
+  - id: de-026
+    lang: de
+    file: generated/de/p-026/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">=", value: "USD 40 Mio."}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "59 %"}
+      - {subject: ["stress", "Stressverlust"], op: ">", value: "5 000 000 EUR"}
+  - id: de-027
+    lang: de
+    file: generated/de/p-027/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "=", value: "50,75 %"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "<", value: "GBP 120 Mio."}
+  - id: de-028
+    lang: de
+    file: generated/de/p-028/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "15 Mio. EUR"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "103 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "94,25 %"}
+  - id: de-029
+    lang: de
+    file: generated/de/p-029/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: "<=", value: "53,25 %"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "79,25 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "10 Tage"}
+  - id: de-030
+    lang: de
+    file: generated/de/p-030/@1.md
+    facts:
+      - {subject: ["VaR"], op: "=", value: "60 Mio. EUR"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: "<", value: "119,5 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "<=", value: "10"}
+  - id: de-031
+    lang: de
+    file: generated/de/p-031/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "EUR 20 Mio."}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "63,25 %"}
+  - id: de-032
+    lang: de
+    file: generated/de/p-032/@1.md
+    facts:
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">=", value: "34,75 %"}
+  - id: de-033
+    lang: de
+    file: generated/de/p-033/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<", value: "CAD 40 Mio."}
+  - id: de-034
+    lang: de
+    file: generated/de/p-034/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: ">", value: "90 Tage"}
+  - id: de-035
+    lang: de
+    file: generated/de/p-035/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "57,75 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "10"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "GBP 12 Mio."}
+  - id: de-036
+    lang: de
+    file: generated/de/p-036/@1.md
+    facts:
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "137,75 %"}
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "120 Mio. EUR"}
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">=", value: "132,5 %"}
+  - id: de-037
+    lang: de
+    file: generated/de/p-037/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">=", value: "40 000 000 EUR"}
+      - {subject: ["VaR"], op: ">", value: "10 Mio. EUR"}
+  - id: de-038
+    lang: de
+    file: generated/de/p-038/@1.md
+    facts:
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "72,5 %"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "=", value: "85,75 %"}
+  - id: de-039
+    lang: de
+    file: generated/de/p-039/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<", value: "90 Tage"}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<", value: "14,75 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "126 %"}
+  - id: de-040
+    lang: de
+    file: generated/de/p-040/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: ">=", value: "EUR 20 Mio."}
+      - {subject: ["leverage", "levier", "Verschuldung"], op: "<", value: "16,5 %"}
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "117,25 %"}
+  - id: de-041
+    lang: de
+    file: generated/de/p-041/@1.md
+    facts:
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: "=", value: "50 Mio. EUR"}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<", value: "30 Tage"}
+  - id: de-042
+    lang: de
+    file: generated/de/p-042/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "USD 12 Mio."}
+      - {subject: ["review", "revue", "Prüffrist"], op: "<=", value: "90 Tage"}
+  - id: de-043
+    lang: de
+    file: generated/de/p-043/@1.md
+    facts:
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: "=", value: "27"}
+      - {subject: ["counterparty", "contreparties", "Kontrahentengruppe", "unsecured", "non garantie", "unbesichert"], op: ">", value: "5 000 000 USD"}
+  - id: de-044
+    lang: de
+    file: generated/de/p-044/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">=", value: "65 %"}
+  - id: de-045
+    lang: de
+    file: generated/de/p-045/@1.md
+    facts:
+      - {subject: ["excess", "dépassement", "Überschreitung"], op: ">", value: "107 %"}
+  - id: de-046
+    lang: de
+    file: generated/de/p-046/@1.md
+    facts:
+      - {subject: ["NSFR", "stable funding", "Liquiditätsquote"], op: ">", value: "6 %"}
+      - {subject: ["review", "revue", "Prüffrist"], op: ">=", value: "10 Tage"}
+  - id: de-047
+    lang: de
+    file: generated/de/p-047/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "15 Mio. GBP"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: ">", value: "125,75 %"}
+      - {subject: ["breach", "dépassements", "Limitüberschreitungen"], op: ">=", value: "27"}
+  - id: de-048
+    lang: de
+    file: generated/de/p-048/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "<", value: "60 Tage"}
+  - id: de-049
+    lang: de
+    file: generated/de/p-049/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">=", value: "EUR 25 Mio."}
+  - id: de-050
+    lang: de
+    file: generated/de/p-050/@1.md
+    facts:
+      - {subject: ["review", "revue", "Prüffrist"], op: "=", value: "45 Tage"}
+      - {subject: ["VaR"], op: "=", value: "5 Mio. USD"}
+  - id: de-051
+    lang: de
+    file: generated/de/p-051/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "<", value: "CAD 25 Mio."}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<=", value: "90,75 %"}
+      - {subject: ["VaR"], op: "=", value: "15 Mio. GBP"}
+  - id: de-052
+    lang: de
+    file: generated/de/p-052/@1.md
+    facts:
+      - {subject: ["VaR"], op: "<=", value: "120 Mio. USD"}
+      - {subject: ["LCR", "liquidity coverage", "liquidité", "Liquiditätsdeckung"], op: "<=", value: "5,25 %"}
+  - id: de-053
+    lang: de
+    file: generated/de/p-053/@1.md
+    facts:
+      - {subject: ["stress", "Stressverlust"], op: "=", value: "15 Mio. CAD"}
+  - id: de-054
+    lang: de
+    file: generated/de/p-054/@1.md
+    facts:
+      - {subject: ["VaR"], op: ">", value: "EUR 75 Mio."}
+      - {subject: ["CET1", "Common Equity Tier 1"], op: "<=", value: "69 %"}
+  - id: de-055
+    lang: de
+    file: generated/de/p-055/@1.md
+    facts: []
+  - id: de-056
+    lang: de
+    file: generated/de/p-056/@1.md
+    facts: []
+  - id: de-057
+    lang: de
+    file: generated/de/p-057/@1.md
+    facts: []
+  - id: de-058
+    lang: de
+    file: generated/de/p-058/@1.md
+    facts: []
+  - id: de-059
+    lang: de
+    file: generated/de/p-059/@1.md
+    facts: []
+  - id: de-060
+    lang: de
+    file: generated/de/p-060/@1.md
+    facts: []

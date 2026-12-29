@@ -261,6 +261,24 @@ on Admin > Approvals by a second person holding `model.approve`, after a passing
 | `suci.models.gate.enforce` | `false` | Turns the gate on outside production; production cannot turn it off |
 | `suci.models.held-retry-seconds` | `60` | How long a held run waits before it looks again |
 
+### Library Exam (Sprint 12)
+
+An exam is YAML packaged from `java/suci-eval/exams/` (`t1-rules`, `t2-entities`, `t3-quantities`, `search-scenarios`, `leakage-blind`), with
+its corpus pinned by `exam-corpus.lock`. `POST /api/v1/exams/{id}/runs` with `{"cardId": "<uuid>"}` (needs `exam.run`) queues a run (work kind
+`exam.run`); a node runs one exam at a time and signs the report with its Edition signer. `GET /api/v1/exams/runs/{id}` shows the state;
+`/report` shows the signed report only to a caller who reads the whole exam Library. `bin/suci-eval exam run --server ...` does the same over
+HTTP and writes `report.json`, `report.md` and `report.sig.json`; `bin/suci-eval exam verify` checks them. `bin/suci-exam-llm <gguf> <name>
+<out>` runs the Tier 3 exam on a local model through llama.cpp's `llama-server` (about 25 to 40 minutes a model on 12 CPU threads).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.exam.library` | `o=Library Exam` | The exam Library: the corpus is acquired here, a Volume per document |
+| `suci.exam.principal` | `suci-exam` | The SERVICE principal the exam reads as; made on first use with READ on the exam Library, and nothing else allowed |
+| `suci.exam.blind-principal` | `suci-exam-blind` | Asks every question again and must see nothing; READ in the exam Library stops the exam |
+| `suci.exam.workers` | `4` | The second worker count of the Tier 1 and Tier 2 determinism runs (the first is 1) |
+| `suci.exam.poll-seconds` | `5` | How often a node looks for queued runs |
+| `suci.exam.prepare-minutes` | `15` | How long acquiring the corpus into the exam Library may take |
+
 ## Write protection of the lake
 
 Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:

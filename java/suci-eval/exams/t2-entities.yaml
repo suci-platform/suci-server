@@ -1,0 +1,764 @@
+# Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
+# Written by tools/generate_exams.py; do not edit by hand.
+id: t2-entities
+version: "1"
+kind: T2_EXTRACT
+title: Tier 2 people and organisations in English, French and German passages (393 labelled spans)
+corpus: exam-corpus.lock
+labels: [ENTITY]
+thresholds:
+  f1.iou: {min: 0.60}
+items:
+  - file: generated/en/p-001/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 38, text: "Juniperfield Capital"}
+  - file: generated/en/p-002/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Ivorvale Finance"}
+  - file: generated/en/p-003/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Ostrafield Capital"}
+      - {label: "ENTITY:organisation", start: 112, end: 130, text: "Ostrafield Capital"}
+      - {label: "ENTITY:organisation", start: 181, end: 199, text: "Ostrafield Capital"}
+  - file: generated/en/p-004/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Ferrogate Savings"}
+      - {label: "ENTITY:organisation", start: 125, end: 142, text: "Ferrogate Savings"}
+      - {label: "ENTITY:person", start: 191, end: 201, text: "Hugo Weber"}
+  - file: generated/en/p-005/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 33, text: "Brighford Trust"}
+      - {label: "ENTITY:organisation", start: 104, end: 119, text: "Brighford Trust"}
+      - {label: "ENTITY:organisation", start: 176, end: 191, text: "Brighford Trust"}
+  - file: generated/en/p-006/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Junipervale Finance"}
+      - {label: "ENTITY:organisation", start: 133, end: 152, text: "Junipervale Finance"}
+      - {label: "ENTITY:organisation", start: 208, end: 227, text: "Junipervale Finance"}
+  - file: generated/en/p-007/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Dunmoremere Leasing"}
+  - file: generated/en/p-008/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Brighfield Capital"}
+  - file: generated/en/p-009/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 33, text: "Ivorbridge Bank"}
+      - {label: "ENTITY:organisation", start: 88, end: 103, text: "Ivorbridge Bank"}
+  - file: generated/en/p-010/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 33, text: "Glenbridge Bank"}
+      - {label: "ENTITY:organisation", start: 90, end: 105, text: "Glenbridge Bank"}
+      - {label: "ENTITY:organisation", start: 139, end: 154, text: "Glenbridge Bank"}
+  - file: generated/en/p-011/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Lumenmere Leasing"}
+      - {label: "ENTITY:organisation", start: 93, end: 110, text: "Lumenmere Leasing"}
+  - file: generated/en/p-012/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Northvale Finance"}
+      - {label: "ENTITY:organisation", start: 80, end: 97, text: "Northvale Finance"}
+      - {label: "ENTITY:organisation", start: 194, end: 211, text: "Northvale Finance"}
+  - file: generated/en/p-013/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 39, text: "Elstreeton Securities"}
+      - {label: "ENTITY:person", start: 138, end: 148, text: "Lea Keller"}
+  - file: generated/en/p-014/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 39, text: "Dunmoreton Securities"}
+      - {label: "ENTITY:organisation", start: 73, end: 94, text: "Dunmoreton Securities"}
+  - file: generated/en/p-015/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Brighbridge Bank"}
+  - file: generated/en/p-016/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 32, text: "Glenford Trust"}
+      - {label: "ENTITY:organisation", start: 91, end: 105, text: "Glenford Trust"}
+      - {label: "ENTITY:person", start: 148, end: 159, text: "Mila Moreau"}
+  - file: generated/en/p-017/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Caldermere Leasing"}
+      - {label: "ENTITY:organisation", start: 97, end: 115, text: "Caldermere Leasing"}
+      - {label: "ENTITY:person", start: 170, end: 183, text: "Mila Fontaine"}
+  - file: generated/en/p-018/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Westergate Savings"}
+      - {label: "ENTITY:organisation", start: 96, end: 114, text: "Westergate Savings"}
+      - {label: "ENTITY:organisation", start: 152, end: 170, text: "Westergate Savings"}
+  - file: generated/en/p-019/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Hollinfield Capital"}
+      - {label: "ENTITY:organisation", start: 107, end: 126, text: "Hollinfield Capital"}
+      - {label: "ENTITY:person", start: 183, end: 194, text: "Anna Brandt"}
+  - file: generated/en/p-020/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Ferromere Leasing"}
+  - file: generated/en/p-021/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Dunmoregate Savings"}
+      - {label: "ENTITY:organisation", start: 76, end: 95, text: "Dunmoregate Savings"}
+      - {label: "ENTITY:organisation", start: 159, end: 178, text: "Dunmoregate Savings"}
+      - {label: "ENTITY:person", start: 237, end: 249, text: "Lucas Brandt"}
+  - file: generated/en/p-022/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Brighgate Savings"}
+      - {label: "ENTITY:organisation", start: 126, end: 143, text: "Brighgate Savings"}
+      - {label: "ENTITY:person", start: 252, end: 264, text: "Sofia Dubois"}
+  - file: generated/en/p-023/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 33, text: "Ferrostone Bank"}
+      - {label: "ENTITY:organisation", start: 87, end: 102, text: "Ferrostone Bank"}
+  - file: generated/en/p-024/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Corvinbridge Bank"}
+      - {label: "ENTITY:organisation", start: 89, end: 106, text: "Corvinbridge Bank"}
+  - file: generated/en/p-025/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Marinbridge Bank"}
+  - file: generated/en/p-026/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Fairholmford Trust"}
+  - file: generated/en/p-027/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Glengate Savings"}
+      - {label: "ENTITY:organisation", start: 133, end: 149, text: "Glengate Savings"}
+      - {label: "ENTITY:organisation", start: 200, end: 216, text: "Glengate Savings"}
+  - file: generated/en/p-028/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Westermere Leasing"}
+      - {label: "ENTITY:organisation", start: 128, end: 146, text: "Westermere Leasing"}
+      - {label: "ENTITY:organisation", start: 203, end: 221, text: "Westermere Leasing"}
+      - {label: "ENTITY:person", start: 287, end: 298, text: "Nora Krause"}
+  - file: generated/en/p-029/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Juniperbridge Bank"}
+      - {label: "ENTITY:organisation", start: 105, end: 123, text: "Juniperbridge Bank"}
+  - file: generated/en/p-030/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Sableton Securities"}
+      - {label: "ENTITY:organisation", start: 136, end: 155, text: "Sableton Securities"}
+      - {label: "ENTITY:person", start: 208, end: 219, text: "Lucas Vogel"}
+  - file: generated/en/p-031/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Corvinvale Finance"}
+  - file: generated/en/p-032/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Aldergate Savings"}
+      - {label: "ENTITY:organisation", start: 111, end: 128, text: "Aldergate Savings"}
+  - file: generated/en/p-033/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Elstreevale Finance"}
+      - {label: "ENTITY:organisation", start: 101, end: 120, text: "Elstreevale Finance"}
+  - file: generated/en/p-034/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Corvinwood Credit"}
+      - {label: "ENTITY:organisation", start: 132, end: 149, text: "Corvinwood Credit"}
+  - file: generated/en/p-035/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 38, text: "Calderton Securities"}
+      - {label: "ENTITY:organisation", start: 108, end: 128, text: "Calderton Securities"}
+  - file: generated/en/p-036/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 38, text: "Fairholmvale Finance"}
+      - {label: "ENTITY:organisation", start: 83, end: 103, text: "Fairholmvale Finance"}
+      - {label: "ENTITY:person", start: 208, end: 220, text: "Elise Dubois"}
+  - file: generated/en/p-037/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Corvinstone Bank"}
+      - {label: "ENTITY:organisation", start: 89, end: 105, text: "Corvinstone Bank"}
+      - {label: "ENTITY:organisation", start: 176, end: 192, text: "Corvinstone Bank"}
+      - {label: "ENTITY:person", start: 227, end: 238, text: "Paul Brandt"}
+  - file: generated/en/p-038/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Glenvale Finance"}
+      - {label: "ENTITY:organisation", start: 92, end: 108, text: "Glenvale Finance"}
+  - file: generated/en/p-039/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 33, text: "Brighstone Bank"}
+      - {label: "ENTITY:organisation", start: 91, end: 106, text: "Brighstone Bank"}
+  - file: generated/en/p-040/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Kesselvale Finance"}
+      - {label: "ENTITY:organisation", start: 81, end: 99, text: "Kesselvale Finance"}
+  - file: generated/en/p-041/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Lumengate Savings"}
+      - {label: "ENTITY:organisation", start: 92, end: 109, text: "Lumengate Savings"}
+  - file: generated/en/p-042/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Hollingate Savings"}
+      - {label: "ENTITY:person", start: 103, end: 117, text: "Oskar Hartmann"}
+  - file: generated/en/p-043/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Ferrovale Finance"}
+      - {label: "ENTITY:organisation", start: 103, end: 120, text: "Ferrovale Finance"}
+  - file: generated/en/p-044/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Sablevale Finance"}
+  - file: generated/en/p-045/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Elstreegate Savings"}
+  - file: generated/en/p-046/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Marinmere Leasing"}
+      - {label: "ENTITY:organisation", start: 96, end: 113, text: "Marinmere Leasing"}
+      - {label: "ENTITY:organisation", start: 189, end: 206, text: "Marinmere Leasing"}
+  - file: generated/en/p-047/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Harrowgate Savings"}
+      - {label: "ENTITY:organisation", start: 104, end: 122, text: "Harrowgate Savings"}
+  - file: generated/en/p-048/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Hollinmere Leasing"}
+      - {label: "ENTITY:organisation", start: 126, end: 144, text: "Hollinmere Leasing"}
+  - file: generated/en/p-049/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Aldermere Leasing"}
+      - {label: "ENTITY:organisation", start: 96, end: 113, text: "Aldermere Leasing"}
+  - file: generated/en/p-050/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 35, text: "Ostragate Savings"}
+      - {label: "ENTITY:organisation", start: 134, end: 151, text: "Ostragate Savings"}
+  - file: generated/en/p-051/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Kesselmere Leasing"}
+      - {label: "ENTITY:organisation", start: 96, end: 114, text: "Kesselmere Leasing"}
+  - file: generated/en/p-052/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 34, text: "Westerstone Bank"}
+      - {label: "ENTITY:organisation", start: 110, end: 126, text: "Westerstone Bank"}
+      - {label: "ENTITY:person", start: 179, end: 191, text: "Jonas Keller"}
+  - file: generated/en/p-053/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 36, text: "Kesselgate Savings"}
+  - file: generated/en/p-054/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 18, end: 37, text: "Ferroton Securities"}
+      - {label: "ENTITY:organisation", start: 85, end: 104, text: "Ferroton Securities"}
+      - {label: "ENTITY:organisation", start: 179, end: 198, text: "Ferroton Securities"}
+      - {label: "ENTITY:person", start: 247, end: 261, text: "Lucas Fontaine"}
+  - file: generated/en/p-055/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 54, end: 71, text: "Hollinbridge Bank"}
+  - file: generated/en/p-056/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 62, end: 79, text: "Elstreestone Bank"}
+  - file: generated/en/p-057/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 46, end: 64, text: "Elstreebridge Bank"}
+  - file: generated/en/p-058/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 49, end: 64, text: "Sablestone Bank"}
+  - file: generated/en/p-059/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 51, end: 69, text: "Alderfield Capital"}
+  - file: generated/en/p-060/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 54, end: 70, text: "Lumenbridge Bank"}
+  - file: generated/fr/p-001/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Hollincourt Capital"}
+      - {label: "ENTITY:organisation", start: 107, end: 126, text: "Hollincourt Capital"}
+      - {label: "ENTITY:organisation", start: 196, end: 215, text: "Hollincourt Capital"}
+  - file: generated/fr/p-002/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 45, text: "Corvinval Crédit"}
+      - {label: "ENTITY:organisation", start: 96, end: 112, text: "Corvinval Crédit"}
+  - file: generated/fr/p-003/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 45, text: "Northmont Banque"}
+      - {label: "ENTITY:organisation", start: 122, end: 138, text: "Northmont Banque"}
+  - file: generated/fr/p-004/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Alderpont Finance"}
+      - {label: "ENTITY:person", start: 158, end: 168, text: "Mila Weber"}
+  - file: generated/fr/p-005/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Hollinville Épargne"}
+      - {label: "ENTITY:organisation", start: 131, end: 150, text: "Hollinville Épargne"}
+      - {label: "ENTITY:person", start: 228, end: 241, text: "Jonas Mercier"}
+  - file: generated/fr/p-006/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Ostrabois Épargne"}
+      - {label: "ENTITY:organisation", start: 153, end: 170, text: "Ostrabois Épargne"}
+  - file: generated/fr/p-007/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Ostrachamp Finance"}
+      - {label: "ENTITY:organisation", start: 99, end: 117, text: "Ostrachamp Finance"}
+      - {label: "ENTITY:organisation", start: 159, end: 177, text: "Ostrachamp Finance"}
+  - file: generated/fr/p-008/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Brighroche Crédit"}
+      - {label: "ENTITY:organisation", start: 152, end: 169, text: "Brighroche Crédit"}
+  - file: generated/fr/p-009/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Corvinpont Finance"}
+      - {label: "ENTITY:organisation", start: 127, end: 145, text: "Corvinpont Finance"}
+      - {label: "ENTITY:organisation", start: 239, end: 257, text: "Corvinpont Finance"}
+      - {label: "ENTITY:person", start: 334, end: 345, text: "Lea Laurent"}
+  - file: generated/fr/p-010/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Harrowcourt Capital"}
+      - {label: "ENTITY:organisation", start: 166, end: 185, text: "Harrowcourt Capital"}
+      - {label: "ENTITY:person", start: 306, end: 317, text: "Mila Brandt"}
+  - file: generated/fr/p-011/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Hollinpont Finance"}
+      - {label: "ENTITY:organisation", start: 119, end: 137, text: "Hollinpont Finance"}
+      - {label: "ENTITY:organisation", start: 189, end: 207, text: "Hollinpont Finance"}
+  - file: generated/fr/p-012/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 44, text: "Brighlac Banque"}
+      - {label: "ENTITY:organisation", start: 121, end: 136, text: "Brighlac Banque"}
+      - {label: "ENTITY:organisation", start: 215, end: 230, text: "Brighlac Banque"}
+      - {label: "ENTITY:person", start: 297, end: 306, text: "Lea Weber"}
+  - file: generated/fr/p-013/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Brighcourt Capital"}
+      - {label: "ENTITY:organisation", start: 116, end: 134, text: "Brighcourt Capital"}
+      - {label: "ENTITY:organisation", start: 235, end: 253, text: "Brighcourt Capital"}
+      - {label: "ENTITY:person", start: 332, end: 344, text: "Jonas Krause"}
+  - file: generated/fr/p-014/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Dunmoreroche Crédit"}
+      - {label: "ENTITY:organisation", start: 121, end: 140, text: "Dunmoreroche Crédit"}
+  - file: generated/fr/p-015/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 43, text: "Ivorlac Banque"}
+      - {label: "ENTITY:organisation", start: 98, end: 112, text: "Ivorlac Banque"}
+  - file: generated/fr/p-016/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Northpont Finance"}
+      - {label: "ENTITY:organisation", start: 127, end: 144, text: "Northpont Finance"}
+      - {label: "ENTITY:person", start: 201, end: 214, text: "Jonas Laurent"}
+  - file: generated/fr/p-017/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Dunmoreval Crédit"}
+      - {label: "ENTITY:organisation", start: 115, end: 132, text: "Dunmoreval Crédit"}
+  - file: generated/fr/p-018/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Dunmorelac Banque"}
+      - {label: "ENTITY:organisation", start: 98, end: 115, text: "Dunmorelac Banque"}
+  - file: generated/fr/p-019/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Ivorville Épargne"}
+  - file: generated/fr/p-020/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Juniperpont Finance"}
+      - {label: "ENTITY:organisation", start: 161, end: 180, text: "Juniperpont Finance"}
+      - {label: "ENTITY:organisation", start: 260, end: 279, text: "Juniperpont Finance"}
+  - file: generated/fr/p-021/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 50, text: "Fairholmchamp Finance"}
+      - {label: "ENTITY:organisation", start: 125, end: 146, text: "Fairholmchamp Finance"}
+  - file: generated/fr/p-022/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Kesselbois Épargne"}
+      - {label: "ENTITY:organisation", start: 168, end: 186, text: "Kesselbois Épargne"}
+  - file: generated/fr/p-023/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Lumenbois Épargne"}
+      - {label: "ENTITY:person", start: 119, end: 133, text: "Ines Lindqvist"}
+  - file: generated/fr/p-024/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 49, text: "Juniperville Épargne"}
+      - {label: "ENTITY:organisation", start: 112, end: 132, text: "Juniperville Épargne"}
+  - file: generated/fr/p-025/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Westerpont Finance"}
+      - {label: "ENTITY:organisation", start: 100, end: 118, text: "Westerpont Finance"}
+  - file: generated/fr/p-026/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Ostraville Épargne"}
+      - {label: "ENTITY:organisation", start: 130, end: 148, text: "Ostraville Épargne"}
+      - {label: "ENTITY:organisation", start: 220, end: 238, text: "Ostraville Épargne"}
+      - {label: "ENTITY:person", start: 311, end: 324, text: "Sofia Laurent"}
+  - file: generated/fr/p-027/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Brighville Épargne"}
+      - {label: "ENTITY:organisation", start: 108, end: 126, text: "Brighville Épargne"}
+      - {label: "ENTITY:person", start: 199, end: 209, text: "Ines Vogel"}
+  - file: generated/fr/p-028/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Marinpont Finance"}
+      - {label: "ENTITY:organisation", start: 131, end: 148, text: "Marinpont Finance"}
+      - {label: "ENTITY:organisation", start: 206, end: 223, text: "Marinpont Finance"}
+      - {label: "ENTITY:person", start: 286, end: 299, text: "Clara Laurent"}
+  - file: generated/fr/p-029/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Harrowpont Finance"}
+      - {label: "ENTITY:organisation", start: 104, end: 122, text: "Harrowpont Finance"}
+  - file: generated/fr/p-030/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Westerbois Épargne"}
+      - {label: "ENTITY:person", start: 134, end: 147, text: "Marc Fontaine"}
+  - file: generated/fr/p-031/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 48, text: "Fairholmmont Banque"}
+      - {label: "ENTITY:organisation", start: 116, end: 135, text: "Fairholmmont Banque"}
+      - {label: "ENTITY:organisation", start: 251, end: 270, text: "Fairholmmont Banque"}
+  - file: generated/fr/p-032/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Aldercourt Capital"}
+      - {label: "ENTITY:organisation", start: 98, end: 116, text: "Aldercourt Capital"}
+  - file: generated/fr/p-033/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 44, text: "Glenmont Banque"}
+      - {label: "ENTITY:organisation", start: 111, end: 126, text: "Glenmont Banque"}
+      - {label: "ENTITY:person", start: 235, end: 246, text: "Anna Krause"}
+  - file: generated/fr/p-034/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Ferrocourt Capital"}
+      - {label: "ENTITY:organisation", start: 110, end: 128, text: "Ferrocourt Capital"}
+  - file: generated/fr/p-035/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Westermont Banque"}
+  - file: generated/fr/p-036/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Westerroche Crédit"}
+      - {label: "ENTITY:organisation", start: 101, end: 119, text: "Westerroche Crédit"}
+      - {label: "ENTITY:organisation", start: 168, end: 186, text: "Westerroche Crédit"}
+      - {label: "ENTITY:person", start: 305, end: 318, text: "Nora Fontaine"}
+  - file: generated/fr/p-037/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Calderpont Finance"}
+      - {label: "ENTITY:organisation", start: 98, end: 116, text: "Calderpont Finance"}
+  - file: generated/fr/p-038/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Harrowbois Épargne"}
+      - {label: "ENTITY:organisation", start: 104, end: 122, text: "Harrowbois Épargne"}
+      - {label: "ENTITY:person", start: 169, end: 181, text: "Marc Laurent"}
+  - file: generated/fr/p-039/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 49, text: "Junipercourt Capital"}
+      - {label: "ENTITY:organisation", start: 105, end: 125, text: "Junipercourt Capital"}
+      - {label: "ENTITY:organisation", start: 202, end: 222, text: "Junipercourt Capital"}
+  - file: generated/fr/p-040/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Kesselpont Finance"}
+      - {label: "ENTITY:organisation", start: 110, end: 128, text: "Kesselpont Finance"}
+      - {label: "ENTITY:person", start: 202, end: 213, text: "Tomas Weber"}
+  - file: generated/fr/p-041/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 49, text: "Juniperchamp Finance"}
+      - {label: "ENTITY:organisation", start: 125, end: 145, text: "Juniperchamp Finance"}
+      - {label: "ENTITY:person", start: 268, end: 281, text: "Elise Laurent"}
+  - file: generated/fr/p-042/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 44, text: "Ferroval Crédit"}
+      - {label: "ENTITY:organisation", start: 120, end: 135, text: "Ferroval Crédit"}
+  - file: generated/fr/p-043/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Ivorcourt Capital"}
+  - file: generated/fr/p-044/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 45, text: "Kesselval Crédit"}
+  - file: generated/fr/p-045/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Lumenroche Crédit"}
+  - file: generated/fr/p-046/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Calderroche Crédit"}
+      - {label: "ENTITY:organisation", start: 99, end: 117, text: "Calderroche Crédit"}
+      - {label: "ENTITY:organisation", start: 203, end: 221, text: "Calderroche Crédit"}
+  - file: generated/fr/p-047/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Glenchamp Finance"}
+  - file: generated/fr/p-048/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Marinbois Épargne"}
+  - file: generated/fr/p-049/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 49, text: "Fairholmbois Épargne"}
+      - {label: "ENTITY:organisation", start: 101, end: 121, text: "Fairholmbois Épargne"}
+      - {label: "ENTITY:person", start: 193, end: 205, text: "Felix Dubois"}
+  - file: generated/fr/p-050/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 45, text: "Calderval Crédit"}
+  - file: generated/fr/p-051/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Northroche Crédit"}
+      - {label: "ENTITY:organisation", start: 116, end: 133, text: "Northroche Crédit"}
+      - {label: "ENTITY:person", start: 196, end: 207, text: "Anna Brandt"}
+  - file: generated/fr/p-052/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 45, text: "Aldermont Banque"}
+  - file: generated/fr/p-053/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 47, text: "Fairholmval Crédit"}
+      - {label: "ENTITY:person", start: 125, end: 136, text: "Marc Dubois"}
+  - file: generated/fr/p-054/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 29, end: 46, text: "Ferrobois Épargne"}
+  - file: generated/fr/p-055/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 68, end: 85, text: "Juniperlac Banque"}
+  - file: generated/fr/p-056/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 77, end: 94, text: "Sableroche Crédit"}
+  - file: generated/fr/p-057/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 64, end: 82, text: "Sableville Épargne"}
+  - file: generated/fr/p-058/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 75, end: 92, text: "Marinroche Crédit"}
+  - file: generated/fr/p-059/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 62, end: 79, text: "Elstreeval Crédit"}
+  - file: generated/fr/p-060/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 68, end: 83, text: "Alderval Crédit"}
+  - file: generated/de/p-001/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Corvinfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 90, end: 110, text: "Corvinfeld Sparkasse"}
+      - {label: "ENTITY:person", start: 179, end: 191, text: "Elise Keller"}
+  - file: generated/de/p-002/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Elstreeau Kapital"}
+      - {label: "ENTITY:organisation", start: 113, end: 130, text: "Elstreeau Kapital"}
+      - {label: "ENTITY:person", start: 202, end: 213, text: "Marc Keller"}
+  - file: generated/de/p-003/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Marinau Kapital"}
+  - file: generated/de/p-004/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Kesseldorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 102, end: 122, text: "Kesseldorf Sparkasse"}
+  - file: generated/de/p-005/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Corvinbrück Bank"}
+      - {label: "ENTITY:organisation", start: 120, end: 136, text: "Corvinbrück Bank"}
+  - file: generated/de/p-006/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Alderstein Bank"}
+      - {label: "ENTITY:organisation", start: 97, end: 112, text: "Alderstein Bank"}
+      - {label: "ENTITY:organisation", start: 202, end: 217, text: "Alderstein Bank"}
+  - file: generated/de/p-007/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Lumenau Kapital"}
+      - {label: "ENTITY:organisation", start: 99, end: 114, text: "Lumenau Kapital"}
+      - {label: "ENTITY:person", start: 245, end: 257, text: "Clara Girard"}
+  - file: generated/de/p-008/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Glenwald Kredit"}
+      - {label: "ENTITY:organisation", start: 84, end: 99, text: "Glenwald Kredit"}
+      - {label: "ENTITY:organisation", start: 163, end: 178, text: "Glenwald Kredit"}
+  - file: generated/de/p-009/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Calderfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 141, end: 161, text: "Calderfeld Sparkasse"}
+  - file: generated/de/p-010/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 46, text: "Elstreedorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 107, end: 128, text: "Elstreedorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 190, end: 211, text: "Elstreedorf Sparkasse"}
+      - {label: "ENTITY:person", start: 261, end: 275, text: "Jonas Fontaine"}
+  - file: generated/de/p-011/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 43, text: "Glenfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 175, end: 193, text: "Glenfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 273, end: 291, text: "Glenfeld Sparkasse"}
+  - file: generated/de/p-012/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Ferrotal Kredit"}
+      - {label: "ENTITY:organisation", start: 106, end: 121, text: "Ferrotal Kredit"}
+      - {label: "ENTITY:person", start: 184, end: 195, text: "Anna Moreau"}
+  - file: generated/de/p-013/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Calderhof Finanz"}
+      - {label: "ENTITY:organisation", start: 108, end: 124, text: "Calderhof Finanz"}
+  - file: generated/de/p-014/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 43, text: "Elstreewald Kredit"}
+      - {label: "ENTITY:organisation", start: 147, end: 165, text: "Elstreewald Kredit"}
+  - file: generated/de/p-015/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 43, text: "Fairholmbrück Bank"}
+      - {label: "ENTITY:organisation", start: 80, end: 98, text: "Fairholmbrück Bank"}
+      - {label: "ENTITY:organisation", start: 199, end: 217, text: "Fairholmbrück Bank"}
+  - file: generated/de/p-016/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Ostrabrück Bank"}
+      - {label: "ENTITY:organisation", start: 120, end: 135, text: "Ostrabrück Bank"}
+      - {label: "ENTITY:person", start: 257, end: 270, text: "Mila Hartmann"}
+  - file: generated/de/p-017/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Lumental Kredit"}
+      - {label: "ENTITY:organisation", start: 147, end: 162, text: "Lumental Kredit"}
+  - file: generated/de/p-018/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 46, text: "Elstreefeld Sparkasse"}
+  - file: generated/de/p-019/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Hollindorf Sparkasse"}
+  - file: generated/de/p-020/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Brightal Kredit"}
+  - file: generated/de/p-021/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 39, text: "Ostraberg Bank"}
+      - {label: "ENTITY:organisation", start: 178, end: 192, text: "Ostraberg Bank"}
+  - file: generated/de/p-022/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Harrowwald Kredit"}
+      - {label: "ENTITY:organisation", start: 101, end: 118, text: "Harrowwald Kredit"}
+  - file: generated/de/p-023/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Kesseltal Kredit"}
+      - {label: "ENTITY:organisation", start: 172, end: 188, text: "Kesseltal Kredit"}
+  - file: generated/de/p-024/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Elstreetal Kredit"}
+      - {label: "ENTITY:organisation", start: 114, end: 131, text: "Elstreetal Kredit"}
+  - file: generated/de/p-025/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Northbrück Bank"}
+      - {label: "ENTITY:organisation", start: 112, end: 127, text: "Northbrück Bank"}
+      - {label: "ENTITY:person", start: 196, end: 208, text: "Felix Krause"}
+  - file: generated/de/p-026/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Brighau Kapital"}
+      - {label: "ENTITY:organisation", start: 144, end: 159, text: "Brighau Kapital"}
+      - {label: "ENTITY:organisation", start: 210, end: 225, text: "Brighau Kapital"}
+  - file: generated/de/p-027/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Dunmorebrück Bank"}
+      - {label: "ENTITY:organisation", start: 167, end: 184, text: "Dunmorebrück Bank"}
+      - {label: "ENTITY:person", start: 336, end: 347, text: "Nora Okafor"}
+  - file: generated/de/p-028/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Harrowdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 132, end: 152, text: "Harrowdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 222, end: 242, text: "Harrowdorf Sparkasse"}
+  - file: generated/de/p-029/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 46, text: "Juniperdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 188, end: 209, text: "Juniperdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 263, end: 284, text: "Juniperdorf Sparkasse"}
+  - file: generated/de/p-030/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 46, text: "Juniperfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 105, end: 126, text: "Juniperfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 199, end: 220, text: "Juniperfeld Sparkasse"}
+  - file: generated/de/p-031/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Alderbrück Bank"}
+      - {label: "ENTITY:organisation", start: 92, end: 107, text: "Alderbrück Bank"}
+  - file: generated/de/p-032/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Lumenwald Kredit"}
+      - {label: "ENTITY:person", start: 111, end: 122, text: "Clara Vogel"}
+  - file: generated/de/p-033/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Dunmorestein Bank"}
+  - file: generated/de/p-034/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 44, text: "Northfeld Sparkasse"}
+      - {label: "ENTITY:person", start: 99, end: 111, text: "Lucas Keller"}
+  - file: generated/de/p-035/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 42, text: "Corvinwald Kredit"}
+      - {label: "ENTITY:organisation", start: 89, end: 106, text: "Corvinwald Kredit"}
+      - {label: "ENTITY:organisation", start: 182, end: 199, text: "Corvinwald Kredit"}
+      - {label: "ENTITY:person", start: 308, end: 318, text: "Ines Weber"}
+  - file: generated/de/p-036/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Ferrowald Kredit"}
+      - {label: "ENTITY:organisation", start: 89, end: 105, text: "Ferrowald Kredit"}
+      - {label: "ENTITY:organisation", start: 168, end: 184, text: "Ferrowald Kredit"}
+  - file: generated/de/p-037/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Marintal Kredit"}
+      - {label: "ENTITY:organisation", start: 147, end: 162, text: "Marintal Kredit"}
+      - {label: "ENTITY:person", start: 226, end: 238, text: "Nora Mercier"}
+  - file: generated/de/p-038/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Harrowau Kapital"}
+      - {label: "ENTITY:organisation", start: 95, end: 111, text: "Harrowau Kapital"}
+  - file: generated/de/p-039/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 43, text: "Fairholmstein Bank"}
+      - {label: "ENTITY:organisation", start: 103, end: 121, text: "Fairholmstein Bank"}
+      - {label: "ENTITY:organisation", start: 168, end: 186, text: "Fairholmstein Bank"}
+  - file: generated/de/p-040/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 39, text: "Alderberg Bank"}
+      - {label: "ENTITY:organisation", start: 108, end: 122, text: "Alderberg Bank"}
+      - {label: "ENTITY:organisation", start: 176, end: 190, text: "Alderberg Bank"}
+      - {label: "ENTITY:person", start: 259, end: 270, text: "Marc Okafor"}
+  - file: generated/de/p-041/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 44, text: "Brighfeld Sparkasse"}
+      - {label: "ENTITY:organisation", start: 131, end: 150, text: "Brighfeld Sparkasse"}
+  - file: generated/de/p-042/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Harrowtal Kredit"}
+      - {label: "ENTITY:organisation", start: 103, end: 119, text: "Harrowtal Kredit"}
+  - file: generated/de/p-043/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 38, text: "Glenberg Bank"}
+      - {label: "ENTITY:organisation", start: 114, end: 127, text: "Glenberg Bank"}
+  - file: generated/de/p-044/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 39, text: "Ivortal Kredit"}
+      - {label: "ENTITY:person", start: 174, end: 186, text: "Mila Laurent"}
+  - file: generated/de/p-045/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 39, text: "Ivorstein Bank"}
+  - file: generated/de/p-046/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Northstein Bank"}
+      - {label: "ENTITY:organisation", start: 108, end: 123, text: "Northstein Bank"}
+  - file: generated/de/p-047/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Calderdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 107, end: 127, text: "Calderdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 194, end: 214, text: "Calderdorf Sparkasse"}
+      - {label: "ENTITY:person", start: 341, end: 353, text: "Tomas Krause"}
+  - file: generated/de/p-048/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Hollinbrück Bank"}
+      - {label: "ENTITY:person", start: 148, end: 160, text: "Elise Moreau"}
+  - file: generated/de/p-049/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Corvinberg Bank"}
+  - file: generated/de/p-050/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Marinhof Finanz"}
+      - {label: "ENTITY:organisation", start: 90, end: 105, text: "Marinhof Finanz"}
+      - {label: "ENTITY:person", start: 211, end: 221, text: "Anna Weber"}
+  - file: generated/de/p-051/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 41, text: "Calderstein Bank"}
+      - {label: "ENTITY:organisation", start: 103, end: 119, text: "Calderstein Bank"}
+      - {label: "ENTITY:organisation", start: 193, end: 209, text: "Calderstein Bank"}
+  - file: generated/de/p-052/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 45, text: "Westerdorf Sparkasse"}
+      - {label: "ENTITY:organisation", start: 122, end: 142, text: "Westerdorf Sparkasse"}
+  - file: generated/de/p-053/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 40, text: "Sablestein Bank"}
+  - file: generated/de/p-054/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 25, end: 43, text: "Fairholmhof Finanz"}
+      - {label: "ENTITY:organisation", start: 111, end: 129, text: "Fairholmhof Finanz"}
+  - file: generated/de/p-055/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 69, end: 83, text: "Glenau Kapital"}
+  - file: generated/de/p-056/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 72, end: 92, text: "Westerfeld Sparkasse"}
+  - file: generated/de/p-057/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 60, end: 79, text: "Lumenfeld Sparkasse"}
+  - file: generated/de/p-058/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 73, end: 89, text: "Calderbrück Bank"}
+  - file: generated/de/p-059/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 60, end: 75, text: "Sabletal Kredit"}
+  - file: generated/de/p-060/@1.md
+    spans:
+      - {label: "ENTITY:organisation", start: 69, end: 84, text: "Ostrastein Bank"}
