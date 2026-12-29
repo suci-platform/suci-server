@@ -1220,7 +1220,7 @@ class SearchBenchRun {
         for (String cls : classes) {                                // warm the JVM and caches, not counted
             for (int i = 0; i < 2; i++) {
                 try {
-                    search(query(cls, r), "fused", false, false);
+                    search(query(cls, r), "fused", cls.startsWith("asof"), false);
                 } catch (Exception e) {
                     say("warm-up search failed: " + e);
                 }
@@ -1256,7 +1256,7 @@ class SearchBenchRun {
                         lastSplit = null;
                         Outcome o;
                         try {
-                            o = search(q, mode, false, false);
+                            o = search(q, mode, cls.startsWith("asof"), false);   // an as-of class is profiled as of the bench's instant
                         } catch (Exception e) {
                             say("profile search failed: " + e);
                             continue;
@@ -1276,6 +1276,7 @@ class SearchBenchRun {
                     for (String k : splits.getFirst().keySet()) {
                         med.put(k, round(splits.stream().mapToDouble(x -> x.get(k)).sorted().toArray()[splits.size() / 2]));
                     }
+                    med.put("loadAverage1m", load());                       // the machine's load as the cell ends
                     ((Map<String, Object>) passOut.computeIfAbsent(cls, k -> new LinkedHashMap<>())).put(mode, Map.of("medians", med, "n", splits.size()));
                     say("profile " + pass + " " + cls + " " + mode + " " + med);
                 }
@@ -1286,6 +1287,15 @@ class SearchBenchRun {
         }
         profiling = false;
         st.put("profile", out);
+    }
+
+    /** The 1-minute load average ({@code /proc/loadavg}), or -1 where there is none. */
+    static double load() {
+        try {
+            return Double.parseDouble(Files.readString(java.nio.file.Path.of("/proc/loadavg")).split(" ")[0]);
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     /** The as-of classes, by documents in scope: 1, 6 and 25 Stacks of 80 documents (the cap is 2,000); the 10% class is refused. */
@@ -1501,6 +1511,7 @@ class SearchBenchRun {
             return out;
         }
         m.put("meanHits", round(os.stream().mapToInt(Outcome::hits).average().orElse(0)));
+        m.put("loadAverage1m", load());
         List<Double> dec = ok.stream().filter(o -> o.sealedHits() > 0).map(Outcome::decryptMs).toList();
         if (!dec.isEmpty()) {
             m.put("decryptSnippets", Stats.of(dec));
