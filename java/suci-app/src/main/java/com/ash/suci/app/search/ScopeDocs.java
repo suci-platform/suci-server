@@ -295,6 +295,22 @@ final class ScopeDocs {
         return sql.append(" AND (").append(String.join(" OR ", keys)).append(")").toString();
     }
 
+    /**
+     * The cover's keys as one list, for {@code chunk_index.scope_keys} (its Library, wing, shelf and document): whole Libraries by their ids,
+     * else every key of the cover. Node ids are unique across kinds, so one overlap test is the four tests of {@link #rows}.
+     */
+    static List<UUID> keys(Cover cover) {
+        if (cover.whole()) {
+            return cover.partitions();
+        }
+        List<UUID> all = new ArrayList<>(cover.keys());
+        all.addAll(cover.libraries());
+        all.addAll(cover.wings());
+        all.addAll(cover.shelves());
+        all.addAll(cover.docs());
+        return all;
+    }
+
     private static void key(List<String> keys, List<Object> args, String column, List<UUID> ids) {
         if (!ids.isEmpty()) {
             keys.add(column + " = ANY (?::uuid[])");

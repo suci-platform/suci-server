@@ -96,10 +96,16 @@ public class LibrarySearch {
      * (S11 speed §7), not the way to be fast. A lane past it is left out of the answer and named in {@code late}.
      */
     private final int laneBudget;
+    /**
+     * Whether a carved scope of now takes the GIN-first words route ({@code suci.search.words-gin-first}, S12 contract §4a item 1). Off, it
+     * takes the S11 scope route; the answers are the same. Off is the fallback if its leakage run does not pass.
+     */
+    private final boolean ginFirst;
 
     public LibrarySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
             SuciConfig config, @org.springframework.beans.factory.annotation.Value("${suci.search.concept-wait-millis:150}") int conceptWait,
-            @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget) {
+            @org.springframework.beans.factory.annotation.Value("${suci.search.lane-budget-millis:500}") int laneBudget,
+            @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:true}") boolean ginFirst) {
         if (conceptWait < 10 || conceptWait > 5_000) {
             throw new IllegalArgumentException("suci.search.concept-wait-millis must be between 10 and 5000: " + conceptWait);
         }
@@ -108,6 +114,7 @@ public class LibrarySearch {
         }
         this.conceptWait = conceptWait;
         this.laneBudget = laneBudget;
+        this.ginFirst = ginFirst;
         this.scopes = scopes;
         this.stacks = stacks;
         this.authority = authority;
@@ -215,7 +222,8 @@ public class LibrarySearch {
                 detail.put("wordsSkipped", true);
                 wordsSkipped = WORDS_SKIPPED;
             }
-            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get)))
+            Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get,
+                    WordsLane.route(scope, ginFirst), KeywordSearch.MOST)))
                     : null;
             Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             AtomicBoolean conceptsCut = new AtomicBoolean();

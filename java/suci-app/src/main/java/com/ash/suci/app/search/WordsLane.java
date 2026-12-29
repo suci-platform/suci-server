@@ -27,19 +27,26 @@ import java.util.stream.Collectors;
  * Search by words (S11 search speed, R2 routes): the GIN index and the frozen statistics, in one statement for all languages, by one of two
  * routes taken from the scope as the search planned it.
  * <ul>
- * <li><b>scope</b>: every carved scope, whatever its size, and every search as of a time. The cover's documents are read by key and their
+ * <li><b>gin</b> (S12, GIN-first): every carved scope of now, unless {@code suci.search.words-gin-first} is off. One scan of the keyword
+ * index a language and term, with the cover's keys in the same scan ({@code scope_keys &&}), so the index intersects the term's matches with
+ * the scope itself and only rows in scope reach the table: no row's terms are read to match. The same passages as the scope route. Its index
+ * work follows the term's matches in the whole partition (compressed posting lists, skipped through); what it reads from the table follows the
+ * scope's own matches only. It ships only after its own leakage run (S12 contract §4a).</li>
+ * <li><b>scope</b>: every search as of a time, and a carved scope of now when GIN-first is off. The cover's documents are read by key and their
  * passages by document; past {@link KeywordSearch#MOST} matches the rarest terms choose, and within a term the lowest passage numbers. Its cost,
- * its answer and its timing depend on passages in scope only; its time grows with the scope (LIMITS).</li>
+ * its answer and its timing depend on passages in scope only; its time grows with the scope (LIMITS). Matching reads the inline
+ * {@code lex_terms} (no positions), never the out-of-line {@code lex}.</li>
  * <li><b>stop</b>: only when nothing in the index is hidden from the reader ({@link KeywordSearch.Scope#everything}). One branch per term
  * through the GIN bitmap, each stopping at {@code MOST + 1} passages; Java takes the terms rarest first. In a cut answer, a common term's
  * passages are the first in storage order.</li>
  * </ul>
- * What is found is a proposal only: {@link KeywordSearch#confirm} decides what is shown.
+ * What is found is a proposal only: {@link KeywordSearch#confirm} decides what is shown. Scoring reads the full {@code lex} of the passages
+ * proposed, and of no others.
  */
 final class WordsLane {
 
     enum Route {
-        SCOPE, STOP
+        SCOPE, STOP, GIN
     }
 
     /** One language's part of the query: its terms rarest first, and the statistics they are weighed by. */
@@ -72,15 +79,23 @@ final class WordsLane {
         return route(planned(c, scope));
     }
 
-    /** The route for a planned scope: the index only when nothing in it is hidden from the reader. Reads nothing. */
+    /** The route for a planned scope, GIN-first on: see {@link #route(KeywordSearch.Scope, boolean)}. */
     static Route route(KeywordSearch.Scope scope) {
+        return route(scope, true);
+    }
+
+    /**
+     * The route for a planned scope: the stop route only when nothing in the index is hidden from the reader; a carved scope of now GIN-first
+     * when {@code ginFirst}, else by its documents; the past by its documents. Reads nothing.
+     */
+    static Route route(KeywordSearch.Scope scope, boolean ginFirst) {
         if (!scope.now()) {
             return Route.SCOPE;                                       // the past has no index: it is read from the scope's documents
         }
         if (!scope.planned()) {
             throw new IllegalArgumentException("the scope is not planned");
         }
-        return scope.everything() ? Route.STOP : Route.SCOPE;
+        return scope.everything() ? Route.STOP : ginFirst ? Route.GIN : Route.SCOPE;
     }
 
     /**
@@ -120,6 +135,9 @@ final class WordsLane {
         if (route == Route.STOP && !(scope.now() && scope.planned() && scope.everything())) {
             throw new IllegalArgumentException("the stop route reads an index holding rows hidden from this reader");
         }
+        if (route == Route.GIN && !(scope.now() && scope.planned())) {
+            throw new IllegalArgumentException("the GIN-first route is for a planned search of now");
+        }
         PlanGuard.apply(c, scope.now());
         if (scope.now() && cover == null) {
             throw new IllegalArgumentException("a search of now reads by its scope's cover");
@@ -129,7 +147,11 @@ final class WordsLane {
             return new KeywordSearch.Ranked(List.of(), false);
         }
         List<List<Long>> chosen = new ArrayList<>();
-        boolean cut = route == Route.SCOPE ? byScope(c, scope, cover, groups, libraries, most, chosen) : byTerm(c, scope, cover, groups, libraries, most, chosen);
+        boolean cut = switch (route) {
+            case SCOPE -> byScope(c, scope, cover, groups, libraries, most, chosen);
+            case GIN -> byIndex(c, cover, groups, libraries, most, chosen);
+            case STOP -> byTerm(c, scope, cover, groups, libraries, most, chosen);
+        };
         List<Map<Long, Bm25.Passage>> passages = read(c, scope, groups, libraries, chosen);
         List<Bm25.Hit> all = new ArrayList<>();
         for (int g = 0; g < groups.size(); g++) {
@@ -196,7 +218,7 @@ final class WordsLane {
                 // each document's rows by the document's key in the partitions named, the document outer (the fence, OFFSET 0): no condition
                 // on the Library is left, so nothing can read a partition by it, which walks its primary key (chunk_id, library_id), hidden
                 // rows included, and the plan cannot turn on statistics that count them
-                ? "FROM docs CROSS JOIN LATERAL (SELECT * FROM (" + partitions.stream().map(p -> "SELECT i.chunk_id, i.lang_group, i.lex FROM " + p
+                ? "FROM docs CROSS JOIN LATERAL (SELECT * FROM (" + partitions.stream().map(p -> "SELECT i.chunk_id, i.lang_group, i.lex_terms AS lex FROM " + p
                         + " i WHERE i.volume_node_id = docs.node_id AND (i.window_to IS NULL OR i.window_to > now())").collect(java.util.stream.Collectors.joining(" UNION ALL "))
                         + ") u OFFSET 0) i WHERE TRUE"
                 : scope.editions() != null ? "FROM catalog_chunks i WHERE i.card_id = ANY (?)"
@@ -243,6 +265,63 @@ final class WordsLane {
     }
 
     /**
+     * The GIN-first route (S12 contract §4a item 1): one statement, a branch for each language's term in each partition of the cover, each one
+     * scan of {@code GIN (lang_group, lex_terms, scope_keys)} with all three conditions in the index, so the index itself intersects the term's
+     * matches with the cover's keys and the table is read only for rows in scope. No row's terms are read. Then, as the scope route ranks: within
+     * a language a passage counts under the rarest term it matches, and the first {@code most} by that term and passage number are kept.
+     */
+    private static boolean byIndex(Connection c, ScopeDocs.Cover cover, List<Group> groups, List<UUID> libraries, int most, List<List<Long>> chosen)
+            throws SQLException {
+        for (int k = 0; k < groups.size(); k++) {
+            chosen.add(new ArrayList<>());
+        }
+        List<String> partitions = ScopeDocs.partitions(c, libraries);
+        if (partitions.isEmpty()) {
+            return false;
+        }
+        List<Object> args = new ArrayList<>();
+        args.add(ScopeDocs.uuids(ScopeDocs.keys(cover)));
+        // the keys bound once, as a parameter every branch's index condition reads (an InitPlan): the plan has one shape whatever their number
+        StringBuilder sql = new StringBuilder("WITH k AS MATERIALIZED (SELECT ?::uuid[] AS keys), b AS MATERIALIZED (");
+        int branch = 0;
+        for (int g = 0; g < groups.size(); g++) {
+            for (int t = 0; t < groups.get(g).query().size(); t++) {
+                for (String p : partitions) {
+                    sql.append(branch++ == 0 ? "" : " UNION ALL ").append("SELECT ").append(g).append(" AS g, ").append(t).append(" AS r, i.chunk_id FROM ").append(p)
+                            .append(" i WHERE i.lang_group = '").append(groups.get(g).lang()).append("' AND i.lex_terms @@ ?::tsquery AND i.scope_keys && (SELECT keys FROM k)")
+                            .append(" AND (i.window_to IS NULL OR i.window_to > now())");
+                    args.add(PgChunks.quoted(groups.get(g).query().get(t)));
+                }
+            }
+        }
+        sql.append("), m AS (SELECT g, min(r) AS r, chunk_id FROM b GROUP BY g, chunk_id) SELECT g, chunk_id FROM (");
+        for (int g = 0; g < groups.size(); g++) {
+            sql.append(g == 0 ? "" : " UNION ALL ").append("(SELECT g, r, chunk_id FROM m WHERE g = ").append(g).append(" ORDER BY r, chunk_id LIMIT ").append(most + 1)
+                    .append(")");
+        }
+        sql.append(") x ORDER BY g, r, chunk_id");
+        PlanGuard.bitmapOnly(c);                                       // the keyword index's bitmap only: the one index every condition is in
+        try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+            ScopeDocs.bind(ps, 1, args);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    chosen.get(rs.getInt(1)).add(rs.getLong(2));
+                }
+            }
+        } finally {
+            PlanGuard.indexScans(c);
+        }
+        boolean cut = false;
+        for (List<Long> ids : chosen) {
+            if (ids.size() > most) {
+                ids.removeLast();
+                cut = true;
+            }
+        }
+        return cut;
+    }
+
+    /**
      * The stop route: one statement, a branch for each language's term, each stopping at {@code most + 1} passages in scope. Then, a language
      * at a time, its terms rarest first until {@code most} passages are kept.
      */
@@ -261,7 +340,7 @@ final class WordsLane {
                 // the language leads the index: a branch reads its own language's matches only
                 sql.append(b == 0 ? "" : " UNION ALL ").append("(SELECT ").append(b).append(" AS b, i.chunk_id ").append(from)
                         .append(" AND (i.window_to IS NULL OR i.window_to > now()) AND ").append(lang(scope, "i", groups.get(k).lang()))
-                        .append(" AND i.lex @@ ?::tsquery LIMIT ").append(most + 1).append(")");
+                        .append(" AND i.lex_terms @@ ?::tsquery LIMIT ").append(most + 1).append(")");
                 args.addAll(scopeArgs);
                 args.add(PgChunks.quoted(groups.get(k).query().get(t)));
             }
