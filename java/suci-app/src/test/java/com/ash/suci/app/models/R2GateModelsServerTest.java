@@ -161,6 +161,11 @@ class R2GateModelsServerTest {
                 }
             }
         }
+        // a card shipped with the server names a model the server may run: in use, and checked against models.lock when one is given
+        for (var r : new org.springframework.core.io.support.PathMatchingResourcePatternResolver().getResources("classpath*:model-cards/*.json")) {
+            String n = r.getFilename().substring(0, r.getFilename().length() - ".json".length());
+            out.putIfAbsent(n, new InUse(n, "a shipped card only", null, null));
+        }
         return out;
     }
 
@@ -173,6 +178,9 @@ class R2GateModelsServerTest {
 
     /** Where the card's lock entry differs from what is pinned, or null when it names the same files and hashes. */
     static String mismatch(JsonNode card, InUse m) {
+        if (m.files() == null) {
+            return "no models.lock or pieces.json pins it (give the lock with SUCI_R2_MODELS_LOCK)";
+        }
         Map<String, String> named = new TreeMap<>();
         card.path("lockEntry").path("files").fields().forEachRemaining(f -> named.put(f.getKey(), f.getValue().path("sha256").asText()));
         if (!named.equals(m.files())) {
@@ -241,10 +249,14 @@ class R2GateModelsServerTest {
         part.put("evidence", evidence == null || evidence.isBlank() ? "fixtures made by the test (refused by the gate)" : evidence);
         GateParts.write(GateParts.dir(), "models", part);
 
-        assertTrue(models.stream().anyMatch(r -> "multilingual-e5-small".equals(r.get("model"))), "the shipped embedding model is in use: " + models);
+        for (String shipped : List.of("multilingual-e5-small", "gliner_medium-v2.1")) {
+            assertTrue(models.stream().anyMatch(r -> shipped.equals(r.get("model")) && Boolean.TRUE.equals(r.get("card"))), shipped + " has a card: " + models);
+        }
         for (Map<String, Object> r : models) {
             if (Boolean.TRUE.equals(r.get("card")) && (evidence == null || evidence.isBlank())) {
-                assertEquals(true, r.get("hashMatches"), String.valueOf(r));
+                if (!"a shipped card only".equals(r.get("pinnedBy"))) {
+                    assertEquals(true, r.get("hashMatches"), String.valueOf(r));
+                }
                 assertEquals(true, r.get("approved"), String.valueOf(r));
                 assertEquals(true, r.get("gateOpen"), String.valueOf(r));
             }

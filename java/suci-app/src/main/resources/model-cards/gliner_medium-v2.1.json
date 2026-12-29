@@ -1,0 +1,43 @@
+{
+  "model": "gliner_medium-v2.1",
+  "kind": "EXTRACT_T2",
+  "lockEntry": {
+    "role": "tier2",
+    "exported_with": "gliner 0.2.30, torch 2.9.1+cpu, onnx 1.24.0, opset 19",
+    "files": {
+      "gliner_config.json": {
+        "sha256": "a8f3c2ecc57deb70077be6940962aa60e82d861a153a5cd2839b91795968ae7d",
+        "size": 476
+      },
+      "model.onnx": {
+        "sha256": "5d8cbb08684d18b341863225e4aa3834f65861b0624bc4daa091b6d5a1c63c39",
+        "size": 782018977
+      },
+      "tokenizer.json": {
+        "sha256": "1731c431e5e851a4a73487b5bbfbef265b29ab64de190c402b4e6df9ce2cb0ab",
+        "size": 8340684
+      }
+    },
+    "format": "onnx (exported once offline with tools/export_gliner.py; no pickled objects at run time)",
+    "kind": "gliner-span-uniencoder",
+    "licence": "Apache-2.0",
+    "licence_evidence": {
+      "line": "License: apache-2.0",
+      "url": "https://huggingface.co/urchade/gliner_medium-v2.1"
+    },
+    "revision": "40ec419335d09393f298636f471328b722c6da9e",
+    "source": "https://huggingface.co/urchade/gliner_medium-v2.1",
+    "card": {
+      "path": "gliner_medium-v2.1/card.md",
+      "sha256": "595bded003153fcb5d72e9211c80f227a6706e9e4ce0c58d32253928a3ea67e0"
+    }
+  },
+  "intendedUse": "Zero-shot named-entity extraction (Tier 2) over bank documents: counterparties, regulators, regulations, products, people, places and amounts, with the labels supplied per request; results are stored as probabilistic mentions with their spans, never as ontology facts.",
+  "outOfScopeUse": "Not a source of facts or decisions: a mention is never promoted to a fact without a person, and it is never used alone to take a decision about a person or a customer; not for text the bank has not published into Suci.",
+  "limits": "English-centred and trained on LLM-made synthetic data, with no banking-specific evaluation; quality depends on the wording of the labels; at most 384 words a window and spans of up to 12 words; scores are not calibrated probabilities (0.5 is a starting threshold to tune on the bank's own sample); not evaluated for bias or for non-English text.",
+  "trainingData": "Pre-trained by its publisher (urchade, 'GLiNER: Generalist Model for NER using Bidirectional Transformer', arXiv 2311.08526) on synthetic NER data; Suci neither trains nor fine-tunes it and sends it no bank data for training.",
+  "riskTier": "MEDIUM",
+  "owner": "The bank's model owner for Suci extraction, named when the card is approved.",
+  "monitoring": "The Library Exam (Tier 2 entity F1 and determinism) on each new card version; the ML worker refuses a model file that does not match models.lock, and the server pins the model's SHA-256.",
+  "humanOversight": "A second person with model.approve approves the card after a passing exam run; mentions stay probabilistic and are shown with their source spans for curators to confirm."
+}

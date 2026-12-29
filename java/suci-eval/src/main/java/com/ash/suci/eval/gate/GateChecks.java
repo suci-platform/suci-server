@@ -525,6 +525,7 @@ public final class GateChecks {
         }
         b.put("leftBehind", cleanup.left());
         b.put("cleanupNotes", cleanup.notes());
+        b.put("lockedBuckets", cleanup.locked());
         cleanup.left().forEach((where, names) -> {
             if (!names.isEmpty()) {
                 b.fail("Test runs left " + names.size() + " " + where + ": " + String.join(", ", names.subList(0, Math.min(5, names.size())))

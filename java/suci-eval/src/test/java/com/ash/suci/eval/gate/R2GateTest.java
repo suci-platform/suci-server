@@ -292,6 +292,20 @@ class R2GateTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "SUCI_TEST_S3_ENDPOINT", matches = ".+")
+    void aComplianceLockedTestBucketIsReportedNotCounted() {
+        CleanupCheck.Result r = CleanupCheck.check(List.of(), "postgres", "", System.getenv("SUCI_TEST_S3_ENDPOINT"), System.getenv("SUCI_TEST_S3_ACCESS_KEY"),
+                System.getenv("SUCI_TEST_S3_SECRET_KEY"), null);
+        assertEquals(List.of(), r.notChecked());
+        if (!r.locked().isEmpty()) {
+            assertTrue((Integer) r.locked().get("count") > 0);
+            assertTrue(java.time.Instant.parse((String) r.locked().get("latestExpiry")).isAfter(java.time.Instant.now()), r.locked().toString());
+            assertTrue(r.notes().stream().anyMatch(n -> n.contains("compliance lock")), r.notes().toString());
+        }
+        System.out.println("buckets: left " + r.left() + "; locked " + r.locked());
+    }
+
+    @Test
     void aBadOptionIsOneSentenceAndExitTwo() throws Exception {
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         int code = new R2Gate(new PrintStream(new ByteArrayOutputStream()), new PrintStream(err, true, StandardCharsets.UTF_8)).run(new String[] {"--out"});

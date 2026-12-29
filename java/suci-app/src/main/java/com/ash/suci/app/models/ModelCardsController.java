@@ -44,7 +44,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ModelCardsController {
 
     /** A card the server ships, loaded with {@code {"builtin": name}}. */
-    private static final Pattern BUILTIN = Pattern.compile("^[a-z0-9][a-z0-9.-]{0,63}$");
+    private static final Pattern BUILTIN = Pattern.compile("^[a-z0-9][a-z0-9._-]{0,63}$");
     private static final String CARD_COLUMNS = "model_card_id, model, version, kind, state, card_sha256, model_sha256, lock_entry_sha256, created_by, "
             + "created_at, proposed_by, proposed_at, approved_by, approved_at, retired_by, retired_at, card::text";
 
