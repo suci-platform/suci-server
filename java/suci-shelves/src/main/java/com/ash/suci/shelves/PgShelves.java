@@ -1001,7 +1001,7 @@ public final class PgShelves {
     // ---- version writes --------------------------------------------------------------------------------------------------------------
 
     /** A rule version: PENDING, its roots, its backfill row and its queue row, in the caller's transaction. */
-    private static void pending(Connection c, UUID id, int version, String name, String description, String mode, ShelfRule rule, RuleSql.Compiled k,
+    static void pending(Connection c, UUID id, int version, String name, String description, String mode, ShelfRule rule, RuleSql.Compiled k,
             String by) throws SQLException {
         String canonical = ShelfRule.canonical(rule);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_versions (shelf_id, version, name, description, mode, rule, rule_sha256, compiled_for, "
@@ -1040,7 +1040,7 @@ public final class PgShelves {
         }
     }
 
-    private static int nextVersion(Connection c, UUID id) throws SQLException {
+    static int nextVersion(Connection c, UUID id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(max(version), 0) + 1 FROM shelf_versions WHERE shelf_id = ?")) {
             ps.setObject(1, id);
             try (ResultSet rs = ps.executeQuery()) {

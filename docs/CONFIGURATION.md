@@ -279,6 +279,18 @@ HTTP and writes `report.json`, `report.md` and `report.sig.json`; `bin/suci-eval
 | `suci.exam.poll-seconds` | `5` | How often a node looks for queued runs |
 | `suci.exam.prepare-minutes` | `15` | How long acquiring the corpus into the exam Library may take |
 
+## Shelves: background work (Sprint 13)
+A dynamic or hybrid Shelf's rule is built by a backfill (`shelf.backfill` work, at most two at once in the installation, one per node) and
+then switched on in one step; new Editions are matched after publication by the matcher, which one node runs at a time under the
+`shelf-matcher` lease; Study Tables that fall due are closed by the `shelf.expire` work and a sweep. See LIMITS for freshness.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.shelves.matcher-millis` | `1000` | How often the matcher reads the publication log |
+| `suci.shelves.backfill-millis` | `2000` | How often a node looks for a backfill to run |
+| `suci.shelves.expire-seconds` | `30` | How often a node runs the Study Table expiries that are due |
+| `suci.shelves.expire-sweep-seconds` | `300` | How often a node expires every due Study Table, queued or not |
+
 ## Write protection of the lake
 
 Every Edition is published with one of two protections, decided by its nodes and recorded (and signed) with it:
