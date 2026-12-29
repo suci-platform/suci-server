@@ -110,6 +110,11 @@ public class ExamService {
     }
 
     private Subjects.SpanExtractor tier1() {
+        return tier1Subject(tier1);
+    }
+
+    /** The node's Tier 1 rule pack as an exam subject (also the R2 gate's determinism check, which runs it without a server). */
+    public static Subjects.SpanExtractor tier1Subject(Tier1 tier1) {
         return new Subjects.SpanExtractor() {
             @Override
             public List<Subjects.Span> extract(String file, String text) {
@@ -132,6 +137,11 @@ public class ExamService {
         if (client == null) {
             throw new IllegalStateException("Tier 2 is not configured on this node, so its exam cannot run.");
         }
+        return tier2Subject(client, tier2Settings);
+    }
+
+    /** A Tier 2 worker as an exam subject (also the R2 gate's determinism check, which runs it without a server). */
+    public static Subjects.SpanExtractor tier2Subject(Tier2Client client, Tier2Settings tier2Settings) {
         Tier2Extractor x = new Tier2Extractor(client, tier2Settings);
         return new Subjects.SpanExtractor() {
             @Override

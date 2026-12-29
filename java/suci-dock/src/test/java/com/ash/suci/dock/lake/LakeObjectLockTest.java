@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
@@ -54,6 +55,30 @@ class LakeObjectLockTest {
         root.createBucket(b -> b.bucket(plain));
     }
 
+    /**
+     * The plain bucket goes with everything in it. The locked one cannot go until its objects' retention ends (compliance mode: not even the
+     * store's root can shorten it), so it is kept as short as the test allows: the bucket's default of 1 day, the least a default can be, and
+     * an explicit retention just past it; the R2 gate reports such buckets with their expiry and counts the rest as left behind.
+     */
+    @AfterAll
+    static void dropPlainBucket() {
+        if (root == null || plain == null) {
+            return;
+        }
+        try {
+            root.listObjectVersionsPaginator(b -> b.bucket(plain)).forEach(page -> {
+                page.versions().forEach(v -> root.deleteObject(d -> d.bucket(plain).key(v.key()).versionId(v.versionId())));
+                page.deleteMarkers().forEach(m -> root.deleteObject(d -> d.bucket(plain).key(m.key()).versionId(m.versionId())));
+            });
+            root.deleteBucket(b -> b.bucket(plain));
+        } finally {
+            root.close();
+        }
+    }
+
+    /** The shortest explicit retention above the bucket's 1-day default (a compliance retention is never shortened, so it cannot be less). */
+    static final Duration RETAIN = Duration.ofDays(1).plusMinutes(10);
+
     static Map<String, String> options() {
         return Map.of("lake.s3.endpoint", ENDPOINT, "lake.s3.region", "us-east-1", "lake.s3.path-style", "true");
     }
@@ -71,7 +96,7 @@ class LakeObjectLockTest {
         String card = UUID.randomUUID().toString();
         LakeEditions.Appended a = lake.appendFiles(lib, LakeEditionsTest.row(card, 1));
         assertTrue(lake.read(lib, card, a.version()).isPresent(), "the Edition is read back from the bucket");
-        Instant until = Instant.now().plus(Duration.ofDays(7)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant until = Instant.now().plus(RETAIN).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         lake.files().protect(a.files(), until);
         LakeFiles.S3 s3 = (LakeFiles.S3) lake.files();
         for (String f : a.files()) {
