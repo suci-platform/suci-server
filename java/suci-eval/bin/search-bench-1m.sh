@@ -9,7 +9,8 @@
 # cell through the real server end to end (Card lookup, in-server query embedding, concept lane, audit line) and by its lanes alone,
 # recall@10 on real in-server embeddings at ef_search 200, 400 and 800 (the server's ef_search set from it), as-of cells from 80 to 8,000
 # documents (the cap set from them), the route sweep, and the leakage gate on two copied worlds for every route a carved reader can reach
-# (GIN-first words included). The 2,000,000-passage refusal is not reachable at 1M: SearchLimitsTest shows it at its threshold.
+# (words scope and stop, meaning exact and unfiltered, as of; with plan shapes and the planted-leak control; GIN-first words is
+# refused in production and left for R3, so not timed). The 2,000,000-passage refusal is not reachable at 1M: SearchLimitsTest shows it at its threshold.
 #
 # Needs (measured figures from S11 scaled, so estimates): a bench PostgreSQL 17 with pgvector (SUCI_BENCH_DB_URL, default the S11 bench
 # container on localhost:15499, shared_buffers 12GB); 45 GB free under the scratch folder (the database is about 8 GB at 1M, the leakage

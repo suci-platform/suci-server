@@ -28,6 +28,15 @@ class SearchLimitsTest {
     }
 
     @Test
+    void theProductionProfileRefusesGinFirstWordsAndDevelopmentAllowsIt() {
+        String refusal = LibrarySearch.ginFirstRefusal(" Production ", true);
+        assertTrue(refusal != null && refusal.startsWith("suci.search.words-gin-first is on") && refusal.endsWith(")."), refusal);
+        assertEquals(null, LibrarySearch.ginFirstRefusal("production", false));
+        assertEquals(null, LibrarySearch.ginFirstRefusal("", true));
+        assertEquals(null, LibrarySearch.ginFirstRefusal(null, true));
+    }
+
+    @Test
     void aCarvedScopeHasTheUsualBudgetThenThreeSecondsThenIsRefused() {
         assertEquals(500, LibrarySearch.budget(planned(20_000, false), 500));
         assertEquals(3_000, LibrarySearch.budget(planned(20_001, false), 500));

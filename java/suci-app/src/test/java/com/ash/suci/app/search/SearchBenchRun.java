@@ -184,7 +184,7 @@ class SearchBenchRun {
             }
             say("starting the server on " + dbName + (serverEfSearch > 0 ? ", ef_search " + serverEfSearch : ""));
             server = new SearchBenchServer(url, opt("db-user", "postgres"), opt("db-password", "t"), serverHome(), Path.of(dir), num("server-pool", 48),
-                    num("embed-threads", 16), serverEfSearch, opt("gin-first", "0").equals("1"));
+                    num("embed-threads", 16), serverEfSearch, false);   // GIN-first is refused in production and left for R3
             try {
                 embedder = server.embedder(300);
             } catch (InterruptedException e) {
@@ -1110,7 +1110,7 @@ class SearchBenchRun {
         java.util.concurrent.FutureTask<Lane<KeywordSearch.Ranked>> words = null;
         if (!mode.equals("meaning") && !skipWords) {
             words = new java.util.concurrent.FutureTask<>(() -> lane(c -> {
-                WordsLane.Route route = WordsLane.route(scope, opt("gin-first", "0").equals("1"));
+                WordsLane.Route route = WordsLane.route(scope);
                 return new Lane<>(WordsLane.rank(c, scope, terms, stats::get, route, KeywordSearch.MOST), route.name().toLowerCase(), 0);
             }));
             Thread.ofVirtual().start(words);
@@ -1313,8 +1313,8 @@ class SearchBenchRun {
                 KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
                 return new ArrayList<>(List.of(p.passages(), (long) p.cover().keys()));
             }));
-            // both words routes a carved reader can take: GIN-first (the default, S12) and the scope route (GIN-first off); never the stop route
-            for (WordsLane.Route route : List.of(WordsLane.Route.GIN, WordsLane.Route.SCOPE)) {
+            // the words route a carved reader takes: the scope route (GIN-first is refused in production and left for R3); never the stop route
+            for (WordsLane.Route route : List.of(WordsLane.Route.SCOPE)) {
                 probes.add(new LeakProbe(cls + " words " + route.name().toLowerCase(), c -> {
                     KeywordSearch.Scope p = KeywordSearch.planned(c, asked, LibrarySearch.MOST_COUNTED);
                     if (WordsLane.route(p) == WordsLane.Route.STOP) {
@@ -1707,7 +1707,7 @@ class SearchBenchRun {
                     m.put("meaningRoute", "refused");
                 } else {
                     m.put("wordsRoute", LibrarySearch.wordsSkipped(p) ? "skipped (over " + LibrarySearch.MOST_WORDS + " passages)"
-                            : WordsLane.route(p, opt("gin-first", "0").equals("1")).name().toLowerCase());
+                            : WordsLane.route(p).name().toLowerCase());
                     m.put("meaningRoute", MeaningLane.route(p).label);
                     m.put("laneBudgetMs", LibrarySearch.budget(p, BUDGET_MS));
                 }
@@ -2045,7 +2045,7 @@ class SearchBenchRun {
                 out.put(cls, m);
                 continue;
             }
-            List<String> forced = planned.everything() ? List.of("words stop", "meaning unfiltered") : List.of("words gin", "words scope", "meaning exact");
+            List<String> forced = planned.everything() ? List.of("words stop", "meaning unfiltered") : List.of("words scope", "meaning exact");
             for (String route : forced) {
                 say("sweep " + cls + " " + route);
                 List<Future<Double>> fs = new ArrayList<>();
@@ -2059,7 +2059,6 @@ class SearchBenchRun {
                         read(c -> switch (route) {
                             case "words stop" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.STOP, KeywordSearch.MOST);
                             case "words scope" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.SCOPE, KeywordSearch.MOST);
-                            case "words gin" -> WordsLane.rank(c, scope, terms, stats::get, WordsLane.Route.GIN, KeywordSearch.MOST);
                             case "meaning exact" -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.EXACT, MeaningLane.RERANK);
                             default -> MeaningLane.nearest(c, scope, q.vector(), model.id(), MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
                         });
