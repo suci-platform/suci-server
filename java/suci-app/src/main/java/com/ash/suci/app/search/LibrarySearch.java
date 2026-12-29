@@ -4,6 +4,7 @@ package com.ash.suci.app.search;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.graph.GraphScopes;
+import com.ash.suci.app.graph.ShelfScopes;
 import com.ash.suci.app.profile.ProductionProfile;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.SubtreeScope;
@@ -12,6 +13,7 @@ import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.keys.EditionKey;
 import com.ash.suci.core.keys.EditionKeys;
 import com.ash.suci.core.keys.Envelope;
+import com.ash.suci.graph.spi.GraphScope;
 import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgStacks;
 import com.ash.suci.persistence.PgVectors;
@@ -77,11 +79,14 @@ public class LibrarySearch {
     static final int LARGE_LANE_BUDGET_MILLIS = 3_000;
     /** A scope's passages are counted up to the refusal bound. */
     static final long MOST_COUNTED = MOST_CARVED;
-    private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes");
+    private static final Set<String> FIELDS = Set.of("query", "under", "validAt", "knownAt", "limit", "perEdition", "modes", "shelf");
+    /** A Shelf with more documents the reader may read than a cover holds keys (S13 §4): refused, as any Card too fine for keys is. */
+    static final String SHELF_TOO_MANY = "This shelf holds more than 20,000 documents you may read, too many to search by key: narrow it with under.";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(LibrarySearch.class);
 
     private final Map<String, Integer> running = new ConcurrentHashMap<>();
+    private final ShelfScopes shelves;
     private final GraphScopes scopes;
     private final PgStacks stacks;
     private final Authority authority;
@@ -120,7 +125,8 @@ public class LibrarySearch {
             @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:false}") boolean ginFirst,
             @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
             @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost,
-            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile) {
+            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves) {
+        this.shelves = shelves;
         String refusal = ginFirstRefusal(profile, ginFirst);
         if (refusal != null) {
             throw new IllegalStateException(ProductionProfile.message(List.of(refusal)));
@@ -184,12 +190,13 @@ public class LibrarySearch {
                 throw bad("under is a Call Number, such as ou=Risk,o=Bank.");
             }
         }
+        UUID shelf = ShelfScopes.parse("shelf", text(body, "shelf"));
         if (running.merge(who, 1, Integer::sum) > AT_ONCE) {
             done(who);
             throw new SuciException(ErrorCode.TOO_MANY, "You have " + AT_ONCE + " searches running already.");
         }
         try {
-            return answer(who, via, query, terms, modes, under, asOf, valid, known, limit, perEdition);
+            return answer(who, via, query, terms, modes, under, shelf, asOf, valid, known, limit, perEdition);
         } finally {
             done(who);
         }
@@ -200,7 +207,7 @@ public class LibrarySearch {
     }
 
     private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, Set<String> modes, CallNumber under,
-            boolean asOf, Instant validAt, Instant knownAt, int limit, int perEdition) {
+            UUID shelf, boolean asOf, Instant validAt, Instant knownAt, int limit, int perEdition) {
         GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
         String target = "sha256:" + sha256(query);
         Map<String, Object> detail = new TreeMap<>();
@@ -213,6 +220,27 @@ public class LibrarySearch {
         }
         Optional<SubtreeScope> nodes = reader.blocked() ? Optional.empty()
                 : reader.rule().map(r -> new SubtreeScope(r.allowed(), r.denied())).map(s -> under == null ? s : s.under(under));
+        if (shelf != null) {
+            // S13 §4: the Shelf narrows the reader's scope to the member documents they see, as document keys, so the search is always
+            // carved (never an index route). Resolved whatever the scope holds: a hidden Shelf and a missing one give the same 404
+            detail.put("shelf", shelf.toString());
+            ShelfScopes.Resolved selector;
+            try {
+                selector = shelves.resolve(who, reader, shelf, validAt, knownAt);
+            } catch (SuciException e) {
+                write(who, reader, target, "DENIED", detail);
+                throw e;
+            }
+            if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
+                List<CallNumber> members = shelves.volumes(selector, nodes.get(), ScopeDocs.mostKeys);
+                if (members.size() > ScopeDocs.mostKeys) {
+                    write(who, reader, target, "FAILED", detail);
+                    throw bad(SHELF_TOO_MANY);
+                }
+                nodes = Optional.of(new SubtreeScope(members, List.of()));
+            }
+        }
+        boolean gin = ginFirst && shelf == null;
         Map<String, Bm25.Statistics> stats = Jdbc.tx(ds, c -> LexStats.of(c, terms));
         List<Map<String, Object>> hits = new ArrayList<>();
         boolean truncated = false;
@@ -250,7 +278,7 @@ public class LibrarySearch {
                 wordsSkipped = WORDS_SKIPPED;
             }
             Lane<KeywordSearch.Ranked> words = modes.contains(WORDS) && !skipWords ? lane(WORDS, asOf, budget, lane -> lane.read(c -> WordsLane.rank(c, scope, terms, stats::get,
-                    WordsLane.route(scope, ginFirst), KeywordSearch.MOST)))
+                    WordsLane.route(scope, gin), KeywordSearch.MOST)))
                     : null;
             Set<String> named = modes.contains(CONCEPTS) ? concepts.in(query) : Set.of();
             AtomicBoolean conceptsCut = new AtomicBoolean();

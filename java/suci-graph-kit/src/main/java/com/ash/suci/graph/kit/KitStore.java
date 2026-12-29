@@ -10,10 +10,16 @@ import java.util.Map;
 
 /**
  * A store under test, loaded with the kit's graphs: the reader the kit asks (for an external store, the server's {@code ScopedGraphReader}
- * over the plugin's reader, exactly as the server reads it) and a scope that admits every graph loaded. {@code close} drops whatever the
+ * over the plugin's reader, exactly as the server reads it) and a scope that admits every graph loaded. {@code shelf} (Sprint 13): a scope of
+ * the same subtrees narrowed by a Shelf selector whose members, for the kit's reader, hold exactly {@link KitCases#SHELF_GRAPHS}. {@code close} drops whatever the
  * load made (a database, a dataset, a container's data).
  */
-public record KitStore(GraphReader reader, GraphScope scope, AutoCloseable resources) implements AutoCloseable {
+public record KitStore(GraphReader reader, GraphScope scope, AutoCloseable resources, GraphScope shelf) implements AutoCloseable {
+
+    /** A store with no Shelf scope: the kit's Shelf cases are not run on it. */
+    public KitStore(GraphReader reader, GraphScope scope, AutoCloseable resources) {
+        this(reader, scope, resources, null);
+    }
 
     /** Makes a store under test from the kit's graphs: each a DOMAIN graph, keyed by its IRI, in the order the data gives them. */
     @FunctionalInterface

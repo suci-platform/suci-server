@@ -52,12 +52,22 @@ final class PluginStores {
      * expansion that admits {@code visible}. The scope given is a subtree scope, as every server read is.
      */
     static ScopedGraphReader reader(GraphStore store, Set<Term.Iri> visible) {
+        return reader(store, visible, visible);
+    }
+
+    /**
+     * As {@link #reader(GraphStore, Set)}, with a Shelf scope (Sprint 13) expanding to {@code onShelf}: the catalogue works the Shelf's members
+     * out, and the store is given those graphs only, as for any scope.
+     */
+    static ScopedGraphReader reader(GraphStore store, Set<Term.Iri> visible, Set<Term.Iri> onShelf) {
         GraphScope.Rule.Graphs graphs = new GraphScope.Rule.Graphs(new LinkedHashSet<>(visible));
+        GraphScope.Rule.Graphs shelf = new GraphScope.Rule.Graphs(new LinkedHashSet<>(onShelf));
         return new ScopedGraphReader(store.reader(), (rule, max) -> {
-            if (graphs.graphs().size() > max) {
+            GraphScope.Rule.Graphs g = rule.shelf() != null ? shelf : graphs;
+            if (g.graphs().size() > max) {
                 throw new GraphException(GraphException.Kind.UNSUPPORTED, SparqlReader.TOO_MANY);
             }
-            return graphs;
+            return g;
         }, store.capabilities().maxScopeGraphs(), new ValuesScopeRewriter(store.capabilities().propertyPaths()));
     }
 
@@ -70,9 +80,14 @@ final class PluginStores {
     static KitStore kit(Endpoint endpoint, Map<Term.Iri, List<Quad>> graphs) {
         GraphStore store = open(endpoint);
         load(store, graphs);
-        return new KitStore(reader(store, graphs.keySet()), subtreeScope(), () -> {
+        Set<Term.Iri> onShelf = new LinkedHashSet<>();
+        graphs.keySet().stream().filter(g -> com.ash.suci.graph.kit.KitCases.SHELF_GRAPHS.contains(g.value())).forEach(onShelf::add);
+        GraphScope all = subtreeScope();
+        GraphScope shelf = new GraphScope(((GraphScope.Rule.Subtrees) all.rule()).narrowShelf(new GraphScope.Rule.Shelf(
+                java.util.UUID.fromString("5e1f0000-0000-4000-8000-00000000c1c1"), 1, null)), all.asOf(), all.principal(), null);
+        return new KitStore(reader(store, graphs.keySet(), onShelf), all, () -> {
             store.close();
             endpoint.close();
-        });
+        }, shelf);
     }
 }

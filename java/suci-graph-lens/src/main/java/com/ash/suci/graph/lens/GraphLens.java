@@ -130,7 +130,9 @@ public final class GraphLens implements LensRouter, AutoCloseable {
         QueryLimits lim = limits == null ? QueryLimits.DEFAULT : limits;
         long deadline = System.nanoTime() + Math.max(0, lim.timeout().toNanos());
         Optional<LensPlans.Edges> shape = LensPlans.match(plan);
-        if (shape.isEmpty() || scope == null || !(scope.rule() instanceof GraphScope.Rule.Subtrees rule) || state != State.READY || !clock.listening()) {
+        // a Shelf scope falls back to SQL (S13 §4): the Lens holds no member bitmap
+        if (shape.isEmpty() || scope == null || !(scope.rule() instanceof GraphScope.Rule.Subtrees rule) || rule.shelf() != null || state != State.READY
+                || !clock.listening()) {
             declined.incrementAndGet();
             return Optional.empty();
         }

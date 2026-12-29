@@ -27,6 +27,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 public abstract class SparqlConformanceKit {
 
     private Oracle oracle;
+    /** The oracle over the Shelf's graphs only ({@link KitCases#SHELF_GRAPHS}). */
+    private Oracle shelfOracle;
     private KitStore store;
 
     /** Loads the store under test with these graphs and returns its reader and a scope admitting them all. */
@@ -36,6 +38,7 @@ public abstract class SparqlConformanceKit {
     void load() throws Exception {
         List<Quad> quads = Oracle.trig(KitCases.DATA);
         oracle = new Oracle(quads);
+        shelfOracle = new Oracle(quads.stream().filter(q -> KitCases.SHELF_GRAPHS.contains(q.graph().value())).toList());
         store = open(ConformanceRun.byGraph(quads));
     }
 
@@ -54,6 +57,18 @@ public abstract class SparqlConformanceKit {
     @MethodSource("cases")
     void sameAnswerAsJena(String name, String query) {
         ConformanceRun.sameAnswer(oracle, store, name, query, query.contains("ORDER BY") && !query.contains("{ SELECT"));
+    }
+
+    /**
+     * Sprint 13 (Tier C): through a Shelf scope a store answers exactly as the oracle over the Shelf's member graphs, so no pattern, join,
+     * OPTIONAL, UNION, path or GRAPH clause reaches a graph the reader may read elsewhere but not on the Shelf.
+     */
+    @ParameterizedTest(name = "shelf: {0}")
+    @MethodSource("cases")
+    void throughAShelfTheSameAnswerAsJenaOverItsMembers(String name, String query) {
+        org.junit.jupiter.api.Assumptions.assumeTrue(store.shelf() != null, "this store gives no Shelf scope");
+        ConformanceRun.sameAnswer(shelfOracle, new KitStore(store.reader(), store.shelf(), null), name, query,
+                query.contains("ORDER BY") && !query.contains("{ SELECT"));
     }
 
     Stream<Arguments> asks() {

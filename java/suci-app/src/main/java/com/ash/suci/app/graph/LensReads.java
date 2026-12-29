@@ -104,7 +104,7 @@ final class LensReads implements Explorer.Source {
     /** As above with the confirm step given: package-private, for the differential test's controls only. */
     static <T> Optional<T> run(LensRouter lens, Explorer.Source sql, DataSource ds, GraphScope scope, Instant deadline,
             java.util.function.Function<Explorer.Source, T> explorer, Confirm confirm) {
-        if (!(scope.rule() instanceof GraphScope.Rule.Subtrees rule)) {
+        if (!(scope.rule() instanceof GraphScope.Rule.Subtrees rule) || rule.shelf() != null) {   // a Shelf scope reads through SQL (S13)
             DECLINED.incrementAndGet();
             return Optional.empty();
         }

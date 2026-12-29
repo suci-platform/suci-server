@@ -71,6 +71,19 @@ public final class MembershipSql {
         return core + " SELECT CASE WHEN ch.via = 'PIN' THEN ch.pin ELSE ch.e END AS card_id, ch.node_id AS volume_node_id FROM chosen ch WHERE ch.via IS NOT NULL";
     }
 
+    /**
+     * The member documents a search reads (S13 Tier C, {@code shelf=} on search), as {@code SELECT call_number, ltree_path}: those whose member
+     * Edition is the one the reader sees now. A pin to an earlier Edition (a curator's view) is left out: search reads the Edition each reader
+     * sees. Null when the Shelf can have no member for anybody.
+     */
+    public static String documents(Target t, NodeScope read, NodeScope curate, Instant validAt, Instant knownAt) {
+        String core = core(t, read, curate, validAt, knownAt, null);
+        if (core == null) {
+            return null;
+        }
+        return core + " SELECT ch.call_number, ch.ltree_path FROM chosen ch WHERE ch.via IS NOT NULL AND (ch.via <> 'PIN' OR ch.pin = ch.e)";
+    }
+
     private static String core(Target t, NodeScope read, NodeScope curate, Instant validAt, Instant knownAt, String afterPath) {
         if (read.empty() || (!t.includes() && !t.matches())) {
             return null;
@@ -87,7 +100,8 @@ public final class MembershipSql {
         if (t.includes()) {
             branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM shelf_members m "
                     + "JOIN library_nodes mn ON mn.node_id = m.node_id JOIN library_nodes vol ON vol.ltree_path <@ mn.ltree_path AND vol.node_type = 'VOLUME' "
-                    + "WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND " + at("m", va, ka) + " AND " + read.sql("vol.ltree_path") + after);
+                    + "WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND " + at("m", va, ka) + " AND " + read.reaches("mn.ltree_path") + " AND "
+                    + read.sql("vol.ltree_path") + after);
         }
         String pin = t.includes()
                 ? "(SELECT m.pinned_card FROM shelf_members m WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND m.node_id = cand.node_id "
@@ -97,19 +111,31 @@ public final class MembershipSql {
         if (t.includes()) {
             cases.add("WHEN sn.pin IS NOT NULL AND (sn.pin = sn.e OR (" + curate.sql("sn.ltree_path") + " AND edition_readable(sn.pin, " + ka
                     + ") AND EXISTS (SELECT 1 FROM catalog_cards pc WHERE pc.card_id = sn.pin AND pc.committed_at <= " + ka + "))) THEN 'PIN'");
-            cases.add("WHEN sn.pin IS NULL AND EXISTS (SELECT 1 FROM shelf_members m JOIN library_nodes mn ON mn.node_id = m.node_id WHERE m.shelf_id = " + s
-                    + " AND m.effect = 'INCLUDE' AND m.pinned_card IS NULL AND " + at("m", va, ka) + " AND sn.ltree_path <@ mn.ltree_path) THEN 'STATIC'");
+            cases.add("WHEN sn.pin IS NULL AND EXISTS (SELECT 1 " + onPath("sn.ltree_path", "m") + " WHERE m.shelf_id = " + s
+                    + " AND m.effect = 'INCLUDE' AND m.pinned_card IS NULL AND " + at("m", va, ka) + ") THEN 'STATIC'");
         }
         if (t.matches()) {
             cases.add("WHEN EXISTS (SELECT 1 FROM shelf_matches sm WHERE sm.shelf_id = " + s + " AND sm.version = " + t.version() + " AND sm.card_id = sn.e) "
                     + "AND EXISTS (SELECT 1 FROM shelf_rule_roots rr WHERE rr.shelf_id = " + s + " AND rr.version = " + t.version()
                     + " AND sn.ltree_path <@ rr.root_path) THEN 'RULE'");
         }
-        return "WITH cand AS (" + String.join(" UNION ", branches) + "), "
-                + "seen AS (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
+        // both MATERIALIZED: the candidates are found once, whatever the planner would push into them, and each costs exactly one reader_edition
+        // probe (inlined, the probe was repeated for every member row, hidden ones included, and its time followed them)
+        return "WITH cand AS MATERIALIZED (" + String.join(" UNION ", branches) + "), "
+                + "seen AS MATERIALIZED (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
                 + "chosen AS (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
-                + "AND NOT EXISTS (SELECT 1 FROM shelf_members x JOIN library_nodes xn ON xn.node_id = x.node_id WHERE x.shelf_id = " + s
-                + " AND x.effect = 'EXCLUDE' AND " + at("x", va, ka) + " AND sn.ltree_path <@ xn.ltree_path))";
+                + "AND NOT EXISTS (SELECT 1 " + onPath("sn.ltree_path", "x") + " WHERE x.shelf_id = " + s
+                + " AND x.effect = 'EXCLUDE' AND " + at("x", va, ka) + "))";
+    }
+
+    /**
+     * The member rows (alias {@code m}) at a node on the path down to {@code path}, itself included: the node's ancestors found by their own
+     * paths (one unique-index probe a level), their rows by node. A candidate's cost so follows the candidate's own depth, never how many members
+     * the Shelf holds elsewhere (hidden ones included), nor statistics that would choose another plan when they change.
+     */
+    private static String onPath(String path, String m) {
+        return "FROM generate_series(1, nlevel(" + path + ")) " + m + "_k JOIN library_nodes " + m + "_n ON " + m + "_n.ltree_path = subpath(" + path
+                + ", 0, " + m + "_k) JOIN shelf_members " + m + " ON " + m + ".node_id = " + m + "_n.node_id";
     }
 
     /** A member row in force at (validAt, knownAt). */

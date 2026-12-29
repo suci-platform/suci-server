@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * What one query may see: the named graphs that are <b>both</b> permitted by the reader's Library Card <b>and</b> visible at the
@@ -52,9 +53,13 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
          * <p>The built-in slices ({@link #BUILT_IN}: Tier 2's mentions, the facts, Tier 3's output) are DOMAIN graphs of no KG. They are
          * what was read out of a document, not what a KG states, so no scope admits them unless {@code kgs} names them (Sprint 10): with
          * {@code kgs} null a scope admits every Domain KG's slices and none of these.
+         *
+         * <p>A third selector, {@code shelf} (Sprint 13, Tier C), when not null, admits only the graphs of the Shelf's member Editions this
+         * reader sees: their Edition graphs and the Domain KG slices taken from them (the built-in slices only when named, as above; DOMAIN
+         * reference data, which has no card, never). It too is one more condition beside the subtrees, so a Shelf narrows and never grants.
          */
         record Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt, Set<GraphTier> tiers,
-                Set<Term.Iri> kgs) implements Rule {
+                Set<Term.Iri> kgs, Shelf shelf) implements Rule {
 
             /** The built-in slices, each selected only by naming it among the KGs: {@code urn:kg:mentions/<cardId>} and the like. */
             public static final Set<String> BUILT_IN = Set.of("urn:kg:mentions", "urn:kg:facts", "urn:kg:tier3");
@@ -91,16 +96,21 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
                 }
             }
 
+            /** The form before Sprint 13: no Shelf. */
+            public Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt, Set<GraphTier> tiers, Set<Term.Iri> kgs) {
+                this(allowed, denied, validAt, knownAt, tiers, kgs, null);
+            }
+
             /** The form before Sprint 9: Edition graphs and Domain KG slices of every KG. */
             public Subtrees(List<CallNumber> allowed, List<CallNumber> denied, Instant validAt, Instant knownAt) {
-                this(allowed, denied, validAt, knownAt, null, null);
+                this(allowed, denied, validAt, knownAt, null, null, null);
             }
 
             /** The same scope, narrowed to these tiers (intersected with the tiers it admits already). */
             public Subtrees narrowTiers(Set<GraphTier> only) {
                 EnumSet<GraphTier> t = EnumSet.copyOf(tiers);
                 t.retainAll(only);
-                return new Subtrees(allowed, denied, validAt, knownAt, t, kgs);
+                return new Subtrees(allowed, denied, validAt, knownAt, t, kgs, shelf);
             }
 
             /** The same scope, narrowed to these Domain KGs (intersected with the KGs it admits already). */
@@ -109,8 +119,46 @@ public record GraphScope(Rule rule, Instant asOf, String principal, String token
                 if (kgs != null) {
                     k.retainAll(kgs);
                 }
-                return new Subtrees(allowed, denied, validAt, knownAt, tiers, k);
+                return new Subtrees(allowed, denied, validAt, knownAt, tiers, k, shelf);
             }
+
+            /** The same scope, narrowed to one Shelf's members. A scope reads one Shelf: narrowing to a second is refused. */
+            public Subtrees narrowShelf(Shelf only) {
+                if (only == null) {
+                    throw unscoped("a Shelf selector names a Shelf");
+                }
+                if (shelf != null && !shelf.equals(only)) {
+                    throw new IllegalArgumentException("a scope reads one Shelf");
+                }
+                return new Subtrees(allowed, denied, validAt, knownAt, tiers, kgs, only);
+            }
+        }
+
+        /**
+         * The Shelf selector of a {@link Subtrees} scope (Sprint 13, Tier C: a Shelf's graph is virtual, the union of its member Editions'
+         * graphs, worked out per reader and never stored). {@code version} is the Shelf version ACTIVE at the scope's known time (null while
+         * its first rule is still being built). {@code memberCards} is the catalogue's own SQL for the member Editions this reader sees at the
+         * scope's times ({@code MembershipSql.cards}: a query whose rows have a {@code card_id} column), built by Sūci from ids, paths and
+         * instants only, never from request text; only the catalogue's provider reads it, and every other store is given the graphs it
+         * expands to. Null when the Shelf can have no member for this reader: the scope then admits no graph.
+         */
+        record Shelf(UUID id, Integer version, String memberCards) {
+            public Shelf {
+                if (id == null) {
+                    throw unscoped("a Shelf selector names a Shelf");
+                }
+                if (memberCards != null && memberCards.isBlank()) {
+                    memberCards = null;
+                }
+            }
+
+            /** The Shelf's name in a query, {@code urn:focus:<shelfId>}: it resolves to this selector and is never a stored graph. */
+            public Term.Iri iri() {
+                return new Term.Iri(FOCUS + id);
+            }
+
+            /** The prefix of a Shelf's name. */
+            public static final String FOCUS = "urn:focus:";
         }
     }
 

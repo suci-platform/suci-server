@@ -105,6 +105,22 @@ public record NodeScope(boolean all, List<CallNumber> allowed, List<CallNumber> 
         return sb.append(")").toString();
     }
 
+    /**
+     * Whether a node on an ltree column can have anything of this scope at or below it: it is inside the scope ({@link #sql}), or it is above
+     * one of the allowed subtrees. A node under a denial, or in no allowed subtree, cannot: a read that joins what lies below a node skips such
+     * a node with this test alone, so what a hidden subtree holds is never walked.
+     */
+    public String reaches(String column) {
+        if (all) {
+            return "TRUE";
+        }
+        List<CallNumber> live = live();
+        if (live.isEmpty()) {
+            return "FALSE";
+        }
+        return "(" + sql(column) + " OR " + column + " @> ARRAY[" + String.join(", ", live.stream().map(a -> lit(a.ltree())).toList()) + "]::ltree[])";
+    }
+
     private static String range(String column, String low, String high) {
         return "(" + column + " >= " + low + " AND " + column + " < " + high + ")";
     }

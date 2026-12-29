@@ -33,7 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class GraphController {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Set<String> FIELDS = Set.of("query", "validAt", "knownAt", "under", "graphs", "kg", "limit", "timeoutMs");
+    private static final Set<String> FIELDS = Set.of("query", "validAt", "knownAt", "under", "graphs", "kg", "limit", "timeoutMs", "shelf");
 
     private final GraphQueries queries;
     private final Entitlements entitlements;
@@ -71,7 +71,11 @@ public class GraphController {
         }
         int limit = integer(b, "limit", GraphQueries.DEFAULT_LIMIT, GraphQueries.MAX_LIMIT);
         int timeoutMs = integer(b, "timeoutMs", GraphQueries.DEFAULT_TIMEOUT_MS, GraphQueries.MAX_TIMEOUT_MS);
-        GraphQueries.Graphs graphs = GraphQueries.Graphs.parse(text(b, "graphs"));
+        // graphs names the tiers, or a Shelf as urn:focus:<shelfId> (S13 Tier C), which reads every tier of its members
+        String graphsText = text(b, "graphs");
+        boolean focus = graphsText != null && graphsText.startsWith(com.ash.suci.graph.spi.GraphScope.Rule.Shelf.FOCUS);
+        GraphQueries.Graphs graphs = focus ? null : GraphQueries.Graphs.parse(graphsText);
+        java.util.UUID shelf = ShelfScopes.one(ShelfScopes.parse("shelf", text(b, "shelf")), focus ? ShelfScopes.parse("graphs", graphsText) : null);
         List<String> kg = new ArrayList<>();
         JsonNode k = b.get("kg");
         if (k != null && !k.isNull()) {
@@ -84,7 +88,7 @@ public class GraphController {
         }
         return queries.query(who, new GraphQueries.Request(q.asText(), GraphQueries.instant("validAt", text(b, "validAt")),
                 GraphQueries.instant("knownAt", text(b, "knownAt")), GraphQueries.callNumber("under", text(b, "under")), graphs,
-                GraphQueries.slugs(kg), limit, timeoutMs, "rest", 0));
+                GraphQueries.slugs(kg), limit, timeoutMs, "rest", 0, shelf));
     }
 
     @GetMapping("/api/v1/graph/node")
