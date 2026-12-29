@@ -15,7 +15,8 @@ import java.util.function.Function;
  * passage may be sent. With no provider named the gateway is off everywhere, whatever the policies say.
  *
  * <pre>
- * llm.providers: local-vllm,bank-azure                 # ',' between names, in order of preference; empty: Tier 3 off
+ * llm.providers: local-vllm,bank-azure                 # ',' between names, in order of preference; none or empty: Tier 3 off
+ *                                                      # (unset: bundled, when this node has the bundled model and its runtime)
  * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI), bundled or stub (tests only)
  * llm.provider.local-vllm.residency: local             # local, bank-cloud or external
  * llm.provider.local-vllm.base-url: http://127.0.0.1:8000/v1
@@ -46,6 +47,8 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
     public static final String BUNDLED = "bundled";
     /** The bundled model unless {@code llm.provider.<name>.model} names another model folder (Sprint 13, owner decision 8). */
     public static final String BUNDLED_MODEL = "phi-4-mini-instruct-q4km";
+    /** {@code llm.providers: none}: no provider, as empty is; written where the bundled default must be turned off explicitly. */
+    public static final String NONE = "none";
 
     /**
      * One configured provider.
@@ -102,11 +105,12 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
         List<Provider> providers = new ArrayList<>();
         for (String name : new LinkedHashSet<>(List.of(opt(get, "providers", "").split(",")))) {
             name = name.strip();
-            if (name.isEmpty()) {
+            if (name.isEmpty() || name.equals(NONE)) {
                 continue;
             }
             String p = "provider." + name + ".";
-            String kind = opt(get, p + "kind", "openai").toLowerCase(Locale.ROOT);
+            // the provider named bundled is the bundled model unless its kind says otherwise, so the default needs no other setting
+            String kind = opt(get, p + "kind", name.equals(BUNDLED) ? BUNDLED : "openai").toLowerCase(Locale.ROOT);
             boolean bundled = kind.equals(BUNDLED);
             providers.add(new Provider(name, kind, Residency.of(opt(get, p + "residency", "local")),
                     opt(get, p + "base-url", null), opt(get, p + "path", "/chat/completions"), opt(get, p + "model", bundled ? BUNDLED_MODEL : null),

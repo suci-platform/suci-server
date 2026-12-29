@@ -1,0 +1,30 @@
+{
+  "manifestVersion" : 1,
+  "model" : "llama-server-v1.2.0-linux-x64",
+  "revision" : "7b923e60af99239b876f33c192b736623ab573cf",
+  "source" : "https://github.com/ggml-org/llama.cpp",
+  "licence" : "MIT",
+  "pieceBytes" : 49000000,
+  "files" : {
+    "LICENSE" : {
+      "size" : 1078,
+      "sha256" : "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    },
+    "PROVENANCE.txt" : {
+      "size" : 986,
+      "sha256" : "bef662f44457e21a9f1603b9106c1cf902918010b44665565bf174921d425b3c"
+    },
+    "THIRD-PARTY.txt" : {
+      "size" : 23002,
+      "sha256" : "155cfa2ac5400f6a083de280bdaa6c037e0c498c776426c1bdd065ca04c9611a"
+    },
+    "llama-runtime.zip" : {
+      "size" : 12316961,
+      "sha256" : "d216e5a1bce89afa44d40836070d0b4695666ba2f319bbfdae6c4b4424673bb8"
+    },
+    "runtime.json" : {
+      "size" : 1473,
+      "sha256" : "abaef0480946734ae0ea09370b2dffb71b259a4e08e9f9f0ed91bcc2a703f238"
+    }
+  }
+}

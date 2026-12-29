@@ -5,6 +5,7 @@
  * {@code OpenAiCompatibleProvider}. Its residency is {@code local}, fixed in code. It reaches the server through
  * {@link com.ash.suci.llm.spi.LlmProviderFactory} and reports through {@link com.ash.suci.llm.spi.LlmStatus}.
  *
- * <p>Foundation skeleton; the lane {@code s13-bundled-llm} fills it.
+ * <p>The model's pieces are joined as the embedder's are ({@code ModelFile}); the runtime package is checked file by file ({@code RuntimePackage});
+ * the child's life is {@code Child}'s. Design: suchi-docs {@code design/Bundled_LLM.md}; build of the runtimes: {@code tools/llama-runtime/}.
  */
 package com.ash.suci.llm.bundled;

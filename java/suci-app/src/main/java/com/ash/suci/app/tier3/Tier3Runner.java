@@ -65,13 +65,46 @@ public final class Tier3Runner {
     private final DocumentText texts;
     private final EditionKeys keys;
     private final Supplier<TransactionalGraphWriter> writer;
+    private final CardLanguages cardLanguages;
+    private final boolean detect;
+
+    /** {@code suci.llm.language.detect}: whether a document that states no language may be found English by {@link com.ash.suci.dock.chunk.LanguageCheck}. */
+    public static final String DETECT = "suci.llm.language.detect";
+
+    /** The languages an APPROVED {@code LLM} card lists (S13): its model's name and lower-case two-letter codes. */
+    public record Languages(String model, List<String> codes) {
+        public Languages {
+            codes = List.copyOf(codes);
+        }
+    }
+
+    /** The languages of the APPROVED card for a model digest, or empty when no card limits them. */
+    @FunctionalInterface
+    public interface CardLanguages {
+        Optional<Languages> of(String modelDigest);
+    }
+
+    /** What every language hold's sentence starts with: how the after-publish job tells it from the policy's refusal. */
+    public static final String LANGUAGE_HOLD = "Tier 3 was not run on this passage: ";
 
     public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer) {
+        this(gateway, dock, texts, keys, writer, digest -> Optional.empty());
+    }
+
+    public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer,
+            CardLanguages cardLanguages) {
+        this(gateway, dock, texts, keys, writer, cardLanguages, true);
+    }
+
+    public Tier3Runner(Gateway gateway, PgDock dock, DocumentText texts, EditionKeys keys, Supplier<TransactionalGraphWriter> writer,
+            CardLanguages cardLanguages, boolean detect) {
+        this.detect = detect;
         this.gateway = gateway;
         this.dock = dock;
         this.texts = texts;
         this.keys = keys;
         this.writer = writer;
+        this.cardLanguages = cardLanguages;
     }
 
     public Gateway gateway() {
@@ -99,11 +132,18 @@ public final class Tier3Runner {
         Sealer sealer = "ENVELOPE".equals(card.protection()) ? Sealer.of(keys.open(card.keyId()).dataKey()) : null;
         List<String> sensitive = sensitive(card.cardId(), text);
         int generation = gateway.calls().nextGeneration(card.cardId());
-        String lang = com.ash.suci.dock.chunk.Chunker.language(text);          // never guessed: unknown unless the front matter says
+        String lang = com.ash.suci.dock.chunk.Chunker.language(text);          // never guessed: unknown unless the front matter says (detection only releases the hold)
         List<int[]> passages = passages(text, gateway.settings().passageChars());
         boolean truncated = passages.size() > gateway.settings().maxPassages();
         if (truncated) {
             passages = passages.subList(0, gateway.settings().maxPassages());
+        }
+        List<int[]> cut = passages;
+        Hold hold = languageHold(card, sealer != null, lang, () -> detectedEnglish(text, cut));
+        String held = hold.sentence();
+        if (held != null) {
+            // before any call: a passage in a language the card does not list is never sent, never run and discarded
+            return new Outcome(Status.POLICY, Optional.empty(), held, generation, passages.size(), truncated, 0, 0, 0, 0, 0, null);
         }
         List<Found> found = new ArrayList<>();
         int calls = 0, replayed = 0, dropped = 0, invalid = 0;
@@ -137,7 +177,7 @@ public final class Tier3Runner {
                 }
             }
         }
-        PgDock.Results written = fresh ? results(card, found, generation) : null;
+        PgDock.Results written = fresh ? results(card, found, generation, hold.detected()) : null;
         UUID ran = lastCall;
         PgDock.Results results = written == null ? null : c -> {
             written.write(c);
@@ -147,6 +187,76 @@ public final class Tier3Runner {
     }
 
     private record Found(JsonNode item, int offset, UUID callId, int generation) {
+    }
+
+    /**
+     * The language hold (S13, rule c): the provider this Edition's passages would go to, chosen as the gateway chooses it, and the languages of
+     * its model's APPROVED card. A passage in a language the card does not list, or in no stated language (never guessed), is held with one
+     * sentence; null when it may run, or when the gateway would refuse it anyway.
+     */
+    String languageHold(PgEditions.Card card, boolean sealed, String lang) {
+        return languageHold(card, sealed, lang, () -> false).sentence();
+    }
+
+    /** A hold's sentence (null: it may run), and whether the detector released it, which the evidence records. */
+    record Hold(String sentence, boolean detected) {
+    }
+
+    /**
+     * As above; for a document that states no language, {@code detected} (only asked then, and only when {@code suci.llm.language.detect} is on)
+     * may release the hold for a card that lists English. A stated language always wins. The gateway is still told {@code und}.
+     */
+    Hold languageHold(PgEditions.Card card, boolean sealed, String lang, java.util.function.BooleanSupplier detected) {
+        var policy = gateway.policies().effective(card.volume());
+        if (!policy.enabled()) {
+            return new Hold(null, false);
+        }
+        LlmGateway.Residency allowed = sealed ? LlmGateway.Residency.LOCAL : policy.policy().maxResidency();
+        Optional<Gateway.Route> route = gateway.routes().stream().filter(r -> r.info().residency().ordinal() <= allowed.ordinal()).findFirst();
+        if (route.isEmpty()) {
+            return new Hold(null, false);
+        }
+        Optional<Languages> limits = cardLanguages.of(route.get().info().modelDigest());
+        if (limits.isEmpty() || limits.get().codes().contains(lang)) {
+            return new Hold(null, false);
+        }
+        boolean unstated = lang == null || lang.isBlank() || lang.equals("und");
+        if (unstated && detect && limits.get().codes().contains("en") && detected.getAsBoolean()) {
+            return new Hold(null, true);
+        }
+        return new Hold(languageSentence(limits.get(), lang), false);
+    }
+
+    /** Every passage English by {@link com.ash.suci.dock.chunk.LanguageCheck}: a short one by the whole document's verdict. One that is not holds all. */
+    static boolean detectedEnglish(String text, List<int[]> passages) {
+        var document = com.ash.suci.dock.chunk.LanguageCheck.ofDocument(text);
+        int body = com.ash.suci.dock.chunk.Chunker.bodyStart(text);     // the front matter's keys are English whatever the body's language
+        for (int[] p : passages) {
+            if (p[1] <= body) {
+                continue;
+            }
+            String passage = text.substring(Math.max(p[0], body), p[1]);
+            if (!passage.isBlank() && !com.ash.suci.dock.chunk.LanguageCheck.english(passage, document)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static String languageSentence(Languages limits, String lang) {
+        List<String> names = limits.codes().stream().map(Tier3Runner::languageName).toList();
+        String approved = names.size() == 1 ? names.getFirst()
+                : String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.getLast();
+        String which = lang == null || lang.isBlank() || lang.equals("und") ? "this document does not state its language"
+                : "this passage is in " + languageName(lang);
+        // the card names the model folder (phi-4-mini-instruct-q4km); the sentence names the model, without its quantisation
+        String model = limits.model().replaceFirst("-(q\\d\\w*|bf16|f16|f32)$", "");
+        return LANGUAGE_HOLD + "the language model " + model + " is approved for " + approved + " only, and " + which + ".";
+    }
+
+    private static String languageName(String code) {
+        String name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH);
+        return name.isBlank() || name.equalsIgnoreCase(code) ? code : name;
     }
 
     /** The texts a provider that is not local must not see: Tier 1 identifiers and Tier 2 PERSON mentions, as the document writes them. */
@@ -194,7 +304,7 @@ public final class Tier3Runner {
     }
 
     /** The rows and the slice of one new generation, written in the caller's transaction. */
-    private PgDock.Results results(PgEditions.Card card, List<Found> found, int generation) {
+    private PgDock.Results results(PgEditions.Card card, List<Found> found, int generation, boolean detected) {
         return c -> {
             int ext = next(c, "extractions", card.cardId()), fact = next(c, "facts", card.cardId());
             Term.Iri g = new Term.Iri("urn:kg:tier3/" + card.cardId());
@@ -217,6 +327,10 @@ public final class Tier3Runner {
                     value.put("concept", x.concept());
                     value.put("asOf", x.asOf() == null ? null : x.asOf().toString());
                     value.put("callId", f.callId().toString());
+                    if (detected) {
+                        value.put("langSource", "detected");       // the hold was released by the detector, not by the front matter
+                        value.put("langDetector", com.ash.suci.dock.chunk.LanguageCheck.VERSION);
+                    }
                     value.put("generation", generation);
                     pe.setObject(1, card.cardId());
                     pe.setInt(2, ext++);

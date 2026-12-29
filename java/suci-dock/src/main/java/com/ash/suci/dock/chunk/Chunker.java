@@ -248,7 +248,7 @@ public final class Chunker {
     // ------------------------------------------------------------------------------------------------------------------------------- lines
 
     /** Where the front matter ends, by Tier 1's rule; 0 when there is none, or it is never closed. */
-    static int bodyStart(String text) {
+    public static int bodyStart(String text) {
         if (!(text.startsWith("---\n") || text.startsWith("---\r\n"))) {
             return 0;
         }

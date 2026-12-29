@@ -51,7 +51,8 @@ class ModelGateServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-gate";
     static final String RISK = "ou=Risk,o=Bank", ON = "ou=On," + RISK, VOLUME = "cn=Held," + ON, LLM_SHA = "9".repeat(64);
-    static final String DOC = "# Facility\n\nDeutsche Bank AG, Frankfurt, capped the facility at EUR 5,000,000.\n";
+    // in English by its front matter: the LLM card lists English, and Tier 3 holds a document that states no language (S13)
+    static final String DOC = "---\nlang: en\n---\n# Facility\n\nDeutsche Bank AG, Frankfurt, capped the facility at EUR 5,000,000.\n";
     static String admin, name, url, user, pw;
     static Path testHome;
     static FakeExtractServer worker;

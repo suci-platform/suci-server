@@ -21,6 +21,12 @@ How much machine Sūci needs. The figures come from the benchmarks recorded in [
 | 3M | about 9 GB |
 | 10M | about 30 GB |
 
+## The bundled language model (S13)
+
+- **Memory:** about 3.5 GB while it runs (estimate), on top of everything above; it is started only on a Tier 3 call and stopped after 30 idle minutes. The server refuses to start it below 8 GB of total memory or about 4.2 GB available.
+- **Threads:** the child takes half the cores, 2 to 12 (`suci.llm.bundled.threads`), beside in-server embedding's quarter of the cores for passages and 2 for questions. On a machine of 8 cores or fewer the three add up to more than the machine: lower `suci.llm.bundled.threads` or `suci.search.embed.passage-threads`.
+- **Disk:** 2.5 GB for the joined model under `<suci.home>/cache/models` and about 15 MB for the unpacked runtime, besides the 2.5 GB of pieces in the models folder.
+
 ## Disk
 
 - About 7 GB of database per 1M passages (67 GB at 10M), plus room for upkeep: building an HNSW index or a `CLUSTER` needs about the size of the table again.

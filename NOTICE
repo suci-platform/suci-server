@@ -133,3 +133,18 @@ models/multilingual-e5-small/LICENSE.
 
 Its vocabulary and tokenizer (tokenizer.json) derive from XLM-RoBERTa. Sūci's tokenizer (com.ash.suci.embed.E5Tokenizer) is written from
 the format of that file; no code of HuggingFace tokenizers or SentencePiece is copied into it.
+
+------------------------------------------------------------------------------------------------------------------------------------
+phi-4-mini-instruct, Q4_K_M (in the suci-models repository; pinned in models/phi-4-mini-instruct-q4km), under the MIT License
+Copyright (c) Microsoft Corporation. Source: https://huggingface.co/microsoft/Phi-4-mini-instruct, revision
+cfbefacb99257ffa30c83adab238a50856ac3083. The GGUF file is Sūci's conversion of the publisher's weights (llama.cpp v1.2.0
+convert_hf_to_gguf.py, then llama-quantize Q4_K_M; SHA-256 791720016e014bea62ad5ede224d8fc7dab0ea473051c222ea14af108a55924e), checked in cut
+into pieces. The full licence text is in models/phi-4-mini-instruct-q4km/LICENSE; the source hashes are in PROVENANCE.txt beside the pieces.
+
+------------------------------------------------------------------------------------------------------------------------------------
+llama.cpp (llama-server and ggml) v1.2.0, commit 7b923e60af99239b876f33c192b736623ab573cf, under the MIT License
+Copyright (c) 2023-2026 The ggml authors. Shipped as a separate executable in the suci-models repository
+(runtime/llama-server-v1.2.0/<platform>/llama-runtime.zip) and run by the server as a child process. It includes cpp-httplib (MIT,
+Copyright (c) Yuji Hirose), nlohmann/json (MIT, Copyright (c) Niels Lohmann), Wuffs (Apache-2.0 or MIT, Copyright The Wuffs Authors),
+xxHash (BSD 2-Clause, Copyright (c) Yann Collet), and other small headers under MIT, public-domain or Unlicense terms; their full texts are in
+THIRD-PARTY.txt beside each runtime package, taken from the llama.cpp source tree at that commit.
