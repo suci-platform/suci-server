@@ -148,7 +148,9 @@ public class SearchModelsController {
             } catch (RuntimeException e) {
                 throw new SuciException(ErrorCode.BAD_REQUEST, "Name a Directory node by its Call Number.");
             }
-            if (!stacks.exists(at) || !authority.reachable(who, List.of(at)).contains(at)) {
+            // both read before either is tested (s15-models review L9): a missing node and a hidden one take the same work
+            boolean exists = stacks.exists(at), reachable = authority.reachable(who, List.of(at)).contains(at);
+            if (!exists || !reachable) {
                 throw new SuciException(ErrorCode.NOT_FOUND, "There is no node " + at + ".");
             }
             if (!authority.holds(who, LlmGateway.MANAGE, at)) {
