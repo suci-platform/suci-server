@@ -60,7 +60,8 @@ public final class OnnxEmbedder implements Embedder {
 
     private final EmbedLanes lanes;
     private final Duration patience;
-    private volatile Loaded loaded;
+    /** Set once by the load, taken once by {@link #close}: whichever of the two sees the other closes the session, never both. */
+    private final java.util.concurrent.atomic.AtomicReference<Loaded> loaded = new java.util.concurrent.atomic.AtomicReference<>();
     private volatile String failure;
     private volatile boolean closed;
 
@@ -131,7 +132,14 @@ public final class OnnxEmbedder implements Embedder {
                 session.close();
                 return;
             }
-            loaded = new Loaded(session, tok, dims, facts);
+            Loaded mine = new Loaded(session, tok, dims, facts);
+            loaded.set(mine);
+            // close() may have run between the check above and the set: it found nothing to close, so the load closes what it made, once
+            // the lanes have ended (a call may have picked the model up in between)
+            if (closed && loaded.compareAndSet(mine, null)) {
+                closeAfter(lanes, CLOSE_WAIT, session);
+                return;
+            }
             outcome.loaded(facts, ready, (System.nanoTime() - t0) / 1_000_000);
         } catch (ModelPieces.Failure e) {
             fail(outcome, pin, e.getMessage(), e);
@@ -161,7 +169,7 @@ public final class OnnxEmbedder implements Embedder {
     }
 
     public boolean ready() {
-        return loaded != null;
+        return loaded.get() != null;
     }
 
     public EmbedLanes lanes() {
@@ -175,7 +183,7 @@ public final class OnnxEmbedder implements Embedder {
 
     @Override
     public Answer embed(List<Text> texts, Kind kind, String modelSha256, int dimensions) {
-        Loaded l = loaded;
+        Loaded l = loaded.get();
         if (l == null) {
             throw new Unavailable(failure != null ? failure : closed ? "The in-server embedder is closed." : "The embedding model is still loading.");
         }
@@ -212,7 +220,7 @@ public final class OnnxEmbedder implements Embedder {
 
     /** Token ids of a text that already has its prefix (for the parity test). */
     public E5Tokenizer.Encoding tokens(String prefixed) {
-        Loaded l = loaded;
+        Loaded l = loaded.get();
         if (l == null) {
             throw new Unavailable(failure != null ? failure : "The embedding model is still loading.");
         }
@@ -304,8 +312,7 @@ public final class OnnxEmbedder implements Embedder {
     @Override
     public void close() {
         closed = true;
-        Loaded l = loaded;
-        loaded = null;
+        Loaded l = loaded.getAndSet(null);
         closeAfter(lanes, CLOSE_WAIT, l == null ? null : l.session());
     }
 

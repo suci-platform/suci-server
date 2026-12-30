@@ -231,6 +231,11 @@ public final class PgShelves {
     /** Makes a Shelf or a Study Table, owned by the caller. A rule writes a PENDING version and its backfill in the same transaction. */
     public ShelfView create(Viewer v, Draft d) {
         return write(v, "shelf.create", null, c -> {
+            if (d.rule() != null) {
+                // first, before the shelves row's key-share lock on its home: a node move holds the roots' lock exclusive and then waits
+                // for that row, so taking the lock after the insert would deadlock against a moving Wing
+                rootsShared(c);
+            }
             if (v.holdsNothing()) {
                 throw ShelfException.forbidden("This agent has nobody answerable for it, so it may make nothing.");
             }
@@ -715,6 +720,10 @@ public final class PgShelves {
             throw new IllegalStateException("There is no shelf " + id + ".");
         }
         Version cur = current(c, id);
+        if (cur.rule() != null) {
+            // before the shelves and shelf_members inserts take key-share locks on the home and the member nodes (see create)
+            rootsShared(c);
+        }
         UUID homeId;
         try (PreparedStatement ps = c.prepareStatement("SELECT node_id FROM library_nodes WHERE ltree_path = ?::ltree AND node_type IN ('LIBRARY', 'WING')")) {
             ps.setString(1, home.ltree());
@@ -786,7 +795,11 @@ public final class PgShelves {
      * it do. An expired or retired Shelf is seen by nobody now.
      */
     private boolean visibleNow(Connection c, Viewer v, Shelf s) throws SQLException {
-        if (v.holdsNothing() || !live(c, s.id())) {
+        if (v.holdsNothing()) {
+            return false;
+        }
+        if (!live(c, s.id())) {
+            share(c, s.id(), v.principal());       // the reads of a live hidden Shelf and of a missing id: "was once a Shelf" takes no fewer steps
             return false;
         }
         if (s.kind().equals("SHELF") && s.home() != null && v.read().covers(s.home())) {
@@ -825,6 +838,9 @@ public final class PgShelves {
         }
         boolean keeps = (!v.agent() && s.owner().equals(v.principal())) || (v.auditor() && !v.agent());
         if (!keeps || !knownAt.isBefore(Instant.now())) {
+            // the remaining reads of a missing id (live, share), so a retired or expired Shelf answers in the same steps
+            live(c, id);
+            share(c, id, v.principal());
             throw ShelfException.noShelf(id);
         }
         return s;
@@ -1148,9 +1164,7 @@ public final class PgShelves {
         }
         // shared with every other rule, exclusive against a node move (PgStacks.move): the paths read below are the ones a move running now
         // leaves, or the move sees these rows and moves them
-        try (PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock_shared(hashtext('suci.shelf-roots'))")) {
-            ps.execute();
-        }
+        rootsShared(c);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_rule_roots (shelf_id, version, root_node_id, root_path) "
                 + "SELECT ?, ?, node_id, ltree_path FROM library_nodes WHERE node_id = ANY (?::uuid[])")) {
             ps.setObject(1, id);
@@ -1171,6 +1185,16 @@ public final class PgShelves {
             ps.setString(3, id.toString());
             ps.setInt(4, version);
             ps.executeUpdate();
+        }
+    }
+
+    /**
+     * The rule roots' lock, shared (PgStacks.move takes it exclusive before it changes a path). Taken before the transaction takes any
+     * key-share lock on a library_nodes row; taking it again later in the same transaction is harmless.
+     */
+    private static void rootsShared(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock_shared(hashtext('suci.shelf-roots'))")) {
+            ps.execute();
         }
     }
 

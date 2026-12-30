@@ -283,9 +283,11 @@ public final class Chunker {
         java.util.Map<String, String> m = new java.util.HashMap<>();
         for (String two : java.util.Locale.getISOLanguages()) {
             try {
-                String three = java.util.Locale.of(two).getISO3Language();
+                java.util.Locale l = java.util.Locale.of(two);
+                String three = l.getISO3Language();
                 if (three.length() == 3) {
-                    m.putIfAbsent(three, two);
+                    // the current code, whichever spelling the JDK lists first (ji and yi, iw and he, in and id)
+                    m.putIfAbsent(three, l.getLanguage());
                 }
             } catch (java.util.MissingResourceException e) {
                 // a language with no three-letter code: nothing to map

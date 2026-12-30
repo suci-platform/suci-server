@@ -340,6 +340,7 @@ then switched on in one step; new Editions are matched after publication by the 
 | `suci.shelves.backfill-millis` | `2000` | How often a node looks for a backfill to run |
 | `suci.shelves.expire-seconds` | `30` | How often a node runs the Study Table expiries that are due |
 | `suci.shelves.expire-sweep-seconds` | `300` | How often a node expires every due Study Table, queued or not |
+| `suci.shelves.recompile-seconds` | `30` | How often a node tries again the rule recompiles that failed when an ontology Edition was matched (`shelf.recompile` rows; 10 attempts, a minute apart) |
 
 ## The Shelves API (Sprint 13)
 

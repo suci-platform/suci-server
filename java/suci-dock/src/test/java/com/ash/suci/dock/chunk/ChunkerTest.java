@@ -41,6 +41,9 @@ class ChunkerTest {
         assertEquals("de", Chunker.language("---\nlanguage: GER-DE\n---\n"));
         assertEquals("fil", Chunker.language("---\nlang: fil\n---\n"), "no two-letter code: kept as it is");
         assertEquals("und", Chunker.language("---\nlang: und\n---\n"));
+        assertEquals("yi", Chunker.language("---\nlang: yid\n---\n"), "the current code, never the old ji");
+        assertEquals("he", Chunker.language("---\nlang: heb\n---\n"));
+        assertEquals("id", Chunker.language("---\nlang: ind\n---\n"));
     }
 
     @Test

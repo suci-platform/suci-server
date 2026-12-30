@@ -376,6 +376,14 @@ class PgShelvesTest {
         assertEquals(n.steps(() -> counted.get(olga(), hidden)), n.steps(() -> counted.get(olga(), missing)), "get, as before");
         assertEquals(refused(() -> shelves.resolve(olga(), hidden, now, now)).getMessage().replace(hidden.toString(), "X"),
                 refused(() -> shelves.resolve(olga(), missing, now, now)).getMessage().replace(missing.toString(), "X"));
+        // a retired Shelf the reader may not see: "was once a Shelf" takes the steps of "never was"
+        UUID retired = shelf(cara(), "SHELF", RISK, "STATIC", null);
+        shelves.retire(cara(), retired);
+        assertEquals(n.steps(() -> counted.members(olga(), retired, null, null, null, 10)), n.steps(() -> counted.members(olga(), missing, null, null, null, 10)),
+                "members: the same reads for a retired hidden Shelf and a missing one");
+        assertEquals(n.steps(() -> counted.resolve(olga(), retired, now, now)), n.steps(() -> counted.resolve(olga(), missing, now, now)),
+                "resolve: the same reads for a retired hidden Shelf");
+        assertEquals(n.steps(() -> counted.get(olga(), retired)), n.steps(() -> counted.get(olga(), missing)), "get: the same reads for a retired hidden Shelf");
     }
 
     @Test

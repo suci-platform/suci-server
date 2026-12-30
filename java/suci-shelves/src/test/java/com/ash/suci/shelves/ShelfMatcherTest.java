@@ -79,7 +79,11 @@ class ShelfMatcherTest {
     }
 
     static UUID dynamic(String rule) {
-        return shelves.create(cara(), new PgShelves.Draft("SHELF", RISK, "S " + UUID.randomUUID(), null, "DYNAMIC", rule, null)).id();
+        return dynamic(rule, RISK);
+    }
+
+    static UUID dynamic(String rule, CallNumber home) {
+        return shelves.create(cara(), new PgShelves.Draft("SHELF", home, "S " + UUID.randomUUID(), null, "DYNAMIC", rule, null)).id();
     }
 
     static void backfill() {
@@ -269,52 +273,109 @@ class ShelfMatcherTest {
 
     @Test
     void aRuleMadeWhileItsUnderMovesFollowsTheMoveInBothOrders() throws Exception {
+        moveAgainstRule(false, 100);
+    }
+
+    @Test
+    void aRuleHomedAtAMovingWingNeverDeadlocksTheMoveInBothOrders() throws Exception {
+        moveAgainstRule(true, 100);
+    }
+
+    /**
+     * A node move and a rule under it, {@code runs} times, the two orders alternating. With {@code wingHome} the Shelf is homed at a Wing
+     * the move carries (its shelves row takes a key-share lock on that Wing's row, which the move updates). Moves stay inside Risk, so Cara
+     * may name both places. The move first: the rule names the new paths, which it can only find if it waits for the move before it reads
+     * anything. The rule first: it names the old paths, and its roots follow the move. Neither may end in a deadlock (40P01).
+     */
+    private static void moveAgainstRule(boolean wingHome, int runs) throws Exception {
         com.ash.suci.persistence.PgStacks stacks = new com.ash.suci.persistence.PgStacks(db.ds);
-        for (int i = 0; i < 100; i++) {
+        PgDirectory dir = new PgDirectory(db.ds);
+        for (int i = 0; i < runs; i++) {
             boolean moveFirst = i % 2 == 0;
             String tag = "X" + UUID.randomUUID().toString().substring(0, 8);
-            CallNumber x = RISK.child("ou", tag), vol = x.child("cn", "D"), to = ShelfWorld.OPS.child("ou", tag);
-            PgDirectory dir = new PgDirectory(db.ds);
+            CallNumber dest = RISK.child("ou", "T" + tag);
+            dir.add(dest, NodeType.WING, "T" + tag);
+            // what moves (a Stack, or a Wing holding it) from where to where
+            CallNumber moving, movedTo, x, xAfter;
+            if (wingHome) {
+                moving = RISK.child("ou", "W" + tag);
+                dir.add(moving, NodeType.WING, "W" + tag);
+                x = moving.child("ou", tag);
+                movedTo = dest.child("ou", "W" + tag);
+                xAfter = movedTo.child("ou", tag);
+            } else {
+                x = RISK.child("ou", tag);
+                moving = x;
+                movedTo = dest.child("ou", tag);
+                xAfter = movedTo;
+            }
             dir.add(x, NodeType.STACK, tag);
+            CallNumber vol = x.child("cn", "D");
             dir.add(vol, NodeType.VOLUME, "Doc");
             UUID volId = w.nodeId(vol), xId = w.nodeId(x);
             UUID card = w.published(vol, 1, "{\"t\":\"policy\"}");
-            String rule = "{\"and\":[{\"under\":[\"" + x + "\"]},{\"meta\":{\"source\":\"collected\",\"key\":\"t\",\"op\":\"eq\",\"value\":\"policy\"}}]}";
+            CallNumber under = moveFirst ? xAfter : x;
+            CallNumber home = !wingHome ? RISK : moveFirst ? movedTo : moving;
+            String rule = "{\"and\":[{\"under\":[\"" + under + "\"]},{\"meta\":{\"source\":\"collected\",\"key\":\"t\",\"op\":\"eq\",\"value\":\"policy\"}}]}";
             java.util.concurrent.CompletableFuture<UUID> made;
             java.util.concurrent.CompletableFuture<?> moved;
             try (java.sql.Connection gate = db.ds.getConnection()) {
                 gate.setAutoCommit(false);
                 try (java.sql.Statement st = gate.createStatement()) {
                     if (moveFirst) {
-                        // the move takes the roots' lock, then stops at the Volume's row; the rule then waits for the move
+                        // the move takes the roots' lock, changes the rows above the Volume, then stops at the Volume's row
                         st.execute("SELECT 1 FROM library_nodes WHERE node_id = '" + volId + "' FOR UPDATE");
+                    } else if (wingHome) {
+                        // the rule stops right after its shelves row (a key-share lock on the Wing), at its first version's insert
+                        st.execute("LOCK TABLE shelf_versions IN EXCLUSIVE MODE");
                     } else {
-                        // the rule writes its roots under the shared lock, then stops reading catalog_cards; the move then waits for the rule
+                        // the rule writes its roots under the shared lock, then stops reading catalog_cards
                         st.execute("LOCK TABLE catalog_cards IN ACCESS EXCLUSIVE MODE");
                     }
                 }
                 if (moveFirst) {
-                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(x, to, "cara"));
+                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(moving, movedTo, "cara"));
                     untilWaiting(1);
-                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule));
+                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule, home));
                 } else {
-                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule));
+                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule, home));
                     untilWaiting(1);
-                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(x, to, "cara"));
+                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(moving, movedTo, "cara"));
                 }
                 untilWaiting(2);
                 gate.commit();
             }
-            moved.get(30, java.util.concurrent.TimeUnit.SECONDS);
-            UUID id = made.get(30, java.util.concurrent.TimeUnit.SECONDS);
-            String order = moveFirst ? "move first, run " + i : "rule first, run " + i;
+            String order = (moveFirst ? "move first" : "rule first") + (wingHome ? ", homed at the moving Wing" : "") + ", run " + i;
+            UUID id;
+            try {
+                moved.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                id = made.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw new AssertionError("the move or the rule failed (" + sqlState(e) + "): " + order, e);
+            }
             assertEquals(1, w.count("SELECT count(*) FROM shelf_rule_roots r JOIN library_nodes n ON n.node_id = r.root_node_id WHERE r.shelf_id = '" + id
                     + "' AND r.root_node_id = '" + xId + "' AND r.root_path = n.ltree_path"), "the root is at the node's new path: " + order);
-            assertEquals(1, w.count("SELECT count(*) FROM work_queue WHERE kind = 'shelf.rematch' AND payload->>'nodeId' = '" + xId + "'"),
+            assertEquals(1, w.count("SELECT count(*) FROM library_nodes WHERE node_id = '" + xId + "' AND ltree_path = '" + xAfter.ltree() + "'::ltree"),
+                    "the node moved: " + order);
+            if (wingHome) {
+                assertEquals(1, w.count("SELECT count(*) FROM shelves WHERE shelf_id = '" + id + "' AND home_node_id = '" + w.nodeId(movedTo) + "'"),
+                        "the Shelf's home is the moved Wing: " + order);
+            }
+            assertEquals(1, w.count("SELECT count(*) FROM work_queue WHERE kind = 'shelf.rematch' AND payload->>'nodeId' = '" + w.nodeId(movedTo) + "'"),
                     "the rematch row is always written: " + order);
             backfill();
             matcher.runOnce();
             assertTrue(matched(id, card), "every document under the node is matched: " + order);
         }
+    }
+
+    /** The SQLState under a failure, or "no SQLState". */
+    private static String sqlState(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException q && q.getSQLState() != null) {
+                return q.getSQLState();
+            }
+        }
+        return "no SQLState";
     }
 }
