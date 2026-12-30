@@ -88,7 +88,7 @@ class ShelvesApiServerTest {
             dir.add(CREDIT.child("cn", "A"), NodeType.VOLUME, "A");
             PgAccessControl ac = new PgAccessControl(ds);
             Instant before = Instant.now().minusSeconds(60);
-            for (String[] p : List.of(new String[] {"cara", "curator"}, new String[] {"cleo", "curator"}, new String[] {"kurt", "curator"}, new String[] {"rita", "reader"},
+            for (String[] p : List.of(new String[] {"cara", "curator"}, new String[] {"cleo", "curator"}, new String[] {"rita", "reader"},
                     new String[] {"rolf", "reader"})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 ac.assignRole(p[0], p[1], BANK, before, "setup");
@@ -103,7 +103,16 @@ class ShelvesApiServerTest {
                 ac.grant(new AclEntry(null, BANK, who, who.startsWith("c") ? Permission.CURATE : Permission.READ, Effect.ALLOW, before, null, "setup",
                         "test"));
             }
-            // kurt holds shelf.share and shelf.create across the Bank but curates Risk only
+            // kurt holds shelf.share and shelf.create across the Bank but curates Risk only. The curator role carries content.curate (and so a
+            // CURATE Library Card over its subtree), so kurt's role over the Bank is one with the two Shelf rights and nothing else
+            try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+                st.execute("INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES ('shelf-steward', 'Shelf steward', 'NODE', "
+                        + "FALSE, 'Makes and shares Shelves, curates nothing')");
+                st.execute("INSERT INTO role_permissions VALUES ('shelf-steward', 'content.read'), ('shelf-steward', 'shelf.create'), "
+                        + "('shelf-steward', 'shelf.share')");
+            }
+            ac.addPrincipal("kurt", PrincipalKind.USER, "kurt");
+            ac.assignRole("kurt", "shelf-steward", BANK, before, "setup");
             ac.grant(new AclEntry(null, BANK, "kurt", Permission.READ, Effect.ALLOW, before, null, "setup", "test"));
             ac.grant(new AclEntry(null, RISK, "kurt", Permission.CURATE, Effect.ALLOW, before, null, "setup", "test"));
         }
