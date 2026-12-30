@@ -66,5 +66,10 @@ public final class Subjects {
         Hits search(Reader reader, String query, String under, Instant validAt, int k) throws Exception;
 
         String describe();
+
+        /** What the report records about how the questions were searched, under {@code search}; empty records nothing. */
+        default java.util.Map<String, Object> facts() {
+            return java.util.Map.of();
+        }
     }
 }

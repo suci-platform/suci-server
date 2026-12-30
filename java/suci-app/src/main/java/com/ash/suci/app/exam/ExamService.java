@@ -2,6 +2,7 @@
 package com.ash.suci.app.exam;
 
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.search.EmbedSettings;
 import com.ash.suci.app.search.LibrarySearch;
 import com.ash.suci.app.tier2.Tier2Client;
 import com.ash.suci.app.tier2.Tier2Extractor;
@@ -56,9 +57,12 @@ public class ExamService {
     private final LibrarySearch search;
     private final SigningKey signer;
     private final PgAudit audit;
+    private final EmbedSettings embed;
 
     public ExamService(ExamRuns runs, ExamSettings settings, ExamLibrary library, Tier1 tier1, ObjectProvider<Tier2Client> tier2, Tier2Settings tier2Settings,
-            Gateway gateway, LibrarySearch search, SigningKey signer, PgAudit audit) {
+            Gateway gateway, LibrarySearch search, SigningKey signer, PgAudit audit,
+            EmbedSettings embed) {
+        this.embed = embed;
         this.runs = runs;
         this.settings = settings;
         this.library = library;
@@ -189,7 +193,21 @@ public class ExamService {
 
     private Subjects.Searcher searcher() {
         String root = library.root().toString();
+        String embedding = embed.inServer() ? "in-server" : embed.worker() ? "worker" : "off";
         return new Subjects.Searcher() {
+            private int asked, byMeaning;
+            private String model;
+
+            @Override
+            public Map<String, Object> facts() {
+                Map<String, Object> m = new java.util.TreeMap<>();
+                m.put("embedding", embedding);
+                m.put("model", model == null ? "none" : model);
+                m.put("questions", asked);
+                m.put("byMeaning", byMeaning);
+                return m;
+            }
+
             @Override
             public Subjects.Hits search(Subjects.Reader reader, String query, String under, Instant validAt, int k) {
                 ObjectNode body = JSON.createObjectNode();
@@ -210,6 +228,13 @@ public class ExamService {
                         return new Subjects.Hits(List.of(), false);       // nothing there for this reader
                     }
                     throw e;
+                }
+                if (reader == Subjects.Reader.EXAM) {
+                    asked++;
+                    if (answer.get("embedModel") != null) {
+                        byMeaning++;
+                        model = String.valueOf(answer.get("embedModel"));
+                    }
                 }
                 Set<String> docs = new LinkedHashSet<>();
                 List<?> hits = (List<?>) answer.get("hits");

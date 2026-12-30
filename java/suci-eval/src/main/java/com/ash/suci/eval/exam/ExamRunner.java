@@ -285,6 +285,9 @@ public final class ExamRunner {
         }
         Map<String, Object> body = body(exam, corpus, ctx, searcher.describe());
         body.put("leakage", leakage);
+        if (!searcher.facts().isEmpty()) {
+            body.put("search", searcher.facts());
+        }
         if (!perItem.isEmpty()) {
             body.put("questions", perItem);
         }

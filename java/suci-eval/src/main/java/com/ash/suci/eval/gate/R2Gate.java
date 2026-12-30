@@ -29,7 +29,7 @@ import java.util.UUID;
  * exam's purpose ({@value ExamReport#PURPOSE}), so {@code suci-eval exam verify --report report.json --signature report.sig.json} checks it.
  *
  * <pre>
- *   R2Gate --out DIR --repo DIR --bench-dir DIR [--leakage-dir DIR] [--parts DIR] [--conformance DIR] [--key-file FILE] [--commit SHA]
+ *   R2Gate --out DIR --repo DIR [--exam-evidence DIR] [--search-tests DIR] [--leakage-dir DIR] [--parts DIR] [--conformance DIR] [--key-file FILE] [--commit SHA]
  *          [--min-feed-positions 1000000] [--maven-verify X] [--console-pytest X] [--ml-pytest X] [--testdata-pytest X]
  *          [--db-urls URL,URL] [--db-user U] [--db-password P] [--s3-endpoint URL] [--s3-key K] [--s3-secret S] [--volumes FILE]
  * </pre>
@@ -40,10 +40,10 @@ import java.util.UUID;
 public final class R2Gate {
 
     /** What the gate holds a release to, hashed into the report as the exam's own SHA-256: a change to a rule is a new gate. */
-    static final String RULES = "r2-gate/1: S12 contract section 6 as amended (search gated at 10k); held classes " + GateChecks.HELD + " under "
-            + GateChecks.P95_MS + " ms p95 or named in LIMITS; recall@10 >= " + GateChecks.RECALL + "; late lanes < " + GateChecks.LATE + "; as of < "
-            + GateChecks.AS_OF_P95_MS + " ms up to the cap; feed over " + GateChecks.FEED_POSITIONS + " positions; suites " + GateChecks.CONFORMANCE
-            + "; builds " + GateChecks.BUILDS.keySet() + "; every item blocking";
+    static final String RULES = "r2-gate/3: S12 contract, \"R2 gate without benches\": no bench is read; search by the signed search exam on in-server "
+            + "embeddings, recall@10 >= " + GateChecks.RECALL + " of the index route and 8 searches at once by test, the leakage gate, as of and the limits by "
+            + "test, five deferred lines and no claim past the evidence; feed over " + GateChecks.FEED_POSITIONS + " positions; suites "
+            + GateChecks.CONFORMANCE + "; builds " + GateChecks.BUILDS.keySet() + "; timed figures deferred; every item blocking";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -102,11 +102,13 @@ public final class R2Gate {
         Path parts = path(o, "parts") != null ? path(o, "parts") : dir.resolve("parts");
         Path leakage = path(o, "leakage-dir") != null ? path(o, "leakage-dir") : dir.resolve("leakage");
         Path conformance = path(o, "conformance") != null ? path(o, "conformance") : dir.resolve("conformance");
+        Path searchTests = path(o, "search-tests") != null ? path(o, "search-tests") : dir.resolve("search");
+        Path evidence = path(o, "exam-evidence");
         long minFeed = Long.parseLong(o.getOrDefault("min-feed-positions", String.valueOf(GateChecks.FEED_POSITIONS)));
 
         List<GateChecks.Item> items = new ArrayList<>();
         items.add(GateChecks.leakage(leakage));
-        items.add(GateChecks.search(path(o, "bench-dir"), repo));
+        items.add(GateChecks.search(evidence, searchTests, repo));
         items.add(GateChecks.determinism(parts.resolve("determinism.json"), schemaSha));
         items.add(GateChecks.feed(parts.resolve("feed.json"), schemaSha, minFeed));
         items.add(GateChecks.conformance(conformance, leakage));
@@ -119,7 +121,7 @@ public final class R2Gate {
         items.add(GateChecks.builds(builds, repo, cleanup));
 
         boolean passed = items.stream().allMatch(GateChecks.Item::passed);
-        Map<String, Object> body = body(items, passed, o, schemaSha, started, inputs(dir, leakage, path(o, "bench-dir"), parts, conformance));
+        Map<String, Object> body = body(items, passed, o, schemaSha, started, inputs(dir, leakage, evidence, searchTests, parts, conformance));
         String canonical = Hashes.canonical(body);
         ExamReport report = new ExamReport(canonical, Hashes.sha256(canonical), markdown(body, items));
         SigningKey key = SigningKeyFile.loadOrCreate(path(o, "key-file") != null ? path(o, "key-file") : dir.resolve("gate-signing.key"));
@@ -138,19 +140,23 @@ public final class R2Gate {
     }
 
     /** Each input file the report was judged on, with its SHA-256, so the report names exactly what it read. */
-    private static Map<String, Object> inputs(Path dir, Path leakage, Path bench, Path parts, Path conformance) throws IOException {
+    private static Map<String, Object> inputs(Path dir, Path leakage, Path evidence, Path searchTests, Path parts, Path conformance) throws IOException {
         Map<String, Object> m = new TreeMap<>();
         List<Path> files = new ArrayList<>();
-        for (Path p : new Path[] {leakage.resolve("leakage-v6.json"), bench == null ? null : bench.resolve("search-bench-1m.json"),
-                bench == null ? null : bench.resolve("search-bench-1m.json.verdict"), parts.resolve("determinism.json"), parts.resolve("feed.json"),
+        for (Path p : new Path[] {leakage.resolve("leakage-v6.json"), parts.resolve("determinism.json"), parts.resolve("feed.json"),
                 parts.resolve("models.json")}) {
-            if (p != null) {
-                files.add(p);
+            files.add(p);
+        }
+        for (Path folder : new Path[] {conformance, searchTests}) {
+            if (Files.isDirectory(folder)) {
+                try (var l = Files.list(folder)) {
+                    files.addAll(l.filter(p -> p.toString().endsWith(".xml")).sorted().toList());
+                }
             }
         }
-        if (Files.isDirectory(conformance)) {
-            try (var l = Files.list(conformance)) {
-                files.addAll(l.filter(p -> p.toString().endsWith(".xml")).sorted().toList());
+        if (evidence != null && Files.isDirectory(evidence)) {
+            try (var l = Files.walk(evidence)) {
+                files.addAll(l.filter(p -> p.getFileName().toString().matches("report(\\.sig)?\\.json")).sorted().toList());
             }
         }
         for (Path p : files) {
