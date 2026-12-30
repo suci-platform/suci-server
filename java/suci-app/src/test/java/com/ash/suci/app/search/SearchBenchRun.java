@@ -73,7 +73,10 @@ import org.postgresql.copy.CopyManager;
  */
 class SearchBenchRun {
 
-    static final int EDITIONS = 100_000, VOLUMES = 80_000, WINGS = 100, STACKS = 10, CLUSTERS = 2_000, PER_WING = CLUSTERS / WINGS, DIM = 384;
+    static final int FULL_EDITIONS = 100_000;
+    /** 100,000 Editions of 80,000 documents; fewer when the first stage holds fewer passages (one each then, and every scope class shrinks). */
+    static int EDITIONS = FULL_EDITIONS, VOLUMES = 80_000;
+    static final int WINGS = 100, STACKS = 10, CLUSTERS = 2_000, PER_WING = CLUSTERS / WINGS, DIM = 384;
     static final int VOCAB = 20_000, TOPIC = 40, LIMIT = 10, PER_EDITION = 3;
     static final String MODEL = "multilingual-e5-small";
     /** A Tier 1 term, so every end-to-end search runs the concept lane too (the corpus's own words name no concept). */
@@ -288,9 +291,14 @@ class SearchBenchRun {
         res.put("vectors", realVectors ? "real: embedded in-server by " + MODEL : "synthetic: points near 2,000 cluster centroids");
         machine = new SearchBenchMachine();
         Guard guard = new Guard(scratch, num("min-free-gb", 40), this::drop);
+        int[] stages = Arrays.stream(opt("stages", "1000000,3000000,10000000").split(",")).mapToInt(Integer::parseInt).toArray();
+        EDITIONS = Math.min(FULL_EDITIONS, stages[0]);
+        VOLUMES = EDITIONS / 5 * 4;
+        if (EDITIONS < 10_000 || EDITIONS % (WINGS * STACKS * 10) != 0 || Arrays.stream(stages).anyMatch(s -> s % EDITIONS != 0)) {
+            throw new IllegalArgumentException("--stages: at least 10000, and each a multiple of the Editions (the first stage, at most 100000)");
+        }
         try {
             setup();
-            int[] stages = Arrays.stream(opt("stages", "1000000,3000000,10000000").split(",")).mapToInt(Integer::parseInt).toArray();
             double budget = num("minutes", 130);
             List<Map<String, Object>> done = new ArrayList<>();
             res.put("stages", done);
@@ -726,7 +734,7 @@ class SearchBenchRun {
             Files.createDirectories(dir);
             this.from = from;
             this.per = to - from;
-            this.file = dir.resolve("vectors-" + MODEL + "-" + model.sha256().substring(0, 12) + "-" + from + "-" + to + ".bin");
+            this.file = dir.resolve("vectors-" + MODEL + "-" + model.sha256().substring(0, 12) + "-" + from + "-" + to + (EDITIONS == FULL_EDITIONS ? "" : "-e" + EDITIONS) + ".bin");
             this.reading = Files.exists(Path.of(file + ".done"));
             this.channel = reading ? java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.READ)
                     : java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,

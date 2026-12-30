@@ -15,7 +15,7 @@
 #   tests        item 7, only with --run-tests: full Maven verify, then pytest in suci-ui, suci-ml and suci-testdata (exit codes and JUnit XML
 #                into <out>/builds); without it, give the results with --maven-verify, --console-pytest, --ml-pytest, --testdata-pytest
 #                (each an exit code, a file holding one, or a JUnit XML report)
-#   report       all items: reads what the steps left and the 1M bench figures (--bench-dir: search-bench-1m.json and its .verdict, written
+#   report       all items: reads what the steps left and the 10k bench figures (--bench-dir: search-bench-1m.json and its .verdict, written
 #                by search-bench-1m.sh, which this script never runs), checks LIMITS, SIZING and CHANGELOG, lists what tests left behind
 #                (databases on both test servers, test buckets, Docker volumes), and writes <out>/report.json, report.md, report.sig.json
 #
