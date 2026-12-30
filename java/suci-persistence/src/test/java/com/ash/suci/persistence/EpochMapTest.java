@@ -173,6 +173,10 @@ class EpochMapTest {
         change.put("shelf_members", "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by) SELECT '" + SHELF + "', node_id, 'INCLUDE', 'u1' "
                 + "FROM library_nodes WHERE call_number = 'o=Bank'");
         change.put("shelf_shares", "INSERT INTO shelf_shares (shelf_id, principal_id, role, shared_by) VALUES ('" + SHELF + "', 'u2', 'VIEW', 'u1')");
+        change.put("embed_models", "INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by) VALUES ('m-test', repeat('c', 64), 128, "
+                + "'MIT', 'u1')");
+        change.put("embed_model_in_use", "UPDATE embed_model_in_use SET since = now()");
+        change.put("embed_policies", "INSERT INTO embed_policies (scope_path, set_by) VALUES ('o_Bank', 'u1')");
         assertEquals(Epochs.WATCH.keySet(), change.keySet(), "a change for every watched table");
         for (Map.Entry<String, String> e : change.entrySet()) {
             try (Connection c = db.ds.getConnection()) {

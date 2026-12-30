@@ -19,8 +19,22 @@ import java.util.UUID;
  */
 public final class PgVectors {
 
-    /** The model passages are embedded with, and the hash of its file, which the worker must be running. */
-    public record Model(String id, String sha256, int dimensions) {
+    /**
+     * An embedding model ({@code embed_models}). {@code kind} is {@code file} (pinned by its file's SHA-256, which the in-server embedder or the
+     * worker must be running) or {@code hosted} (S15: reached at an endpoint; {@code sha256} is that of {@code identity}, its canonical JSON).
+     */
+    public record Model(String id, String sha256, int dimensions, String kind, String identity) {
+        public static final String FILE = "file";
+        public static final String HOSTED = "hosted";
+
+        /** A file model, as every model was before S15. */
+        public Model(String id, String sha256, int dimensions) {
+            this(id, sha256, dimensions, FILE, null);
+        }
+
+        public boolean hosted() {
+            return HOSTED.equals(kind);
+        }
     }
 
     /** A passage with no vector yet: its text in {@code content}, or sealed under the Edition's key in {@code sealed}. */
@@ -35,12 +49,12 @@ public final class PgVectors {
     }
 
     public static Model model(Connection c) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT model_id, sha256, dimensions FROM embed_models WHERE model_id = embed_model_used()");
-                ResultSet rs = ps.executeQuery()) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT model_id, sha256, dimensions, kind, identity::text FROM embed_models "
+                + "WHERE model_id = embed_model_used()"); ResultSet rs = ps.executeQuery()) {
             if (!rs.next()) {
                 throw new SQLException("the embedding model in use is not in embed_models");
             }
-            return new Model(rs.getString(1), rs.getString(2), rs.getInt(3));
+            return new Model(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getString(4), rs.getString(5));
         }
     }
 

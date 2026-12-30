@@ -109,7 +109,7 @@ final class SearchBenchServer implements AutoCloseable {
         PgVectors.Model m = com.ash.suci.llm.store.Jdbc.tx(ds, PgVectors::model);
         for (int i = 0; i < seconds * 10; i++) {
             try {
-                e.embed(List.of(new Embedder.Text("probe", "probe")), Embedder.Kind.QUERY, m.sha256(), m.dimensions());
+                e.embed(List.of(new Embedder.Text("probe", "probe")), Embedder.Kind.QUERY, new Embedder.Pin(m.id(), m.sha256(), m.dimensions()));
                 return e;
             } catch (Embedder.Unavailable u) {
                 Thread.sleep(100);

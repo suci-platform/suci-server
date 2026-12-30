@@ -68,6 +68,7 @@ public class EmbedJob implements DockJob {
         EditionKey key = todo.stream().anyMatch(p -> p.sealed() != null) ? key(ctx, card) : null;
         int embedded = 0, truncated = 0;
         Embedder.Facts runtime = null;
+        Embedder.Pin pin = new Embedder.Pin(model.id(), model.sha256(), model.dimensions());
         for (int from = 0; from < todo.size(); from += batch) {
             List<PgVectors.Passage> some = todo.subList(from, Math.min(todo.size(), from + batch));
             List<Embedder.Text> texts = new ArrayList<>(some.size());
@@ -78,7 +79,7 @@ public class EmbedJob implements DockJob {
             }
             Embedder.Answer r;
             try {
-                r = embedder.embed(texts, Embedder.Kind.PASSAGE, model.sha256(), model.dimensions());
+                r = embedder.embed(texts, Embedder.Kind.PASSAGE, pin);
             } catch (Embedder.Refused e) {
                 throw ctx.permanent("The passages got no vectors: " + e.getMessage() + ".");
             }
@@ -98,7 +99,7 @@ public class EmbedJob implements DockJob {
         detail.put("truncated", truncated);
         if (runtime != null) {
             detail.put("path", runtime.path());                // in-server | worker
-            detail.put("runtime", facts(runtime));
+            detail.put("runtime", new TreeMap<>(runtime.runtime()));
         }
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
         ctx.done(c -> {
@@ -127,18 +128,6 @@ public class EmbedJob implements DockJob {
             }
             throw e;
         }
-    }
-
-    /** What the vectors depend on besides the model: they are the same only on the same runtime and kind of CPU. */
-    private static Map<String, Object> facts(Embedder.Facts r) {
-        Map<String, Object> m = new TreeMap<>();
-        m.put("tokenizerSha256", r.tokenizerSha256());
-        m.put("onnxruntime", r.onnxruntime());
-        m.put("graphOptimization", r.graphOptimization());
-        m.put("intraOpThreads", r.intraOpThreads());
-        m.put("pooling", r.pooling());
-        m.put("cpuIsa", r.cpuIsa());
-        return m;
     }
 
     /** What {@link PgVectors#store} takes. */

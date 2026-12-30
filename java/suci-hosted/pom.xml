@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-hosted</artifactId>
+  <name>Sūci Server: hosted connection</name>
+  <description>The one place that opens a connection off the host (S15): the hosted embedder and the hosted language-model adapters reach their endpoints
+    only through HostedHttp, the JDK's HttpClient with Sūci's rules on TLS, redirects, proxies, secrets and error bodies. No Spring, no JDBC, no native code.</description>
+  <dependencies>
+    <!-- Secrets.secret: an API key from its -file twin, a settings file or the environment, as every other secret -->
+    <dependency><groupId>com.ash.suci.tools</groupId><artifactId>tools-settings</artifactId></dependency>
+  </dependencies>
+</project>

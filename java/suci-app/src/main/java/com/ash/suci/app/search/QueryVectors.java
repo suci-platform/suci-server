@@ -27,13 +27,14 @@ public final class QueryVectors implements AutoCloseable {
 
     /** @param settings where the worker is; no worker: every query is answered by words alone */
     public QueryVectors(EmbedSettings settings) {
-        this(settings.worker() ? new WorkerEmbedder(new EmbedClient(settings.endpoint(), 4, PATIENCE, 1, Duration.ofMillis(1))) : null, true);
+        this(settings.worker() ? new WorkerEmbedder(new EmbedClient(settings.endpoint(), 4, PATIENCE, 1, Duration.ofMillis(1)), settings.remote()) : null,
+                true);
     }
 
     /** @param settings the mode; {@code inServer} is the node's in-server embedder (not closed here), used in mode {@code in-server} */
     public QueryVectors(EmbedSettings settings, Embedder inServer) {
-        this(settings.inServer() ? inServer : settings.worker() ? new WorkerEmbedder(new EmbedClient(settings.endpoint(), 4, PATIENCE, 1, Duration.ofMillis(1)))
-                : null, !settings.inServer());
+        this(settings.inServer() ? inServer : settings.worker() ? new WorkerEmbedder(new EmbedClient(settings.endpoint(), 4, PATIENCE, 1, Duration.ofMillis(1)),
+                settings.remote()) : null, !settings.inServer());
     }
 
     QueryVectors(Embedder embedder, boolean owned) {
@@ -52,7 +53,8 @@ public final class QueryVectors implements AutoCloseable {
             return Optional.empty();
         }
         try {
-            var answer = embedder.embed(List.of(new Embedder.Text("q", query)), Embedder.Kind.QUERY, model.sha256(), model.dimensions());
+            var answer = embedder.embed(List.of(new Embedder.Text("q", query)), Embedder.Kind.QUERY, new Embedder.Pin(model.id(), model.sha256(),
+                    model.dimensions()));
             failedAt = null;
             float[] v = answer.vectors().getFirst();
             List<Float> values = new ArrayList<>(v.length);

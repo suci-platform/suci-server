@@ -123,7 +123,8 @@ class ModelCardsServerTest {
     /** What the embedder says now: a hold, or (no model files here) that it is not loaded. */
     String embedding() throws Exception {
         String sha = cards().sql("SELECT sha256 FROM suci.embed_models");
-        return assertThrows(Embedder.Unavailable.class, () -> embedder.embed(List.of(new Embedder.Text("q", "x")), Embedder.Kind.QUERY, sha, 384)).getMessage();
+        return assertThrows(Embedder.Unavailable.class, () -> embedder.embed(List.of(new Embedder.Text("q", "x")), Embedder.Kind.QUERY,
+                new Embedder.Pin("multilingual-e5-small", sha, 384))).getMessage();
     }
 
     @Test

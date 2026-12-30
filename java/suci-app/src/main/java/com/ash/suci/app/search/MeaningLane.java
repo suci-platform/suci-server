@@ -133,6 +133,9 @@ final class MeaningLane {
     /** The statement a route sends for a planned scope (the plan-shape tests EXPLAIN it). */
     static Sql statement(Connection c, KeywordSearch.Scope scope, String vector, String model, Route route, int rerank) throws SQLException {
         String m = literal(model);
+        // S15: vectors have no size in the table; each model's index is on the vector cast to its size, so the unfiltered route writes that
+        // cast on both sides for the planner to match it (the query vector's size is the model's)
+        String sized = "::halfvec(" + dimensions(vector) + ")";
         if ((route == Route.AS_OF) != !scope.now() || route == Route.UNFILTERED && !scope.everything()) {
             throw new IllegalArgumentException("route " + route + " does not fit this scope");
         }
@@ -147,7 +150,7 @@ final class MeaningLane {
                 args.add(cover.partitions());
                 args.add(vector);
                 yield with + ", near AS MATERIALIZED (SELECT b.chunk_id FROM docs d CROSS JOIN LATERAL (SELECT b.chunk_id, b.bits FROM chunk_bits b "
-                        + "WHERE b.volume_node_id = d.node_id AND b.model_id = " + m + " OFFSET 0) b ORDER BY b.bits <~> binary_quantize(?::halfvec)::bit(384), b.chunk_id LIMIT " + rerank + ") "
+                        + "WHERE b.volume_node_id = d.node_id AND b.model_id = " + m + " OFFSET 0) b ORDER BY b.bits <~> binary_quantize(?::halfvec), b.chunk_id LIMIT " + rerank + ") "
                         // each passage by its key, the passage outer (the fence keeps the planner from reading the partition by the Library)
                         + "SELECT i.chunk_id FROM near CROSS JOIN LATERAL (SELECT i.chunk_id, i.embedding FROM chunk_index i WHERE i.chunk_id = near.chunk_id "
                         + "AND i.library_id = ANY (?) AND i.model_id = " + m + now + " OFFSET 0) i ORDER BY (i.embedding <#> ?::halfvec) + 0, i.chunk_id LIMIT " + NEAREST;
@@ -155,7 +158,7 @@ final class MeaningLane {
             case UNFILTERED -> {
                 args.add(vector);
                 args.add(cover.partitions());
-                yield "SELECT chunk_id FROM (SELECT i.chunk_id, i.embedding <#> ?::halfvec AS far FROM chunk_index i WHERE i.library_id = ANY (?) AND i.model_id = "
+                yield "SELECT chunk_id FROM (SELECT i.chunk_id, i.embedding" + sized + " <#> ?" + sized + " AS far FROM chunk_index i WHERE i.library_id = ANY (?) AND i.model_id = "
                         + m + now + " ORDER BY far LIMIT " + NEAREST + ") x ORDER BY far + 0, chunk_id";
             }
             case AS_OF -> {
@@ -178,6 +181,20 @@ final class MeaningLane {
                 ps.setObject(p++, a);
             }
         }
+    }
+
+    /** How many dimensions a vector written as PostgreSQL reads it ({@code [a, b, ...]}) has: written into a statement, so only a count. */
+    static int dimensions(String vector) {
+        if (vector == null || !vector.startsWith("[") || !vector.endsWith("]") || vector.length() < 3) {
+            throw new IllegalArgumentException("not a vector");
+        }
+        int n = 1;
+        for (int i = 0; i < vector.length(); i++) {
+            if (vector.charAt(i) == ',') {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** The model id as an SQL literal; it comes from {@code embed_models}, and is checked again here so it can only be a name. */

@@ -72,7 +72,7 @@ public final class PgReindex {
                                 + "WHERE m.heartbeat_at > now() - interval '1 minute') <= 1))", room, version);
                     }
                     if (vectors && room > queued) {
-                        queued += due(c, EMBED, "s.passages > 0 AND s.vectors_of IS DISTINCT FROM embed_model_used()",
+                        queued += due(c, EMBED, "s.passages > 0 AND s.vectors_of IS DISTINCT FROM (SELECT embed_model_used())",
                                 room - queued);
                     }
                 }
@@ -105,7 +105,7 @@ public final class PgReindex {
     /** Queues the {@code embed} job of an Edition indexed again, if a passage of it has no vector and no such job waits to start. */
     public static void vectors(Connection c, UUID card) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM chunk_state s WHERE s.card_id = ? AND s.passages > 0 AND s.vectors_of IS DISTINCT FROM "
-                + "embed_model_used() AND NOT EXISTS (SELECT 1 FROM work_queue q WHERE q.partition_key = ? AND q.kind = 'embed' AND q.state = 'READY')")) {
+                + "(SELECT embed_model_used()) AND NOT EXISTS (SELECT 1 FROM work_queue q WHERE q.partition_key = ? AND q.kind = 'embed' AND q.state = 'READY')")) {
             ps.setObject(1, card);
             ps.setString(2, card.toString());
             try (ResultSet rs = ps.executeQuery()) {
