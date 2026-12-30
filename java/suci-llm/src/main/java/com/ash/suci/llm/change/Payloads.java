@@ -3,6 +3,7 @@ package com.ash.suci.llm.change;
 
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.llm.Hashes;
+import com.ash.suci.llm.LlmGateway.Purpose;
 import com.ash.suci.llm.LlmGateway.Residency;
 import com.ash.suci.llm.store.LlmPolicies;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -21,11 +22,26 @@ public final class Payloads {
     private Payloads() {
     }
 
-    /** {@code llm.policy.set}: {@code {"node", "enabled", "maxResidency", "locked", "queueAfterPublish"}}. */
-    public record PolicySet(CallNumber node, LlmPolicies.Policy policy) {
+    /**
+     * {@code llm.policy.set}: {@code {"node", "purpose", "enabled", "maxResidency", "locked", "queueAfterPublish"}}. {@code purpose} (S14) is
+     * EXTRACT when absent; turning the Librarian on is {@code "purpose": "ANSWER"} and the same four eyes.
+     */
+    public record PolicySet(CallNumber node, LlmPolicies.Policy policy, Purpose purpose) {
+        public PolicySet {
+            purpose = purpose == null ? Purpose.EXTRACT : purpose;
+        }
+
+        public PolicySet(CallNumber node, LlmPolicies.Policy policy) {
+            this(node, policy, Purpose.EXTRACT);
+        }
+
+        /** Canonical; an EXTRACT payload has no purpose field, so it reads and hashes as before S14. */
         public String json() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("node", node.toString());
+            if (purpose != Purpose.EXTRACT) {
+                m.put("purpose", purpose.name());
+            }
             m.put("enabled", policy.enabled());
             m.put("maxResidency", policy.maxResidency().wire());
             m.put("locked", policy.locked());
@@ -34,9 +50,14 @@ public final class Payloads {
         }
     }
 
-    /** {@code llm.budget.set}: {@code {"node", "period", "maxTokens", "maxCost", "currency", "remove"}}. */
-    public record BudgetSet(CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove) {
+    /** {@code llm.budget.set}: {@code {"node", "purpose", "period", "maxTokens", "maxCost", "currency", "remove"}}; purpose as for policies. */
+    public record BudgetSet(CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove, Purpose purpose) {
+        public BudgetSet(CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove) {
+            this(node, period, maxTokens, maxCost, currency, remove, Purpose.EXTRACT);
+        }
+
         public BudgetSet {
+            purpose = purpose == null ? Purpose.EXTRACT : purpose;
             if (!"DAY".equals(period) && !"MONTH".equals(period)) {
                 throw new IllegalArgumentException("A budget's period is DAY or MONTH.");
             }
@@ -56,6 +77,9 @@ public final class Payloads {
         public String json() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("node", node.toString());
+            if (purpose != Purpose.EXTRACT) {
+                m.put("purpose", purpose.name());
+            }
             m.put("period", period);
             m.put("maxTokens", maxTokens);
             m.put("maxCost", maxCost == null ? null : maxCost.toPlainString());
@@ -66,8 +90,9 @@ public final class Payloads {
     }
 
     public static PolicySet policy(String json) {
-        JsonNode n = object(json, Set.of("node", "enabled", "maxResidency", "locked", "queueAfterPublish"));
+        JsonNode n = object(json, Set.of("node", "purpose", "enabled", "maxResidency", "locked", "queueAfterPublish"));
         CallNumber node = node(n);
+        Purpose purpose = purpose(n);
         boolean enabled = bool(n, "enabled", false);
         boolean locked = bool(n, "locked", false);
         boolean queue = bool(n, "queueAfterPublish", false);
@@ -83,12 +108,16 @@ public final class Payloads {
         if (queue && !enabled) {
             throw new IllegalArgumentException("The after-publish queue runs only where Tier 3 is enabled.");
         }
-        return new PolicySet(node, new LlmPolicies.Policy(enabled, r, locked, queue));
+        if (purpose == Purpose.ANSWER && (r != Residency.LOCAL || queue)) {
+            throw new IllegalArgumentException("The Librarian uses only a local model and has no after-publish queue.");
+        }
+        return new PolicySet(node, new LlmPolicies.Policy(enabled, r, locked, queue), purpose);
     }
 
     public static BudgetSet budget(String json) {
-        JsonNode n = object(json, Set.of("node", "period", "maxTokens", "maxCost", "currency", "remove"));
+        JsonNode n = object(json, Set.of("node", "purpose", "period", "maxTokens", "maxCost", "currency", "remove"));
         CallNumber node = node(n);
+        Purpose purpose = purpose(n);
         Long tokens = null;
         if (n.hasNonNull("maxTokens")) {
             if (!n.get("maxTokens").canConvertToExactIntegral() || !n.get("maxTokens").canConvertToLong()) {
@@ -105,7 +134,7 @@ public final class Payloads {
                 throw new IllegalArgumentException("maxCost is a number.");
             }
         }
-        return new BudgetSet(node, text(n, "period", null), tokens, cost, text(n, "currency", null), bool(n, "remove", false));
+        return new BudgetSet(node, text(n, "period", null), tokens, cost, text(n, "currency", null), bool(n, "remove", false), purpose);
     }
 
     private static JsonNode object(String json, Set<String> fields) {
@@ -137,6 +166,15 @@ public final class Payloads {
             // the same sentence as no node at all
         }
         throw new IllegalArgumentException("A language-model policy or budget is set at a Directory node, named by its Call Number.");
+    }
+
+    private static Purpose purpose(JsonNode n) {
+        String p = text(n, "purpose", "EXTRACT");
+        return switch (p) {
+            case "EXTRACT" -> Purpose.EXTRACT;
+            case "ANSWER" -> Purpose.ANSWER;
+            default -> throw new IllegalArgumentException("purpose is EXTRACT or ANSWER.");
+        };
     }
 
     private static boolean bool(JsonNode n, String f, boolean dflt) {

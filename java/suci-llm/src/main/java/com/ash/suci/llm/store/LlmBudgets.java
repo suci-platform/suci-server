@@ -2,6 +2,7 @@
 package com.ash.suci.llm.store;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.llm.LlmGateway.Purpose;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -24,6 +25,10 @@ import javax.sql.DataSource;
  * the whole reservation is rolled back. After the call, {@link #settle} replaces the reservation by what was used, or {@link #release}
  * gives it back. A reservation not closed by its expiry (its node stopped) is given back by {@link #sweep}. Settling, releasing and
  * sweeping lock the usage rows first and then check the ledger, so a reservation is closed exactly once.
+ *
+ * <p>A budget is for one {@link Purpose} (S14). The methods without one are {@link Purpose#EXTRACT}'s and see EXTRACT budgets only, as
+ * before S14; the Librarian reserves on ANSWER budgets (one row at the root for the installation). Settling, releasing and sweeping go by
+ * reservation and are the same for both.
  */
 public final class LlmBudgets {
 
@@ -53,20 +58,32 @@ public final class LlmBudgets {
         this.ds = ds;
     }
 
-    /** The budgets in force covering a node, in {@code budget_id} order. */
+    /** The EXTRACT budgets in force covering a node, in {@code budget_id} order. */
     public static List<Budget> covering(Connection c, CallNumber at) throws SQLException {
+        return covering(c, at, Purpose.EXTRACT);
+    }
+
+    /** The budgets of {@code purpose} in force covering a node, in {@code budget_id} order. */
+    public static List<Budget> covering(Connection c, CallNumber at, Purpose purpose) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT budget_id, COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = b.scope_path), b.scope_path::text), period, max_tokens, max_cost, currency FROM llm_budgets b "
-                + "WHERE tx_to IS NULL AND scope_path @> ?::ltree ORDER BY budget_id")) {
-            ps.setString(1, at.ltree());
+                + "WHERE tx_to IS NULL AND purpose = ? AND scope_path @> ?::ltree ORDER BY budget_id")) {
+            ps.setString(1, purpose.name());
+            ps.setString(2, at.ltree());
             return budgets(ps);
         }
     }
 
-    /** The budgets in force set at exactly this node. */
+    /** The EXTRACT budgets in force set at exactly this node. */
     public static List<Budget> at(Connection c, CallNumber node) throws SQLException {
+        return at(c, node, Purpose.EXTRACT);
+    }
+
+    /** The budgets of {@code purpose} in force set at exactly this node. */
+    public static List<Budget> at(Connection c, CallNumber node, Purpose purpose) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT budget_id, COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = b.scope_path), b.scope_path::text), period, max_tokens, max_cost, currency FROM llm_budgets b "
-                + "WHERE tx_to IS NULL AND scope_path = ?::ltree ORDER BY period")) {
-            ps.setString(1, node.ltree());
+                + "WHERE tx_to IS NULL AND purpose = ? AND scope_path = ?::ltree ORDER BY period")) {
+            ps.setString(1, purpose.name());
+            ps.setString(2, node.ltree());
             return budgets(ps);
         }
     }
@@ -88,10 +105,15 @@ public final class LlmBudgets {
      * A cost budget in another currency than {@code currency} is refused (no conversion is made), as is any budget without room.
      */
     public Reservation reserve(CallNumber at, long tokens, BigDecimal cost, String currency, Duration ttl) {
+        return reserve(at, tokens, cost, currency, ttl, Purpose.EXTRACT);
+    }
+
+    /** {@link #reserve(CallNumber, long, BigDecimal, String, Duration)} on the budgets of {@code purpose}. */
+    public Reservation reserve(CallNumber at, long tokens, BigDecimal cost, String currency, Duration ttl, Purpose purpose) {
         BigDecimal c0 = cost == null ? BigDecimal.ZERO : cost;
         UUID id = UUID.randomUUID();
         Optional<Reservation> refused = Jdbc.tx(ds, c -> {
-            List<Budget> budgets = covering(c, at);
+            List<Budget> budgets = covering(c, at, purpose);
             for (Budget b : budgets) {
                 if (b.maxCost() != null && c0.signum() > 0 && !b.currency().equals(currency)) {
                     c.rollback();
@@ -218,9 +240,16 @@ public final class LlmBudgets {
      */
     public static void set(Connection c, CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove, String by,
             UUID changeId) throws SQLException {
+        set(c, node, period, maxTokens, maxCost, currency, remove, by, changeId, Purpose.EXTRACT);
+    }
+
+    /** {@link #set(Connection, CallNumber, String, Long, BigDecimal, String, boolean, String, UUID)} for a budget of {@code purpose}. */
+    public static void set(Connection c, CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove, String by,
+            UUID changeId, Purpose purpose) throws SQLException {
         UUID old = null;
-        try (PreparedStatement ps = c.prepareStatement("SELECT budget_id FROM llm_budgets WHERE scope_path = ?::ltree AND period = ? AND tx_to IS NULL FOR UPDATE")) {
-            Jdbc.bind(ps, node.ltree(), period);
+        try (PreparedStatement ps = c.prepareStatement("SELECT budget_id FROM llm_budgets WHERE scope_path = ?::ltree AND purpose = ? AND period = ? "
+                + "AND tx_to IS NULL FOR UPDATE")) {
+            Jdbc.bind(ps, node.ltree(), purpose.name(), period);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     old = rs.getObject(1, UUID.class);
@@ -234,8 +263,9 @@ public final class LlmBudgets {
             return;
         }
         UUID id = UUID.randomUUID();
-        Jdbc.exec(c, "INSERT INTO llm_budgets (budget_id, scope_path, period, max_tokens, max_cost, currency, set_by, change_id, tx_from) "
-                + "VALUES (?, ?::ltree, ?, ?, ?, ?, ?, ?, clock_timestamp())", id, node.ltree(), period, maxTokens, maxCost, currency, by, changeId);
+        Jdbc.exec(c, "INSERT INTO llm_budgets (budget_id, scope_path, purpose, period, max_tokens, max_cost, currency, set_by, change_id, tx_from) "
+                + "VALUES (?, ?::ltree, ?, ?, ?, ?, ?, ?, ?, clock_timestamp())", id, node.ltree(), purpose.name(), period, maxTokens, maxCost, currency, by,
+                changeId);
         if (old != null) {
             Jdbc.exec(c, "INSERT INTO llm_budget_usage (budget_id, period_start, used_tokens, used_cost) SELECT ?, u.period_start, "
                     + "u.used_tokens + u.reserved_tokens, u.used_cost + u.reserved_cost FROM llm_budget_usage u JOIN llm_budgets b ON b.budget_id = u.budget_id "

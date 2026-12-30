@@ -175,16 +175,19 @@ public class Tier3Controller {
     }
 
     @GetMapping("/api/v1/llm/policy")
-    public Map<String, Object> policy(@RequestParam("node") String node, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public Map<String, Object> policy(@RequestParam("node") String node, @RequestParam(name = "purpose", required = false) String purpose,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         CallNumber at = node(node);
+        LlmGateway.Purpose of = purpose(purpose);
         seen(who, at);
         if (!authority.holds(who, LlmGateway.USE, at) && !authority.holds(who, LlmGateway.MANAGE, at)) {
             throw new SuciException(ErrorCode.FORBIDDEN, "Reading the Tier 3 policy needs " + LlmGateway.USE + " or " + LlmGateway.MANAGE + " over " + at + ".");
         }
-        LlmPolicies.Effective e = gateway.policies().effective(at);
+        LlmPolicies.Effective e = gateway.policies().effective(at, of);
         Map<String, Object> out = view(e.policy());
         out.put("node", at.toString());
+        out.put("purpose", of.name());
         out.put("decidedAt", e.from().orElse(null));
         out.put("lockedAt", e.lockedAt().orElse(null));
         out.put("providers", gateway.settings().within(e.policy().maxResidency()).stream().map(x -> x.name() + " (" + x.residency().wire() + ")").toList());
@@ -202,14 +205,14 @@ public class Tier3Controller {
             audit.record(who, "llm.policy.set", set.node().toString(), "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "Setting a Tier 3 policy needs " + LlmGateway.MANAGE + " over " + set.node() + ".");
         }
-        boolean widens = Jdbc.tx(gateway.dataSource(), c -> LlmPolicies.widens(LlmPolicies.effective(c, set.node()), LlmPolicies.own(c, set.node(), false),
-                set.policy()));
+        boolean widens = Jdbc.tx(gateway.dataSource(), c -> LlmPolicies.widens(LlmPolicies.effective(c, set.node(), set.purpose()),
+                LlmPolicies.own(c, set.node(), false, set.purpose()), set.policy()));
         if (widens) {
             return proposed(LlmGateway.POLICY_SET, set.json(), reason, who);
         }
         try {
             Jdbc.tx(gateway.dataSource(), c -> {
-                LlmPolicies.set(c, set.node(), set.policy(), who, null);
+                LlmPolicies.set(c, set.node(), set.policy(), who, null, set.purpose());
                 return null;
             });
         } catch (IllegalStateException e) {
@@ -219,6 +222,7 @@ public class Tier3Controller {
         audit.record(who, "llm.policy.set", set.node().toString(), "ALLOWED", false);
         Map<String, Object> out = view(set.policy());
         out.put("node", set.node().toString());
+        out.put("purpose", set.purpose().name());
         out.put("state", "APPLIED");
         out.put("note", "narrowing applies at once");
         return ResponseEntity.ok(out);
@@ -235,14 +239,16 @@ public class Tier3Controller {
     }
 
     @GetMapping("/api/v1/llm/budgets")
-    public Map<String, Object> budgets(@RequestParam("node") String node, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public Map<String, Object> budgets(@RequestParam("node") String node, @RequestParam(name = "purpose", required = false) String purpose,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         CallNumber at = node(node);
+        LlmGateway.Purpose of = purpose(purpose);
         seen(who, at);
         authority.require(who, LlmGateway.MANAGE, at);
         List<Map<String, Object>> rows = Jdbc.tx(gateway.dataSource(), c -> {
             List<Map<String, Object>> out = new ArrayList<>();
-            for (LlmBudgets.Budget b : LlmBudgets.covering(c, at)) {
+            for (LlmBudgets.Budget b : LlmBudgets.covering(c, at, of)) {
                 CallNumber where = callNumber(b.node());
                 if (where != null && !authority.reachable(who, List.of(where)).contains(where)) {
                     continue;                                 // a budget set at a node the caller cannot see is neither shown nor counted
@@ -265,6 +271,7 @@ public class Tier3Controller {
         });
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("node", at.toString());
+        out.put("purpose", of.name());
         out.put("budgets", rows);
         return out;
     }
@@ -306,6 +313,17 @@ public class Tier3Controller {
         if (!exists || !reached) {
             throw new SuciException(ErrorCode.NOT_FOUND, "There is no node " + node + ".");
         }
+    }
+
+    /** EXTRACT (Tier 3) when absent, or ANSWER (the Librarian, S14). */
+    private static LlmGateway.Purpose purpose(String text) {
+        if (text == null || text.isBlank() || text.strip().equals("EXTRACT")) {
+            return LlmGateway.Purpose.EXTRACT;
+        }
+        if (text.strip().equals("ANSWER")) {
+            return LlmGateway.Purpose.ANSWER;
+        }
+        throw new SuciException(ErrorCode.BAD_REQUEST, "purpose is EXTRACT or ANSWER.");
     }
 
     private static CallNumber callNumber(String text) {

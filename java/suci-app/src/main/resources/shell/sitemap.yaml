@@ -9,9 +9,9 @@ menus:
       - {href: /search, icon: search, label: Search, note: "Find passages by word and by meaning", requires: content.read}
       - {href: /feed, icon: time, label: Change feed, note: "What changed in what you may read", requires: content.read}
       - {href: /shelves, icon: shelf, label: Shelves, note: Focus groups across nodes and ontologies, requires: content.read}
-      - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read, planned: S14}
+      - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read}
       - "-"
-      - {href: /time-machine, icon: time, label: Time Machine, note: Everything as of any date, requires: content.read, planned: S14}
+      - {href: /time-machine, icon: time, label: Time Machine, note: Everything as of any date, requires: content.read}
   - label: Dock
     items:
       - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write}
@@ -39,8 +39,8 @@ menus:
       - {href: /admin/cluster, icon: server, label: Cluster, note: "Servers and their readiness", requires: cluster.operate}
 tiles:
   - {href: /search, icon: search, title: Search, text: Find a passage in what you may read., requires: content.read}
-  - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read, planned: S14}
+  - {href: /rooms, icon: room, title: Reading Rooms, text: Pick up where you left off., requires: content.read}
   - {href: /stacks, icon: library, title: Stacks, text: "Browse, add a node, upload a document.", requires: content.read}
   - {href: /graph, icon: graph, title: Graph explorer, text: Ask in SPARQL or plain words., requires: content.read}
-  - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read, planned: S14}
+  - {href: /time-machine, icon: time, title: Time Machine, text: See any answer as it was., requires: content.read}
   - {href: /admin/approvals, icon: check, title: Approvals, text: Changes waiting for your second pair of eyes., requires: [change.approve, model.approve]}

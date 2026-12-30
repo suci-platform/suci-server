@@ -43,28 +43,31 @@ public final class LlmBudgetChange implements ChangeHandler {
     @Override
     public Description describe(Connection c, String payloadJson) throws SQLException {
         Payloads.BudgetSet p = Payloads.budget(payloadJson);
-        List<LlmBudgets.Budget> now = LlmBudgets.at(c, p.node()).stream().filter(b -> b.period().equals(p.period())).toList();
+        List<LlmBudgets.Budget> now = LlmBudgets.at(c, p.node(), p.purpose()).stream().filter(b -> b.period().equals(p.period())).toList();
         if (p.remove() && now.isEmpty()) {
-            throw new IllegalArgumentException("There is no " + p.period() + " budget at " + p.node() + " to remove.");
+            throw new IllegalArgumentException("There is no " + p.period() + (p.purpose() == LlmGateway.Purpose.ANSWER ? " Librarian" : "")
+                    + " budget at " + p.node() + " to remove.");
         }
         Map<String, Object> diff = new LinkedHashMap<>();
         diff.put("before", now.isEmpty() ? null : view(now.getFirst()));
         diff.put("after", p.remove() ? null : Map.of("period", p.period(), "maxTokens", String.valueOf(p.maxTokens()),
                 "maxCost", p.maxCost() == null ? "null" : p.maxCost().toPlainString(), "currency", String.valueOf(p.currency())));
-        return new Description((p.remove() ? "Remove" : "Set") + " the " + p.period() + " language-model budget at " + p.node() + ".",
+        String what = p.purpose() == LlmGateway.Purpose.ANSWER ? " Librarian budget at " : " language-model budget at ";
+        return new Description((p.remove() ? "Remove" : "Set") + " the " + p.period() + what + p.node() + ".",
                 Hashes.canonical(diff));
     }
 
     @Override
     public String basis(Connection c, String payloadJson) throws SQLException {
         Payloads.BudgetSet p = Payloads.budget(payloadJson);
-        return Hashes.sha256(Hashes.canonical(LlmBudgets.at(c, p.node()).stream().map(LlmBudgetChange::view).toList()));
+        return Hashes.sha256(Hashes.canonical(LlmBudgets.at(c, p.node(), p.purpose()).stream().map(LlmBudgetChange::view).toList()));
     }
 
     @Override
     public void apply(Connection c, String payloadJson, String approver) throws SQLException {
         Payloads.BudgetSet p = Payloads.budget(payloadJson);
-        LlmBudgets.set(c, p.node(), p.period(), p.maxTokens(), p.maxCost(), p.currency(), p.remove(), approver, ChangeHandler.applying(c).changeId());
+        LlmBudgets.set(c, p.node(), p.period(), p.maxTokens(), p.maxCost(), p.currency(), p.remove(), approver, ChangeHandler.applying(c).changeId(),
+                p.purpose());
     }
 
     private static Map<String, Object> view(LlmBudgets.Budget b) {
