@@ -98,10 +98,16 @@ public final class MembershipSql {
                     + " AND " + read.sql("svi.path_ord") + " AND " + read.sql("vol.ltree_path") + after);
         }
         if (t.includes()) {
-            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM shelf_members m "
+            // the Shelf's INCLUDE rows, open ones through shelf_members_shelf and those closed after knownAt through shelf_members_shelf_closed
+            // (both keyed by Shelf), each behind OFFSET 0 so the statistics of other Shelves' rows cannot turn the read into a scan of every
+            // member row. Assumes the index is used; if the plan probe fails, drop the index and restore the old text.
+            String inForce = "sm.shelf_id = " + s + " AND sm.effect = 'INCLUDE' AND sm.valid_from <= " + va + " AND (sm.valid_to IS NULL OR sm.valid_to > "
+                    + va + ") AND sm.tx_from <= " + ka;
+            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM ((SELECT sm.node_id FROM shelf_members sm WHERE "
+                    + inForce + " AND sm.tx_to IS NULL OFFSET 0) UNION ALL (SELECT sm.node_id FROM shelf_members sm WHERE " + inForce
+                    + " AND sm.tx_to IS NOT NULL AND sm.tx_to > " + ka + " OFFSET 0)) m "
                     + "JOIN library_nodes mn ON mn.node_id = m.node_id JOIN library_nodes vol ON vol.ltree_path <@ mn.ltree_path AND vol.node_type = 'VOLUME' "
-                    + "WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND " + at("m", va, ka) + " AND " + read.reaches("mn.ltree_path") + " AND "
-                    + read.sql("vol.ltree_path") + after);
+                    + "WHERE " + read.reaches("mn.ltree_path") + " AND " + read.sql("vol.ltree_path") + after);
         }
         String pin = t.includes()
                 ? "(SELECT m.pinned_card FROM shelf_members m WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND m.node_id = cand.node_id "
@@ -111,31 +117,47 @@ public final class MembershipSql {
         if (t.includes()) {
             cases.add("WHEN sn.pin IS NOT NULL AND (sn.pin = sn.e OR (" + curate.sql("sn.ltree_path") + " AND edition_readable(sn.pin, " + ka
                     + ") AND EXISTS (SELECT 1 FROM catalog_cards pc WHERE pc.card_id = sn.pin AND pc.committed_at <= " + ka + "))) THEN 'PIN'");
-            cases.add("WHEN sn.pin IS NULL AND EXISTS (SELECT 1 " + onPath("sn.ltree_path", "m") + " WHERE m.shelf_id = " + s
-                    + " AND m.effect = 'INCLUDE' AND m.pinned_card IS NULL AND " + at("m", va, ka) + ") THEN 'STATIC'");
+            cases.add("WHEN sn.pin IS NULL AND EXISTS (SELECT 1 " + onPath("sn.ltree_path", "m", s, "sm.effect = 'INCLUDE' AND sm.pinned_card IS NULL", va, ka)
+                    + ") THEN 'STATIC'");
         }
         if (t.matches()) {
-            cases.add("WHEN EXISTS (SELECT 1 FROM shelf_matches sm WHERE sm.shelf_id = " + s + " AND sm.version = " + t.version() + " AND sm.card_id = sn.e) "
-                    + "AND EXISTS (SELECT 1 FROM shelf_rule_roots rr WHERE rr.shelf_id = " + s + " AND rr.version = " + t.version()
-                    + " AND sn.ltree_path <@ rr.root_path) THEN 'RULE'");
+            // OFFSET 0 keeps each EXISTS a key probe per candidate: without it PostgreSQL may turn the first into a hashed subplan over every
+            // match of the Shelf version, hidden ones included, whenever the statistics say the matches are few (leakage v7, members: 50,000
+            // hidden matches against none timed 1 to 1.8 ms apart as the plan changed)
+            cases.add("WHEN EXISTS (SELECT 1 FROM shelf_matches sm WHERE sm.shelf_id = " + s + " AND sm.version = " + t.version() + " AND sm.card_id = sn.e "
+                    + "OFFSET 0) AND EXISTS (SELECT 1 FROM shelf_rule_roots rr WHERE rr.shelf_id = " + s + " AND rr.version = " + t.version()
+                    + " AND sn.ltree_path <@ rr.root_path OFFSET 0) THEN 'RULE'");
         }
-        // both MATERIALIZED: the candidates are found once, whatever the planner would push into them, and each costs exactly one reader_edition
-        // probe (inlined, the probe was repeated for every member row, hidden ones included, and its time followed them)
+        // all three MATERIALIZED: the candidates are found once, whatever the planner would push into them, and each costs exactly one
+        // reader_edition probe (inlined, the probe was repeated for every member row, hidden ones included, and its time followed them); and
+        // each candidate's via is worked out once (inlined, its EXISTS probes ran again in every clause that reads via)
         return "WITH cand AS MATERIALIZED (" + String.join(" UNION ", branches) + "), "
                 + "seen AS MATERIALIZED (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
-                + "chosen AS (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
-                + "AND NOT EXISTS (SELECT 1 " + onPath("sn.ltree_path", "x") + " WHERE x.shelf_id = " + s
-                + " AND x.effect = 'EXCLUDE' AND " + at("x", va, ka) + "))";
+                + "chosen AS MATERIALIZED (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
+                + "AND NOT EXISTS (SELECT 1 " + onPath("sn.ltree_path", "x", s, "sm.effect = 'EXCLUDE'", va, ka) + "))";
     }
 
     /**
-     * The member rows (alias {@code m}) at a node on the path down to {@code path}, itself included: the node's ancestors found by their own
-     * paths (one unique-index probe a level), their rows by node. A candidate's cost so follows the candidate's own depth, never how many members
-     * the Shelf holds elsewhere (hidden ones included), nor statistics that would choose another plan when they change.
+     * The Shelf's member rows (alias {@code m}) in force at (validAt, knownAt) that match {@code where} (on alias {@code sm}), at a node on the
+     * path down to {@code path}, itself included: the node's ancestors found by their own paths (one unique-index probe a level), then this
+     * Shelf's rows at each by (shelf, node). A candidate's cost so follows the candidate's own depth, never how many members the Shelf holds
+     * elsewhere (hidden ones included), how many other Shelves hold the same node, nor statistics that would choose another plan.
+     *
+     * <p>Each step is a LATERAL subquery behind OFFSET 0, so the planner can neither reorder them nor lift the filters out: as plain joins, a
+     * Shelf with two more member rows (hidden ones) made PostgreSQL scan every library node and hash them against the member rows (leakage v7,
+     * {@code facts?shelf=} timed 0.4 to 1.4 ms slower). The rows still open are found through {@code shelf_members_shelf (shelf_id, node_id)},
+     * and rows closed after knownAt (an as-of read) through {@code shelf_members_shelf_closed (shelf_id, node_id)}: both by this Shelf, so such a
+     * read never passes the closed rows other Shelves hold at the node. Assumes the index is used; if the plan probe
+     * ({@code LeakageV7TimingTest.theMembersQueryHasOnePlanInBothWorldsAndReadsNoTableWhole}) fails, drop the index and restore the old text (the
+     * closed rows found through {@code shelf_members_node}, and the LIMITS residual).
      */
-    private static String onPath(String path, String m) {
-        return "FROM generate_series(1, nlevel(" + path + ")) " + m + "_k JOIN library_nodes " + m + "_n ON " + m + "_n.ltree_path = subpath(" + path
-                + ", 0, " + m + "_k) JOIN shelf_members " + m + " ON " + m + ".node_id = " + m + "_n.node_id";
+    private static String onPath(String path, String m, String shelf, String where, String va, String ka) {
+        String row = "sm.shelf_id = " + shelf + " AND sm.node_id = " + m + "_n.node_id AND " + where + " AND sm.valid_from <= " + va
+                + " AND (sm.valid_to IS NULL OR sm.valid_to > " + va + ") AND sm.tx_from <= " + ka;
+        return "FROM generate_series(1, nlevel(" + path + ")) " + m + "_k CROSS JOIN LATERAL (SELECT ln.node_id FROM library_nodes ln WHERE ln.ltree_path = "
+                + "subpath(" + path + ", 0, " + m + "_k) OFFSET 0) " + m + "_n CROSS JOIN LATERAL ((SELECT sm.member_id FROM shelf_members sm WHERE " + row
+                + " AND sm.tx_to IS NULL OFFSET 0) UNION ALL (SELECT sm.member_id FROM shelf_members sm WHERE " + row + " AND sm.tx_to IS NOT NULL AND sm.tx_to > "
+                + ka + " OFFSET 0)) " + m;
     }
 
     /** A member row in force at (validAt, knownAt). */
