@@ -51,12 +51,12 @@ public class ShelvesConfiguration {
     }
 
     @Bean
-    ChangeHandler shelfRehomeChange(PgShelves pgShelves) {
-        return new ShelfMoveChange(pgShelves, false);
+    ChangeHandler shelfRehomeChange(PgShelves pgShelves, ShelfViewers viewers) {
+        return new ShelfMoveChange(pgShelves, viewers, false);
     }
 
     @Bean
-    ChangeHandler shelfPublishChange(PgShelves pgShelves) {
-        return new ShelfMoveChange(pgShelves, true);
+    ChangeHandler shelfPublishChange(PgShelves pgShelves, ShelfViewers viewers) {
+        return new ShelfMoveChange(pgShelves, viewers, true);
     }
 }
