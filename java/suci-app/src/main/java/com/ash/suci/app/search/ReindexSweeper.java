@@ -24,15 +24,21 @@ public class ReindexSweeper {
     private final boolean vectors;
     private final AtomicBoolean vacuuming = new AtomicBoolean();
 
-    public ReindexSweeper(DataSource ds, ObjectProvider<EmbedJob> embed) {
+    private final java.util.function.Function<com.ash.suci.persistence.PgVectors.Model, java.util.Optional<SearchModels.Reach>> reach;
+
+    public ReindexSweeper(DataSource ds, ObjectProvider<EmbedJob> embed, ObjectProvider<EmbedSettings> settings) {
         this.ds = ds;
         this.vectors = embed.getIfAvailable() != null;
+        this.reach = SearchModels.reach(settings.getIfAvailable());
     }
 
     @Scheduled(initialDelayString = "${suci.search.reindex-sweep-seconds:60}000", fixedDelayString = "${suci.search.reindex-sweep-seconds:60}000")
     public void sweep() {
         try {
-            int queued = PgReindex.sweep(ds, IndexStep.VERSION, vectors, MOST);
+            // the residency of the embedder in use: an Edition it may not be sent is not queued for vectors (S15 §2, review B2); a model this node
+            // cannot reach gets no embed work from here
+            var where = vectors ? reach.apply(com.ash.suci.llm.store.Jdbc.tx(ds, com.ash.suci.persistence.PgVectors::model)) : java.util.Optional.<SearchModels.Reach>empty();
+            int queued = PgReindex.sweep(ds, IndexStep.VERSION, where.isPresent(), MOST, where.map(r -> com.ash.suci.hosted.Residencies.rank(r.residency())).orElse(0));
             if (queued > 0) {
                 LOG.info("Search: {} Editions queued to be indexed again or get their vectors", queued);
             }

@@ -67,7 +67,18 @@ public class EmbedPolicyChange implements ChangeHandler {
         after.put("maxResidency", p.policy().maxResidency());
         after.put("locked", p.policy().locked());
         after.put("from", p.node().toString());
-        return new Description("Let the passages under " + p.node() + " be embedded up to " + p.policy().maxResidency()
+        // review L7: lifting a lock also lets the wider policies below it come into force; the summary says how many, and how far the furthest goes
+        Optional<EmbedPolicies.Policy> own = EmbedPolicies.own(c, p.node(), false);
+        String lift = "";
+        if (own.isPresent() && own.get().locked() && !p.policy().locked()) {
+            EmbedPolicies.Below below = EmbedPolicies.below(c, p.node());
+            after.put("lockLifted", true);
+            after.put("policiesBelow", below.count());
+            after.put("furthestBelow", below.furthest());
+            lift = ", lifting its lock" + (below.count() == 0 ? "" : " so that " + below.count() + " policies below it come into force, the furthest up to "
+                    + below.furthest());
+        }
+        return new Description("Let the passages under " + p.node() + " be embedded up to " + p.policy().maxResidency() + lift
                 + (p.policy().locked() ? ", locked for everything below" : "") + "; sealed and personal-data passages still stay local.",
                 write(Map.of("before", before, "after", after)));
     }
@@ -87,7 +98,9 @@ public class EmbedPolicyChange implements ChangeHandler {
     @Override
     public void apply(Connection c, String payloadJson, String approver) throws SQLException {
         PolicyAt p = read(payloadJson);
-        EmbedPolicies.set(c, p.node(), p.policy(), approver, ChangeHandler.applying(c).changeId());
+        ChangeHandler.Applying applying = ChangeHandler.applying(c);
+        // set_by is who proposed it, as embed_models.added_by (review L16); the approver is on the change
+        EmbedPolicies.set(c, p.node(), p.policy(), applying.proposer(), applying.changeId());
     }
 
     /** The payload of a policy at a node. */
