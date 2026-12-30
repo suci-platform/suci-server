@@ -148,6 +148,7 @@ class RecordsServerTest {
         Answer scope = post("ivy", "/api/v1/holds/" + id + "/scopes", "{\"kind\":\"VOLUME\",\"node\":\"" + POLICY + "\"}");
         assertEquals(404, scope.status());
         assertEquals(missing.detail(), scope.detail());
+        assertEquals(404, post("ivy", "/api/v1/holds/" + id + "/scopes", "{\"kind\":\"WHAT\"}").status(), "a malformed scope from a reader: 404 (B2)");
         assertEquals(404, post("ivy", "/api/v1/holds/" + id + "/release", "{\"reason\":\"Let it go now.\"}").status());
         assertEquals(404, post("cora", "/api/v1/holds/" + id + "/scopes", "{\"kind\":\"NODE\",\"node\":\"" + NOPE + "\"}").status(), "a missing node");
 
@@ -180,7 +181,14 @@ class RecordsServerTest {
         assertEquals(404, noEvents.status());
         assertEquals(404, hiddenEvents.status());
         assertEquals(noEvents.detail(), hiddenEvents.detail());
-        assertEquals(404, post("ivy", "/api/v1/retention/events", "{\"volume\":\"" + POLICY + "\",\"concept\":\"ACCOUNT_CLOSED\",\"occurredOn\":\"2026-01-02\"}").status());
+        assertEquals(404, post("ivy", "/api/v1/retention/events", "{\"volume\":\"" + POLICY + "\",\"concept\":\"https://bank.example/onto#AccountClosed\",\"occurredOn\":\"2026-01-02\"}").status());
+        // B2: the right before the value, so a malformed body from a caller without the right is still the 404 of a missing thing
+        for (String[] door : new String[][] {{"/api/v1/holds", "{}"}, {"/api/v1/holds", "{\"code\":\"lower case\",\"scopes\":[{\"kind\":\"WHAT\"}]}"},
+                {"/api/v1/retention/schedules", "{}"}, {"/api/v1/retention/schedules", "{\"code\":\"RS\",\"period\":\"P99999999999999999999Y\"}"},
+                {"/api/v1/retention/events", "{\"volume\":\"" + POLICY + "\",\"concept\":\"not an iri\",\"occurredOn\":\"yesterday\"}"},
+                {"/api/v1/dispositions/" + UUID.randomUUID() + "/decide", "{\"decision\":\"MAYBE\",\"keepUntil\":\"soon\"}"}}) {
+            assertEquals(404, post("ivy", door[0], door[1]).status(), door[0] + " " + door[1]);
+        }
 
         assertEquals(404, get("ivy", "/api/v1/dispositions").status());
         assertEquals(200, get("cora", "/api/v1/dispositions").status());

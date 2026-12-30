@@ -2312,8 +2312,8 @@ BEGIN
   RETURN n;
 END $$;
 
--- Retention (work kind librarian.expire): forgets the sealed text of at most batch answers recorded before cutoff, oldest first; returns how
--- many. Refuses a cutoff less than six months back (the EU AI Act keeps logs at least that long), whatever a setting says.
+-- Retention (work kind librarian.expire): forgets the sealed text of at most batch answers recorded before cutoff, oldest first, never one
+-- that used an Edition under legal hold; returns how many. Refuses a cutoff less than six months back (the EU AI Act keeps logs at least that long), whatever a setting says.
 CREATE FUNCTION librarian_expire(cutoff TIMESTAMPTZ, batch INT) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE n INT;
 BEGIN
@@ -2326,6 +2326,9 @@ BEGIN
   UPDATE librarian_answers a SET question_enc = NULL, response_enc = NULL, key_enc = NULL, purged = 'EXPIRED', purged_at = now()
    WHERE a.answer_id IN (SELECT x.answer_id FROM librarian_answers x
                           WHERE x.at < cutoff AND (x.question_enc IS NOT NULL OR x.response_enc IS NOT NULL OR x.key_enc IS NOT NULL)
+                            -- a legal hold stops the expiry of an answer that used a held Edition (S17 §3)
+                            AND NOT EXISTS (SELECT 1 FROM librarian_answer_passages p WHERE p.answer_id = x.answer_id
+                                               AND EXISTS (SELECT 1 FROM card_holds(p.card_id)))
                           ORDER BY x.at, x.answer_id LIMIT batch FOR UPDATE SKIP LOCKED);
   GET DIAGNOSTICS n = ROW_COUNT;
   PERFORM librarian_vacuum(n);
@@ -2607,7 +2610,7 @@ CREATE TRIGGER ripple_runs_no_truncate BEFORE TRUNCATE ON ripple_runs FOR EACH S
 -- then from the references. DONE and DISMISSED take one sentence of note from the person closing it (closed_why PERSON), sealed: note_enc is
 -- AES-256-GCM under the task's own data key, bound to task_id, and key_enc that key wrapped by a key ring's master key. A shred of the source
 -- card, of either card of its run, or of the dependent Edition empties detail and the note and dismisses an open task (closed_why SHREDDED);
--- the row stays.
+-- the row stays. A task whose subject ended with no person (a DSAR case ran out) is DISMISSED by nobody with no note (closed_why EXPIRED).
 -- Sprint 17 adds its kinds, each about a subject_id (never a ripple's columns): review.step (a workflow run, workflow_runs.run_id),
 -- disposition.review (a disposition item), dsar.review (a DSAR case), each also about one Edition (card_id) and its Volume (node_id);
 -- hold.notice (a legal matter, to a custodian), breakglass.review (a break-glass grant) and crossing.review (a wall crossing), about no
@@ -2632,7 +2635,7 @@ CREATE TABLE tasks (
   replaced_at         TIMESTAMPTZ,                     -- when a later ripple last replaced its references
   closed_by           TEXT REFERENCES principals(principal_id),
   closed_at           TIMESTAMPTZ,
-  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED')),
+  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED','EXPIRED')),   -- S17: EXPIRED, its subject ended with no person (a case ran out)
   note_enc            BYTEA,
   key_enc             BYTEA,
   shredded_at         TIMESTAMPTZ,
@@ -2654,7 +2657,9 @@ CREATE TABLE tasks (
   CONSTRAINT tasks_sealed CHECK ((note_enc IS NULL) = (key_enc IS NULL) AND (note_enc IS NULL OR closed_why = 'PERSON')),
   CONSTRAINT tasks_note CHECK (closed_why IS DISTINCT FROM 'PERSON' OR note_enc IS NOT NULL OR shredded_at IS NOT NULL),
   CONSTRAINT tasks_shredded CHECK (shredded_at IS NULL OR (detail IS NULL AND note_enc IS NULL AND key_enc IS NULL)),
-  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')));
+  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')),
+  -- S17 (S17 review, privacy ruling 2): a task the system closes because its subject ended (a DSAR case ran out) is DISMISSED, by nobody, with no note
+  CONSTRAINT tasks_expired CHECK (closed_why IS DISTINCT FROM 'EXPIRED' OR state = 'DISMISSED'));
 CREATE UNIQUE INDEX tasks_one_open ON tasks (node_id, source_volume, kind, shelf_id) NULLS NOT DISTINCT WHERE state = 'OPEN' AND kind LIKE 'ripple.%';
 CREATE UNIQUE INDEX tasks_one_open_subject ON tasks (kind, subject_id, card_id, assignee_principal, assignee_group, by_permission) NULLS NOT DISTINCT
   WHERE state = 'OPEN' AND kind NOT LIKE 'ripple.%';
@@ -3129,8 +3134,9 @@ CREATE TRIGGER legal_matters_check BEFORE INSERT OR UPDATE OR DELETE ON legal_ma
 CREATE TRIGGER legal_matters_no_truncate BEFORE TRUNCATE ON legal_matters FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- What a matter holds: a node (everything under it, Editions published later included), a Volume, one Edition (CARD), or a custodian (the
--- Editions that person acquired and those of the Volumes they own under volume_owners; cut line 5). Bitemporal and close-only; adding a scope
--- applies at once, narrowing one goes with an approved change. Adding one takes the hold lock exclusively (matter_scopes_check), so it waits
+-- Editions that person or an agent of theirs acquired and those of the Volumes they own under volume_owners; cut line 5; scope_covers).
+-- Bitemporal and close-only; adding a scope applies at once, and a scope is never removed: to narrow a matter, open the narrower one and
+-- release the wide one (matter.release, two people; ruling 3 of the records review). Adding one takes the hold lock exclusively (matter_scopes_check), so it waits
 -- for every destruction already past card_held, and every destruction after it sees it: a matter opened one instant before a destruction
 -- wins, and one opened after finds the Edition already gone.
 CREATE TABLE matter_scopes (
@@ -3189,9 +3195,24 @@ BEGIN
 END $$;
 CREATE TRIGGER matter_custodians_check BEFORE UPDATE OR DELETE ON matter_custodians FOR EACH ROW EXECUTE FUNCTION matter_custodians_check();
 
--- The OPEN matters that hold a card now, from the matters themselves (never from a list a job keeps): a CARD scope naming it, a VOLUME scope
--- naming its Volume, a NODE scope at or above its Volume, or a CUSTODIAN who acquired it or has owned its Volume at any time since the scope was added (a later change of owner, made at once
--- by one person, never lifts a hold: only matter.release does). Read with hold.manage only.
+-- What one scope of a matter covers (S17 §3; the one rule, L7r): a CARD scope that Edition, a NODE or VOLUME scope every Edition at or
+-- under its node (following the node's live path; moving out of a held node is refused, library_nodes_hold_move), a CUSTODIAN what they
+-- acquired themselves or through an agent of theirs (people_behind, L7), and the Volumes they have owned at any time since the scope was added
+-- (a later change of owner, made at once by one person, never lifts a hold: only matter.release does). A group's Volumes are not a person's.
+CREATE FUNCTION scope_covers(p_kind TEXT, p_node UUID, p_card UUID, p_principal TEXT, p_since TIMESTAMPTZ, p_target UUID, p_volume UUID,
+                             p_volume_path ltree) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT CASE p_kind
+    WHEN 'CARD' THEN p_card = p_target
+    WHEN 'NODE' THEN EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = p_node AND h.ltree_path @> p_volume_path)
+    WHEN 'VOLUME' THEN EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = p_node AND h.ltree_path @> p_volume_path)
+    WHEN 'CUSTODIAN' THEN EXISTS (SELECT 1 FROM acquisitions a WHERE a.card_id = p_target AND p_principal IN (SELECT people_behind(a.acquired_by)))
+                       OR EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = p_volume AND o.principal_id = p_principal
+                                     AND (o.tx_to IS NULL OR o.tx_to > p_since))
+    ELSE FALSE END
+$$;
+
+-- The OPEN matters that hold a card now, from the matters themselves (never from a list a job keeps), by scope_covers. Read with hold.manage
+-- only.
 CREATE FUNCTION card_holds(card UUID) RETURNS TABLE (matter_id UUID, code TEXT) LANGUAGE sql STABLE SET search_path = suci AS $$
   SELECT DISTINCT m.matter_id, m.code
     FROM catalog_cards c
@@ -3199,11 +3220,21 @@ CREATE FUNCTION card_holds(card UUID) RETURNS TABLE (matter_id UUID, code TEXT) 
     JOIN matter_scopes s ON s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
     JOIN legal_matters m ON m.matter_id = s.matter_id AND m.state = 'OPEN'
    WHERE c.card_id = card
-     AND ((s.kind = 'CARD' AND s.card_id = c.card_id)
-          OR (s.kind IN ('NODE','VOLUME') AND EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = s.node_id AND h.ltree_path @> v.ltree_path))
-          OR (s.kind = 'CUSTODIAN' AND (EXISTS (SELECT 1 FROM acquisitions a WHERE a.card_id = c.card_id AND a.acquired_by = s.principal_id)
-                                        OR EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = c.volume_node_id AND o.principal_id = s.principal_id
-                                                      AND (o.tx_to IS NULL OR o.tx_to > s.tx_from)))))
+     AND scope_covers(s.kind, s.node_id, s.card_id, s.principal_id, s.tx_from, c.card_id, c.volume_node_id, v.ltree_path)
+$$;
+
+-- The Editions a matter's current scopes cover, open or released, by the same rule (L7r): what HELD and UNHELD are worked out over.
+CREATE FUNCTION matter_cards(matter UUID) RETURNS SETOF UUID LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT DISTINCT c.card_id
+    FROM matter_scopes s
+    JOIN catalog_cards c ON (s.kind = 'CARD' AND c.card_id = s.card_id)
+                         OR (s.kind IN ('NODE','VOLUME') AND c.volume_node_id IN (SELECT v2.node_id FROM library_nodes h JOIN library_nodes v2
+                                                                                   ON h.ltree_path @> v2.ltree_path WHERE h.node_id = s.node_id))
+                         OR (s.kind = 'CUSTODIAN' AND (c.card_id IN (SELECT a.card_id FROM acquisitions a WHERE s.principal_id IN (SELECT people_behind(a.acquired_by)))
+                                                       OR c.volume_node_id IN (SELECT o.node_id FROM volume_owners o WHERE o.principal_id = s.principal_id)))
+    JOIN library_nodes v ON v.node_id = c.volume_node_id
+   WHERE s.matter_id = matter AND s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
+     AND scope_covers(s.kind, s.node_id, s.card_id, s.principal_id, s.tx_from, c.card_id, c.volume_node_id, v.ltree_path)
 $$;
 
 -- THE one function for "is it held" (S17 §0): whether any OPEN matter holds the card now. Called inside the transaction that destroys
@@ -3215,6 +3246,33 @@ BEGIN
   PERFORM pg_advisory_xact_lock_shared(hashtextextended('suci-legal-holds', 0));
   RETURN EXISTS (SELECT 1 FROM card_holds(card));
 END $$;
+
+-- A move out of a held node (B5 of the records review): a NODE or VOLUME scope follows the node's live path, so moving a Volume out from under
+-- an OPEN matter's node would lift the hold with directory.manage alone, which only matter.release (two people) may do. A move takes the hold
+-- lock exclusively (so it waits for a destruction past card_held, and a destruction waits for it), and is refused while the old place is held
+-- and the new one is not. Checked per statement, after it, so a subtree moving with its held node is allowed.
+CREATE FUNCTION library_nodes_hold_lock() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NEW.ltree_path IS DISTINCT FROM OLD.ltree_path THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('suci-legal-holds', 0));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER library_nodes_hold_lock BEFORE UPDATE OF ltree_path ON library_nodes FOR EACH ROW EXECUTE FUNCTION library_nodes_hold_lock();
+CREATE FUNCTION library_nodes_hold_move() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM moved_old o JOIN moved_new n ON n.node_id = o.node_id AND n.ltree_path IS DISTINCT FROM o.ltree_path
+               JOIN matter_scopes s ON s.kind IN ('NODE','VOLUME') AND s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
+               JOIN legal_matters m ON m.matter_id = s.matter_id AND m.state = 'OPEN'
+               JOIN library_nodes h ON h.node_id = s.node_id
+               LEFT JOIN moved_old ho ON ho.node_id = h.node_id
+              WHERE coalesce(ho.ltree_path, h.ltree_path) @> o.ltree_path AND NOT (h.ltree_path @> n.ltree_path)) THEN
+    RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER library_nodes_hold_move AFTER UPDATE ON library_nodes REFERENCING OLD TABLE AS moved_old NEW TABLE AS moved_new
+  FOR EACH STATEMENT EXECUTE FUNCTION library_nodes_hold_move();
 
 -- Retention schedules (F-RM-01, owner decision 7): rows, not rules evaluated from the ontology. A schedule (code, ISO 8601 period, trigger,
 -- action, the citation it rests on) is bound to a record class of the ontology (record_class_iri; at most one schedule per class) or to nodes
@@ -3335,8 +3393,9 @@ BEGIN
   IF jsonb_typeof(j) <> 'object' THEN
     RETURN FALSE;
   END IF;
-  -- no string anywhere that could carry a hash
-  IF EXISTS (SELECT 1 FROM jsonb_path_query(j, 'strict $.**') x WHERE jsonb_typeof(x) = 'string'
+  -- no string anywhere that could carry a hash, but the Call Number and the three seats (B1 of the records review): a long Volume name or a
+  -- pairwise OIDC subject is not a hash, and destruction_certificates_check pins each of them to the card and to principals
+  IF EXISTS (SELECT 1 FROM jsonb_path_query(j - 'callNumber' - 'decidedBy' - 'approvedBy' - 'destroyedBy', 'strict $.**') x WHERE jsonb_typeof(x) = 'string'
                 AND (x #>> '{}' ~ '[0-9A-Fa-f]{32,}' OR x #>> '{}' ~ '[A-Za-z0-9+/_-]{43,}')) THEN
     RETURN FALSE;
   END IF;
@@ -3398,6 +3457,10 @@ BEGIN
      OR (j ? 'edition' AND (j ->> 'edition')::int IS DISTINCT FROM c.version_num)
      OR (j ? 'keyId' AND j ->> 'keyId' IS DISTINCT FROM c.key_id) THEN
     RAISE EXCEPTION 'suci: a certificate says of its card only what the card is' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY[j ->> 'decidedBy', j ->> 'approvedBy', j ->> 'destroyedBy']) p
+              WHERE p IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals x WHERE x.principal_id = p)) THEN
+    RAISE EXCEPTION 'suci: the people on a certificate are principals' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END $$;
@@ -3564,7 +3627,7 @@ CREATE TRIGGER dsar_cases_check BEFORE INSERT OR UPDATE OR DELETE ON dsar_cases 
 CREATE TRIGGER dsar_cases_no_truncate BEFORE TRUNCATE ON dsar_cases FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- Where a case's subject is named: references only, each in its own column, and no column that could hold text. PASSAGE: a passage's
--- ordinal; MENTION: a Tier 2 extraction (tier, ordinal); FACT: a fact's key (tier, ordinal); TRIPLE: a quad's four ids; ANSWER: a
+-- ordinal; MENTION: an extraction of any tier (tier, ordinal; S17 review, privacy ruling 4); FACT: a fact's key (tier, ordinal); TRIPLE: a quad's four ids; ANSWER: a
 -- Librarian answer asked by the subject; AUDIT: an audit line about the subject (cut line 7: ANSWER and AUDIT). review: the officer, or
 -- outside the officer's scope the Volume's owner or curators through a dsar.review task, marks a hit INCLUDED or EXCLUDED, once. A shred of
 -- the card deletes its hits (records_forget), and nothing else does.
@@ -3584,7 +3647,7 @@ CREATE TABLE dsar_hits (
   found_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT dsar_hits_ref CHECK (COALESCE(CASE kind
     WHEN 'PASSAGE' THEN card_id IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_tier, ref_quad, ref_answer, ref_audit) = 0
-    WHEN 'MENTION' THEN card_id IS NOT NULL AND ref_tier = 2 AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
+    WHEN 'MENTION' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
     WHEN 'FACT' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
     WHEN 'TRIPLE' THEN card_id IS NOT NULL AND array_ndims(ref_quad) = 1 AND cardinality(ref_quad) = 4 AND array_position(ref_quad, NULL) IS NULL
                        AND num_nonnulls(ref_tier, ref_ordinal, ref_answer, ref_audit) = 0

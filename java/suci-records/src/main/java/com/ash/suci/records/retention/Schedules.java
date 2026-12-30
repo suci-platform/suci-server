@@ -10,7 +10,7 @@ import java.util.UUID;
 
 /**
  * The one query that says which schedule rules an Edition and what its trigger days are (S17 §4): the schedule of its record class if the
- * ontology gives it one (read from the card's metadata, {@code recordClass}), else the nearest binding up the tree, else none (and an Edition
+ * ontology gives it one (the submitter's metadata, {@code collected_meta.recordClass}, never what a model read out of the text; ruling 2), else the nearest binding up the tree, else none (and an Edition
  * with none is never due). Current versions only, valid now. Shared by {@link PgRetention} and {@link PgRetentionSweep}.
  */
 final class Schedules {
@@ -25,7 +25,7 @@ final class Schedules {
     static final String RULING = "CROSS JOIN LATERAL (SELECT x.schedule_id, x.version, x.code, x.record_class_iri, x.period, x.trigger, x.event_concept, x.action, "
             + "x.citation FROM (SELECT rs.schedule_id, rs.version, rs.code, rs.record_class_iri, rs.period, rs.trigger, rs.event_concept, rs.action, rs.citation, "
             + "0 AS rank, 0 AS depth FROM retention_schedules rs WHERE rs.tx_to IS NULL AND rs.valid_from <= now() AND (rs.valid_to IS NULL OR rs.valid_to > now()) "
-            + "AND rs.record_class_iri IS NOT NULL AND rs.record_class_iri = coalesce(c.collected_meta ->> 'recordClass', c.extracted_meta ->> 'recordClass') "
+            + "AND rs.record_class_iri IS NOT NULL AND rs.record_class_iri = c.collected_meta ->> 'recordClass' "
             + "UNION ALL SELECT rs.schedule_id, rs.version, rs.code, rs.record_class_iri, rs.period, rs.trigger, rs.event_concept, rs.action, rs.citation, "
             + "1, nlevel(n.ltree_path) FROM retention_bindings b JOIN library_nodes n ON n.node_id = b.node_id AND n.ltree_path @> v.ltree_path "
             + "JOIN retention_schedules rs ON rs.schedule_id = b.schedule_id AND rs.tx_to IS NULL AND rs.valid_from <= now() AND (rs.valid_to IS NULL OR rs.valid_to > now()) "

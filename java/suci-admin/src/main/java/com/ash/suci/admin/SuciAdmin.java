@@ -65,7 +65,7 @@ public final class SuciAdmin {
               search reindex --model ID [--under DN]          embed with a model beside the one in use (its canary is checked first; readers see no change)
                                                               (without --under: every Library you manage); run in the background
 
-            """ + ScimCommands.USAGE + """
+            """ + ScimCommands.USAGE + CertificateCommands.USAGE + """
 
             Options:  --server URL  --key KEY  --json (raw JSON out)
             Environment:  SUCI_SERVER, SUCI_KEY; or server= and key= in ~/.suci/admin.properties
@@ -299,6 +299,7 @@ public final class SuciAdmin {
                 });
             }
             case "scim" -> new ScimCommands(this).run(a);
+            case "certificate" -> new CertificateCommands(this).run(a);
             case "graph" -> graph(a);
             case "tier3" -> {
                 String sub = a.required("a tier3 command (reextract)");

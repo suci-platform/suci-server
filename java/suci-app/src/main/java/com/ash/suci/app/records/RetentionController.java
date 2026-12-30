@@ -67,6 +67,7 @@ public class RetentionController {
     @PostMapping("/api/v1/retention/schedules")
     public Map<String, Object> proposeSchedule(@RequestBody(required = false) ScheduleBody b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
+        RecordsHttp.readable(call(() -> retention.manages(who)), PgRetention.NO_SCHEDULE);      // the right before the value (B2)
         if (b == null) {
             throw new SuciException(ErrorCode.BAD_REQUEST, "A schedule needs a code, a period, a trigger, an action and a citation.");
         }
@@ -123,7 +124,7 @@ public class RetentionController {
     public Map<String, Object> record(@RequestBody(required = false) EventBody b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         CallNumber v = RecordsHttp.node(b == null ? null : b.volume(), PgRetention.NO_NODE);
-        UUID id = call(() -> retention.recordEvent(v, b.concept(), RecordsHttp.day(b.occurredOn(), "The day it happened"), who));
+        UUID id = call(() -> retention.recordEvent(v, b.concept(), RecordsHttp.dayOrNull(b.occurredOn()), who));
         return Map.of("eventId", id.toString());
     }
 

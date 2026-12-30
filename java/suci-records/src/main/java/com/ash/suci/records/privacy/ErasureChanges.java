@@ -23,6 +23,9 @@ import java.util.UUID;
  */
 public final class ErasureChanges implements ChangeHandler {
 
+    /** The change's reason: a fixed sentence (S17 review B4p); the basis and the case say why, and a free sentence could name the subject. */
+    public static final String REASON = "An approved erasure of named Editions; the request holds its basis.";
+
     private final RecordsStore store;
 
     public ErasureChanges(RecordsStore store) {

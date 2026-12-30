@@ -17,7 +17,8 @@ import java.util.UUID;
 /**
  * {@code dsar.open} (S17 §6): a second person opens a proposed case, which then lives {@code suci.dsar.case-days} and queues its search (work
  * kind dsar.search). Proposed with dsar.manage over the installation, approved with change.approve (a compliance officer); the proposer never
- * opens their own case (four eyes, and same_person for an agent's sponsor). The change carries the case id only: its reason and summary are
+ * opens their own case (four eyes, and same_person for an agent's sponsor), and the approver must first have read the names and reason at the
+ * case's subject door (an audited {@code subject.read}: S17 review B1p, ruling 5). The change carries the case id only: its reason and summary are
  * fixed sentences, because the subject and the officer's reason stay sealed on the case. Stateless.
  */
 public final class DsarChanges implements ChangeHandler {
@@ -88,6 +89,11 @@ public final class DsarChanges implements ChangeHandler {
         }
         if (RecordsStore.samePerson(c, r.openedBy(), approver)) {
             throw new IllegalStateException("the person who proposed a case never opens it");
+        }
+        // the approval is not blind (S17 review B1p, ruling 5): the approver has read what is searched for, at the case's subject door
+        if (!RecordsStore.exists(c, "SELECT 1 FROM audit_log WHERE action = ? AND target = ? AND principal_id = ? AND outcome = 'ALLOWED' "
+                + "AND detail ->> 'kind' = ?", RecordsVocabulary.AUDIT_DSAR, id.toString(), approver, PgDsarCases.SUBJECT_READ)) {
+            throw new IllegalStateException("read the case's names and reason before opening it");
         }
         RecordsStore.exec(c, "UPDATE dsar_cases SET state = 'OPEN', opened_at = now(), expires_at = now() + make_interval(days => ?) WHERE case_id = ?",
                 settings.dsarCaseDays(), id);

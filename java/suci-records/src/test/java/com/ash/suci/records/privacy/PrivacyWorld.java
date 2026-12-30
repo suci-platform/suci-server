@@ -102,12 +102,22 @@ final class PrivacyWorld implements AutoCloseable {
     final PgDsarSearch search;
     final PgErasures erasures;
 
+    /** Sets a server setting for every new session of the test database and renews the pool's connections (a fixed name and value). */
+    void databaseSetting(String setting, String value) throws SQLException {
+        try (Connection c = DriverManager.getConnection(admin, user, password); Statement st = c.createStatement()) {
+            st.execute("ALTER DATABASE " + name + " SET " + setting + " = " + value);
+        }
+        ds.getHikariPoolMXBean().softEvictConnections();
+    }
+
     private PrivacyWorld() throws SQLException {
         admin = System.getenv("SUCI_TEST_DB_URL");
         user = System.getenv().getOrDefault("SUCI_TEST_DB_USER", "postgres");
         password = System.getenv().getOrDefault("SUCI_TEST_DB_PASSWORD", "");
         try (Connection c = DriverManager.getConnection(admin, user, password); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
+            // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search refuses otherwise)
+            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
         }
         String url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, password)) {

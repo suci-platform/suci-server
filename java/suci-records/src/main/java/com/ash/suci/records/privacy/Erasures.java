@@ -15,10 +15,10 @@ public interface Erasures {
      * Proposes erasing these Editions; the request's id. When any of them is held, the request is recorded REFUSED_HOLD and the call is
      * refused with the hold sentence (§3).
      */
-    UUID propose(ErasureBasis basis, UUID caseId, List<UUID> cards, String reason, String actor);
+    UUID propose(ErasureBasis basis, UUID caseId, List<UUID> cards, String actor);
 
     /** The id of the proposed erasure.approve change. */
-    UUID proposeApproval(UUID request, String reason, String actor);
+    UUID proposeApproval(UUID request, String actor);
 
     /** Destroys one approved Edition; the certificate's id. */
     UUID destroy(UUID request, UUID card, String actor);

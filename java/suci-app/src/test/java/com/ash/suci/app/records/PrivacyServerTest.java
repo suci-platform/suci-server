@@ -69,6 +69,8 @@ class PrivacyServerTest {
         name = "suci_pserver_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
+            // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search refuses otherwise)
+            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
         }
         url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
@@ -135,6 +137,12 @@ class PrivacyServerTest {
         assertEquals(200, proposed.status(), proposed.text());
         assertFalse(proposed.text().contains("Jane"), "the subject is never echoed");
         String id = proposed.body().path("caseId").asText();
+        assertEquals(404, get("priya", "/api/v1/dsar/cases/" + id + "/subject").status(), "the proposer does not read it to approve it");
+        assertEquals(404, get("ivy", "/api/v1/dsar/cases/" + id + "/subject").status(), "nor does a reader");
+        Answer read = get("cora", "/api/v1/dsar/cases/" + id + "/subject");
+        assertEquals(200, read.status(), read.text());
+        assertTrue(read.text().contains("Jane Roe"), "the approver reads what will be searched for");
+        assertEquals("no-store", read.cacheControl());
         Answer opened = post("cora", "/api/v1/admin/changes/" + proposed.body().path("changeId").asText() + "/approve", "{}");
         assertEquals(200, opened.status(), opened.text());
         assertFalse(opened.text().contains("Jane"), "nor shown to the approver");
@@ -157,7 +165,16 @@ class PrivacyServerTest {
         }
         assertEquals(404, get("priya", "/api/v1/dsar/cases/not-a-case").status());
         assertEquals(404, get("ivy", "/api/v1/dsar/tasks/" + UUID.randomUUID()).status());
+        // a malformed body from a stranger is still the missing thing: the right is judged before the values
+        Answer malformed = post("ivy", "/api/v1/dsar/cases", "{\"names\":[]}");
+        assertEquals(404, malformed.status(), "a malformed case from a reader");
+        assertEquals(missing.detail(), malformed.detail());
+        Answer review = post("ivy", "/api/v1/dsar/cases/" + id + "/hits/" + UUID.randomUUID() + "/review", "{\"review\":\"MAYBE\"}");
+        assertEquals(404, review.status(), "a malformed review from a reader");
+        assertEquals(400, post("priya", "/api/v1/dsar/cases", "{\"names\":[]}").status(), "the officer hears what is wrong");
         assertEquals(200, post("priya", "/api/v1/dsar/cases/" + id + "/close", "{}").status());
+        Answer closed = get("priya", "/api/v1/dsar/cases/" + id + "/hits");
+        assertEquals(0, closed.body().path("hits").size(), "a closed case shows its state only");
     }
 
     @Test
@@ -180,9 +197,15 @@ class PrivacyServerTest {
         }
         assertTrue(post("priya", "/api/v1/erasures", "{\"basis\":\"ORDER\",\"cards\":[\"" + UUID.randomUUID() + "\"]}").status() == 404,
                 "a missing Edition is a missing thing");
+        Answer malformed = post("ivy", "/api/v1/erasures", "{\"basis\":\"NONE\",\"cards\":[]}");
+        assertEquals(404, malformed.status(), "a malformed erasure from a reader");
+        assertEquals(noErasure.detail(), malformed.detail());
+        assertEquals(404, post("cora", "/api/v1/erasures", "{\"basis\":\"ORDER\",\"cards\":[]}").status(),
+                "reading erasures (change.approve) is not proposing them");
+        assertEquals(400, post("priya", "/api/v1/erasures", "{\"basis\":\"NONE\",\"cards\":[]}").status(), "the proposer hears what is wrong");
     }
 
-    record Answer(int status, String text, JsonNode body) {
+    record Answer(int status, String text, JsonNode body, String cacheControl) {
 
         String detail() {
             return body == null ? "" : body.path("detail").asText();
@@ -199,7 +222,7 @@ class PrivacyServerTest {
         } catch (Exception notJson) {
             // not JSON
         }
-        return new Answer(response.getStatus(), text, body);
+        return new Answer(response.getStatus(), text, body, response.getHeader("Cache-Control"));
     }
 
     Answer get(String who, String template, Object... vars) throws Exception {

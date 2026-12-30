@@ -22,8 +22,13 @@ import java.sql.Array;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -47,6 +52,9 @@ public final class PgDsarCases implements DsarCases {
     public static final String NO_CASE = "There is no such case.";
     public static final String NO_HIT = "There is no such hit.";
     public static final String CLOSED = "This case is closed.";
+    /** The audit kind of a read that opened a case's subject (the approver's, or an Edition reviewer's). */
+    public static final String SUBJECT_READ = "subject.read";
+    static final String CHANGE_APPROVE = "change.approve";
     static final String SELECT_CASE = "SELECT case_id, state, opened_by, proposed_at, opened_at, expires_at, closed_at FROM dsar_cases";
     static final String SELECT_HIT = "SELECT h.hit_id, h.case_id, h.card_id, n.call_number, cc.version_num, h.kind, h.ref_tier, h.ref_ordinal, h.ref_quad, "
             + "h.ref_answer, h.ref_audit, h.review FROM dsar_hits h LEFT JOIN catalog_cards cc ON cc.card_id = h.card_id "
@@ -65,12 +73,13 @@ public final class PgDsarCases implements DsarCases {
 
     @Override
     public Proposal propose(List<String> namesAndIdentifiers, String reason, String actor) {
-        Subject subject = new Subject(Subject.reason(reason), Subject.names(namesAndIdentifiers));
         UUID id = UUID.randomUUID();
         return store.act(RecordsVocabulary.AUDIT_DSAR, id.toString(), actor, c -> {
             if (!holds(c, actor, RecordsVocabulary.DSAR_MANAGE, "")) {
                 throw new RecordsException(Kind.MISSING, NO_CASE);
             }
+            // the right first, then the values (a caller without it hears the missing case, whatever it sent)
+            Subject subject = new Subject(Subject.reason(reason), Subject.names(namesAndIdentifiers));
             UUID change;
             try {
                 change = changes.propose(c, RecordsVocabulary.CHANGE_DSAR_OPEN, Payload.of("case", id.toString()), DsarChanges.REASON, actor);
@@ -111,15 +120,111 @@ public final class PgDsarCases implements DsarCases {
         return store.read(c -> holds(c, actor, RecordsVocabulary.DSAR_MANAGE, ""));
     }
 
+    /**
+     * The sealed names and reason of a PROPOSED case, for the second person who will open it (S17 review B1p, ruling 5): a holder of
+     * change.approve over the installation who is not the proposer. The read is audited (kind {@code subject.read}, the case and who), and
+     * {@link DsarChanges} opens no case for an approver without that line. Anyone else, and any case not waiting, answers as a missing case.
+     */
+    @Override
+    public Optional<SubjectView> subject(UUID caseId, String actor) {
+        if (caseId == null) {
+            return Optional.empty();
+        }
+        Optional<SubjectView> out = store.read(c -> {
+            if (!holds(c, actor, CHANGE_APPROVE, "")) {
+                return Optional.<SubjectView>empty();
+            }
+            record Row(String openedBy, byte[] enc, byte[] key) {
+            }
+            List<Row> found = rows(c, "SELECT opened_by, subject_enc, key_enc FROM dsar_cases WHERE case_id = ? AND state = 'PROPOSED'",
+                    rs -> new Row(rs.getString(1), rs.getBytes(2), rs.getBytes(3)), caseId);
+            if (found.isEmpty() || RecordsStore.samePerson(c, found.getFirst().openedBy(), actor)) {
+                return Optional.<SubjectView>empty();
+            }
+            Subject s = Subject.read(store.open(c, Subject.aad(caseId), found.getFirst().enc(), found.getFirst().key()));
+            return Optional.of(new SubjectView(caseId, s.names(), s.reason()));
+        });
+        if (out.isPresent()) {
+            auditAlone(actor, caseId, SUBJECT_READ);
+        }
+        return out;
+    }
+
+    /**
+     * The case's places (owner decision 5, ruling 6): where the officer's scope reads the Edition, every hit with its reference; elsewhere one
+     * row per Edition and kind (Call Number, Edition, kind, PENDING until all its hits are reviewed), with no id, tier, ordinal or term ids,
+     * since how often and where a phrase stands is content. A case that is not open or searched shows its state only. An Edition this officer
+     * cannot read that has no open review task gets one now (the officer's scope, or the officer, may have changed since the search).
+     */
     @Override
     public List<DsarHit> hits(UUID caseId, String actor) {
-        return store.read(c -> {
-            if (caseId == null || !holds(c, actor, RecordsVocabulary.DSAR_MANAGE, "") || !exists(c, "SELECT 1 FROM dsar_cases WHERE case_id = ?", caseId)) {
+        record Read(List<DsarHit> hits, List<UUID> untasked) {
+        }
+        Read read = store.read(c -> {
+            record Case(String state, boolean live) {
+            }
+            List<Case> found = caseId == null || !holds(c, actor, RecordsVocabulary.DSAR_MANAGE, "") ? List.of()
+                    : rows(c, "SELECT state, expires_at > now() FROM dsar_cases WHERE case_id = ?", rs -> new Case(rs.getString(1), rs.getBoolean(2)), caseId);
+            if (found.isEmpty()) {
                 throw new RecordsException(Kind.MISSING, NO_CASE);
             }
+            Case k = found.getFirst();
+            if (!("OPEN".equals(k.state()) || "SEARCHED".equals(k.state()))) {
+                return new Read(List.of(), List.of());
+            }
             CardScope scope = access.scope(actor, Permission.READ, AsOf.now());
-            return rows(c, SELECT_HIT + " WHERE h.case_id = ?" + ORDER_HITS, rs -> hitRow(rs, scope), caseId);
+            List<DsarHit> all = rows(c, SELECT_HIT + " WHERE h.case_id = ?" + ORDER_HITS, rs -> hitRow(rs, scope), caseId);
+            List<UUID> untasked = new ArrayList<>();
+            if (k.live()) {
+                for (UUID card : all.stream().filter(h -> !h.readable() && h.cardId() != null).map(DsarHit::cardId).distinct().toList()) {
+                    if (exists(c, "SELECT 1 FROM dsar_hits h WHERE h.case_id = ? AND h.card_id = ? AND h.review = 'PENDING'", caseId, card)
+                            && !exists(c, "SELECT 1 FROM tasks t WHERE t.kind = ? AND t.subject_id = ? AND t.card_id = ? AND t.state = 'OPEN'",
+                                    RecordsVocabulary.TASK_DSAR_REVIEW, caseId, card)) {
+                        untasked.add(card);
+                    }
+                }
+            }
+            return new Read(places(all), untasked);
         });
+        if (!read.untasked().isEmpty()) {
+            store.act(RecordsVocabulary.AUDIT_DSAR, caseId.toString(), actor, c -> {
+                for (UUID card : read.untasked()) {
+                    PgDsarSearch.reviewTask(c, caseId, card);
+                }
+                store.audit(c, actor, RecordsVocabulary.AUDIT_DSAR, caseId.toString(), "ALLOWED", "review.task");
+                return null;
+            });
+        }
+        return read.hits();
+    }
+
+    /** Readable hits as they are; the others folded into one row per Edition and kind, at the place of the first, with no reference. */
+    static List<DsarHit> places(List<DsarHit> all) {
+        Map<String, HitReview> folded = new LinkedHashMap<>();
+        for (DsarHit h : all) {
+            if (!h.readable()) {
+                folded.merge(h.cardId() + "|" + h.kind(), h.review(), PgDsarCases::fold);
+            }
+        }
+        List<DsarHit> out = new ArrayList<>();
+        Set<String> shown = new HashSet<>();
+        for (DsarHit h : all) {
+            if (h.readable()) {
+                out.add(h);
+            } else if (shown.add(h.cardId() + "|" + h.kind())) {
+                out.add(new DsarHit(null, h.caseId(), null, h.volume(), h.edition(), h.kind(), null, null, null, null, null,
+                        folded.get(h.cardId() + "|" + h.kind()), false));
+            }
+        }
+        return out;
+    }
+
+    /** PENDING while any is; then INCLUDED if any is; else EXCLUDED. */
+    private static HitReview fold(HitReview a, HitReview b) {
+        if (a == HitReview.PENDING || b == HitReview.PENDING) {
+            return HitReview.PENDING;
+        }
+        return a == HitReview.INCLUDED || b == HitReview.INCLUDED ? HitReview.INCLUDED : HitReview.EXCLUDED;
     }
 
     @Override
@@ -129,9 +234,6 @@ public final class PgDsarCases implements DsarCases {
 
     /** {@link #review(UUID, HitReview, String)} of a hit that must belong to {@code caseId} (a door's path names both); null: any case. */
     public void review(UUID caseId, UUID hit, HitReview review, String actor) {
-        if (review == null || review == HitReview.PENDING) {
-            throw new RecordsException(Kind.INVALID, "A hit is reviewed INCLUDED or EXCLUDED.");
-        }
         store.act(RecordsVocabulary.AUDIT_DSAR, String.valueOf(hit), actor, c -> {
             record Row(UUID caseId, UUID card, String review, String state, boolean live, String callNumber) {
             }
@@ -152,6 +254,9 @@ public final class PgDsarCases implements DsarCases {
             }
             if (!("OPEN".equals(r.state()) || "SEARCHED".equals(r.state())) || !r.live()) {
                 throw new RecordsException(Kind.REFUSED, CLOSED);
+            }
+            if (review == null || review == HitReview.PENDING) {
+                throw new RecordsException(Kind.INVALID, "A hit is reviewed INCLUDED or EXCLUDED.");
             }
             if (!"PENDING".equals(r.review())) {
                 throw new RecordsException(Kind.REFUSED, "This hit is already reviewed.");
@@ -200,7 +305,7 @@ public final class PgDsarCases implements DsarCases {
             return Optional.of(new ReviewTask(task, r.caseId(), r.card(), volume, r.edition(), subject.names(), hits));
         });
         // opening the identifiers is itself a read worth a line: the case and who, never what
-        out.ifPresent(t -> store.alone(actor, RecordsVocabulary.AUDIT_DSAR, t.caseId().toString(), "ALLOWED"));
+        out.ifPresent(t -> auditAlone(actor, t.caseId(), SUBJECT_READ));
         return out;
     }
 
@@ -226,6 +331,15 @@ public final class PgDsarCases implements DsarCases {
     }
 
     // ------------------------------------------------------------------------------------------------------------------------ helpers
+
+    /** An ALLOWED line of {@code kind} about a case, in its own transaction (a read that opened the subject: who and which case, never what). */
+    private void auditAlone(String actor, UUID caseId, String kind) {
+        try (Connection c = store.dataSource().getConnection()) {
+            store.audit(c, actor, RecordsVocabulary.AUDIT_DSAR, caseId.toString(), "ALLOWED", kind);
+        } catch (SQLException e) {
+            throw new RecordsException(Kind.FAILED, "The audit log could not be written, so the subject is not shown.");
+        }
+    }
 
     /** Whether the principal reads the Volume now, by the one scope every door uses (walls, crossings and break-glass included). */
     private boolean reads(String principal, CallNumber volume) {

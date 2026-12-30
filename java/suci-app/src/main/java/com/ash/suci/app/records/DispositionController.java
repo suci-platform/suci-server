@@ -86,16 +86,16 @@ public class DispositionController {
     public Map<String, Object> decide(@PathVariable("id") String id, @RequestBody(required = false) Decide b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID item = id(id, PgDisposition.NO_ITEM);
-        if (b == null || b.decision() == null) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A decision is DESTROY or KEEP, with one sentence why.");
-        }
+        // a missing or unknown decision reaches the store, which checks the right first (B2) and then refuses it
+        Decide body = b == null ? new Decide(null, null, null) : b;
         Decision d;
         try {
-            d = Decision.valueOf(b.decision().strip().toUpperCase(Locale.ROOT));
+            d = body.decision() == null ? null : Decision.valueOf(body.decision().strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A decision is DESTROY or KEEP, with one sentence why.");
+            d = null;
         }
-        run(() -> disposition.decide(item, d, RecordsHttp.day(b.keepUntil(), "The next review"), b.reason(), who));
+        Decision decision = d;
+        run(() -> disposition.decide(item, decision, RecordsHttp.dayOrNull(body.keepUntil()), body.reason(), who));
         return item(call(() -> disposition.item(item, who)));
     }
 
