@@ -15,4 +15,20 @@
     <!-- the database tests build a fresh database from the one schema file -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version><scope>test</scope></dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!-- S15 review L13: FakeMessagesServer and the test database in a test jar, so suci-app's leakage v9 records what its server would send.
+           In a reactor build up to test (no package), Maven gives the dependants target/test-classes instead -->
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>test-jar</id>
+            <goals><goal>test-jar</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

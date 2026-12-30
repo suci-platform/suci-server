@@ -88,9 +88,14 @@ public final class FakeEmbeddingsServer implements AutoCloseable {
     private volatile boolean changed;
 
     public FakeEmbeddingsServer(int dimensions) throws IOException {
+        this(dimensions, 4);
+    }
+
+    /** With {@code threads} to answer on (a timing probe gives it enough that the fake never queues a call the server makes). */
+    public FakeEmbeddingsServer(int dimensions, int threads) throws IOException {
         this.dimensions = dimensions;
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        server.setExecutor(Executors.newFixedThreadPool(4));
+        server.setExecutor(Executors.newFixedThreadPool(threads));
         server.createContext("/", this::handle);
         server.start();
     }

@@ -115,7 +115,9 @@ public final class QueryVectors implements AutoCloseable {
             }
             return Optional.of(values.toString());
         } catch (Embedder.Unavailable e) {
-            pause(e.retryAfter());
+            if (!Duration.ZERO.equals(e.retryAfter())) {     // zero: not yet checked at start, asked again on the next query (review L11)
+                pause(e.retryAfter());
+            }
             LOG.warn("Search: the embedder gave no vector for a query, so words alone are searched: {}", e.getMessage());
             return Optional.empty();
         } catch (Embedder.Refused e) {
