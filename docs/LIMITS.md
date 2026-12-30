@@ -493,3 +493,76 @@ The words-skipped class answers by meaning only, with `wordsSkipped` in the answ
 - **One request at a time** per node.
 - **Windows:** `llama-server.exe` is not code-signed. AppLocker or WDAC may refuse it from a data folder; allow it by its SHA-256 (in `runtime.json`) and unpack it under the program folder (`suci.llm.bundled.runtime-dir`).
 - **Linux runtime:** the linux-x64 runtime in `suci-models` today is the build machine's own (glibc 2.43) and does not start on RHEL 8 or 9; the manylinux_2_28 build (`tools/llama-runtime/`) replaces it.
+
+## The Time Machine (S14)
+
+- **With `knownAt` earlier than now, the reader's card then, met with their card now.** A reader granted since sees nothing known before the grant; a reader revoked since does not read again by scrubbing back. The card then is taken as of `knownAt` (valid and known at that instant). With `validAt` alone, `knownAt` is now and the card now applies. Node moves, sponsors and role definitions are today's, as in the Access Explorer.
+- **An Edition withdrawn since is hidden at every instant.** As of a time, readers see the Edition the rule gave then only if it is still readable now. A later quarantine or shred hides it everywhere and never brings back the Edition before it. Each graph with a card costs one more `edition_readable` probe, also on reads of now (where it changes nothing).
+- **At most two as-of requests per reader at once, per server node**, across the explorer, `POST /graph/query` and MCP `query_graph`, search, facts, Shelf members (REST and MCP), the Edition door and ticks. A third is refused (429, one sentence). A SPARQL read made from inside a search or a Librarian question takes no second place. The refusal is audited DENIED on every door except search, where (as for its own cap of searches running) it is not.
+- **The Edition door reads as of a time** (`GET /api/v1/editions`, `/editions/{card}/content` and `/extracts` take `validAt` and `knownAt`). A reader may open the Edition the rule gave then, under their card then and now, if it is still readable now; one quarantined or shredded since is a 404, as one that does not exist. Curators see what they see now.
+- **Ticks are on the diagonal.** `GET /api/v1/stacks/{volume}/ticks` marks each Edition once, at the first commit, effective, publish, release or window time where `validAt = knownAt = t` gives it and the reader's card then covers the Volume. An Edition seen only off the diagonal (valid earlier than known) has no mark. A mark can sit at a release time, which shows that the Edition was held or quarantined until then; a reader saw the same then. At most 200 marks, the latest, with `truncated`. The statement has the explorer's 20 s budget; past it the answer has no marks and says `truncated`. Every answer and every 404 is audited (`stacks.ticks`).
+- **The cost of ticks grows with the Volume's Editions.** Each Edition costs one "readable now" probe; each readable one costs a `reader_edition` probe per instant tried, and inside each of those every hidden newer Edition is probed again: per hidden Edition, per instant tried. It does not grow with what is hidden elsewhere. So every 200 of ticks, a cut one too, is padded to a ladder of release times: it is released at its start plus the smallest step at least as long as its work, the steps 50 ms × 2^k for k = 0 to 9 (50 ms to 25,600 ms, above the 20 s budget; `suci.asof.ticks.pad-first-ms` sets the first). The wait holds the request's as-of place and no database connection; the 404, 400 and 429 read no Volume and are not padded. What remains is which step a Volume reaches, at most log2(10) ≈ 3.3 bits, and nothing below the first step. A cut answer (`truncated`, no marks) still shows that a Volume took past the 20 s budget. On each hardware class the p99.9 of leakage v8's `ks5` heavy side (1 visible and 100 hidden Editions) must be at most half the first step; otherwise the first step is raised and stated here. Leakage v8 measures it on the padded door (`leakage-v8:ks5`).
+- **An as-of read of a visible Volume costs one `reader_edition` probe, which walks that Volume's Editions, hidden ones included.** It is the residual §5 accepts (a visible Volume's hidden Editions), as for ticks. Leakage v8 measures it on Shelf members as of a time (`leakage-v8:ks3`); if it fails K-S, Shelf members as of a time take the same release ladder as ticks.
+- **The explorer reads SQL as of a time and on a Shelf.** The Graph Lens is now-only and knows no Shelf. On an external graph store with no history, Domain KG graphs as they were known earlier are refused on the explorer: "This graph store cannot read Domain KG graphs as they were known earlier; ask without knownAt."
+
+### As-of doors (S14)
+
+Every door that reads as of a time. "Scope then ∩ now" means the reader's card as of `knownAt` (when it is earlier than now) met with their card now, for an agent with the people behind it at both instants (`AsOfScope`). "Readable now" means the Edition the rule gave then, kept only if it is still readable now (`ReaderSql.editionAsOf` / `publishedAsOf`). A missing instant is now; neither may be later than now.
+
+| Door | Instants | As-of place | Applies |
+|---|---|---|---|
+| `POST /api/v1/graph/query` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now |
+| MCP `query_graph` | `validAt` | yes | scope now (known now); readable now |
+| SPARQL read from inside a search or a Librarian question (`via` search, librarian) | as the caller | no: the caller holds one | as the caller |
+| `GET /api/v1/graph/node` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` cut to members seen then |
+| `GET /api/v1/graph/neighbourhood` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` as node |
+| `GET /api/v1/graph/expand` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` as node |
+| `POST /api/v1/search` | `validAt`, `knownAt` | yes, one for the whole search (its concept lane included) | scope then ∩ now; readable now in every lane |
+| MCP `search_catalog` | `validAt` | yes (through search) | scope now (known now); readable now |
+| `GET /api/v1/facts` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` cut to members seen then |
+| `GET /api/v1/shelves/{id}/members` | `validAt`, `knownAt` | yes | Shelf visible now; members under scope then ∩ now; readable now |
+| MCP `get_shelf` | `validAt` | yes | Shelf visible now; members under scope now (known now); readable now |
+| `GET /api/v1/editions` | `validAt`, `knownAt` | yes | `content.read` now; the card then must cover the Volume; readable now (curators: what they see now) |
+| `GET /api/v1/editions/{card}/content`, `/extracts` | `validAt`, `knownAt` | yes, taken before the lookup | as `GET /api/v1/editions`; anything else is a 404 |
+| `GET /api/v1/stacks/{volume}/ticks` | none: every instant on the diagonal | yes | Volume readable now; each mark under the card at its instant; readable now |
+| `POST /api/v1/reading-rooms/{shelfId}/ask` | `validAt`, `knownAt` | yes, one for the whole question (its search takes none: `via` librarian) | Shelf visible now; as search with `shelf` |
+| `POST /api/v1/reading-rooms/answers/{id}/replay` | the answer's own pair | yes | passages: the Edition the rule gave at that pair, readable now, under scope now |
+
+Not on the Time Machine's rule, by design: the change feed (event history, the raw rule), the Access Explorer (`/api/v1/access/why|who|what`: rights as of a time, visibility now) and `GET /api/v1/stacks/ontologies` (bindings as of a time, no Editions). They take no as-of place.
+
+## The Librarian (S14)
+
+- **It reads only what the reader could have read without it.** The prompt holds the reader's question and the passages one `LibrarySearch` call gave that reader, on that Shelf, at that instant (audited as `search.query` with `via=librarian`), and nothing else. No tools, no history, temperature 0, a fixed seed. A passage whose nearest ANSWER policy is off is listed (`used=false`) but not sent.
+- **Quote checking proves a quote, not a claim.** A sentence is kept only if every cite names a passage of the prompt and quotes 20 to 300 characters of it verbatim, at least 12 of them letters or digits. A sentence that misreads its quote is not caught; claim-level grounding is S19. The model card says the same.
+- **A writer can bend the wording of an answer** for other readers of the same Volume by planting text in a passage. Quotes and citations stay true, and a passage matching the injection patterns is flagged (`injectionSuspect`) in the answer and the audit, never dropped. Quarantine of suspect passages is S20. The exam measures it.
+- **Local models only** (owner decision 2), whatever a node's Tier 3 policy says. With provider kind `none` (or no local provider) every ask is POLICY. Without an APPROVED model card listing ANSWER for the running model's digest, every ask is POLICY, in development too: every answer records the card it ran under.
+- **The Librarian's budget is the installation's only:** `llm.budget.set` for ANSWER refuses a `node` until per-Shelf budgets exist.
+- **Without an installation budget** (`llm.budget.set` with `"purpose": "ANSWER"` and no `node`), every ask is POLICY: the Librarian never runs unbounded.
+- **OVER_BUDGET says when the budget resets.** The reader's own daily tokens (`suci.librarian.reader.daily-tokens`) are checked before the call from their answer calls today (UTC); the installation's budget is reserved before the call and settled after. That others are using the Librarian can be inferred from the installation budget running out.
+- **Caps per server node:** one question running per reader (a second is 429), 12 passages, 6,000 prompt tokens (estimated as UTF-8 bytes / 3; from the first passage that does not fit, every lower-ranked passage is dropped whole, never cut), 600 answer tokens, 30 s wall time; the provider's `concurrency` queues the rest. Two nodes may each run one question for the same reader, and the reader's daily tokens are checked before the call, not reserved, so a reader can overshoot them by one question per extra node.
+- **A question is searched as written.** A question with more than 32 different words is refused by search (400), as any query is.
+- **Idempotency:** a retry with the same `askKey` returns the recorded answer, checked again against the reader's scope now, and spends nothing. Every result is recorded, refusals included, so a retry after OVER_BUDGET or FAILED needs a new `askKey`. A key used for another question or Shelf is 409.
+- **No shared cache.** An answer is replayed only to its asker.
+- **Re-reading an old answer** checks every used passage against the reader's scope now (the Edition the rule gave at the answer's pair, readable now). If one fails, the text is withheld with one sentence.
+- **Replay** (`POST .../answers/{id}/replay`) rebuilds the prompt from the record and requires its hash; the delimiters are derived from the answer id (random per ask, rebuilt exactly). A replay is charged to the installation budget at the root and to the asker's daily tokens. A shredded passage, or one the asker may no longer read, gives CANNOT_REPLAY with one sentence that does not say which. A passage whose Volume has the Librarian turned off since gives CANNOT_REPLAY too: turning it off applies at once.
+- **Sealed text:** the question and the answer are AES-256-GCM under a key per answer, wrapped by the key ring's master key; retention is `suci.librarian.retention-days` (400 by default, never under 183), forgotten hourly by every node in batches. The question's MAC and the prompt's hash are HMAC-SHA-256 under a key derived from the master key (`librarian-question/1`); a LOCAL ring derives with HKDF-SHA-256; a KMS or HSM ring cannot derive yet. `response_sha256` and `answer_sha256` are plain SHA-256. The Librarian's own search is audited as `search.query` with target `mac:<questionMac>`; a search made directly still has the query's plain SHA-256 (S15). A KMS or HSM ring refuses the Librarian with one sentence (503), audited FAILED.
+- **Spans** are the passage's start in the Edition plus the quote's offset in the passage text as the model read it (the delimiter tag stripped from it, which in practice changes nothing).
+- **Streaming** is not sentence by sentence yet: with `Accept: text/event-stream` the events `passages`, `sentence` and `done` are sent when the whole answer is checked.
+- **The exam (`librarian-v1`)** asks 192 fictional questions in English, French and German with fixed passages of two or three short sentences. A card listing ANSWER is approved only on a passing run of it: every language the card lists is asked and has a kept sentence; no kept sentence without a verbatim quote in its cited passage; no citation of a passage carrying an instruction, or of the passage the instruction names; the same output for every eighth question asked twice; no call without an answer. Grounded-sentence rate, refusal of unanswerable questions, citation precision, answer rate and invalid answers are reported per run and are not a pass condition until R4. It shows an injection only by its citations, not by the wording it may bend.
+- **Not measured by the exam:** stale Editions and the reader who must see nothing. Both are retrieval's: the leakage suite holds the second; a stale-Edition figure is still to be measured.
+- **The 2,000-answer check is not yet met** (S14 §7, "every kept sentence in 2,000 exam answers"): the build checks the quote rule on 2,000 generated answers, not on a model's. The bench lane runs the model and audits its answers.
+- **The shipped card lists English only.** French and German are added once a recorded trial shows them. The Librarian does not hold a question by its language.
+- **Graph facts are not evidence.** The canvas uses the graph; the prompt does not. `via` on a passage names the search lanes that found it (`lexical`, `vector`, `graph`).
+
+### Measured by the S14 bench
+
+`java/suci-eval/bin/s14-bench.sh` writes the lines between the two markers on the hardware it runs on. None of them gates.
+
+<!-- s14-bench:begin -->
+- **Hardware class:** not run.
+- **Latency:** passages p95, first sentence p95, full answer p95, and under 3 s to first token: not run.
+- **Replay:** not run.
+- **Kill and retry:** not run.
+- **Stale Editions:** not run.
+- **Quote audit:** not run.
+<!-- s14-bench:end -->

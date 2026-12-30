@@ -32,6 +32,15 @@ public final class LocalMasterKey implements MasterKey {
         }
     }
 
+    /** HKDF-SHA-256 of the key with a fixed salt and the label: never the key itself, and a different key for every label. */
+    @Override
+    public byte[] derive(String label) {
+        if (label == null || label.isBlank()) {
+            throw new KeyException("a derived key needs a label");
+        }
+        return Hkdf.sha256(key, "suci-kdf/1".getBytes(java.nio.charset.StandardCharsets.UTF_8), label, Envelope.KEY_BYTES);
+    }
+
     @Override
     public byte[] unwrap(byte[] wrapped) {
         return Envelope.open(key, wrapped, "suci-kek:" + ref);

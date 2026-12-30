@@ -361,6 +361,21 @@ public final class PgEditions {
         });
     }
 
+    /**
+     * The Edition a reader sees of a document as of (validAt, knownAt) by the Time Machine's rule (S14 §5, {@link ReaderSql#editionAsOf}): the
+     * one the rule gave then, still readable now; empty when there is none.
+     */
+    public Optional<UUID> readerEditionAt(UUID volumeId, Instant validAt, Instant knownAt) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT " + ReaderSql.editionAsOf("?::uuid", validAt, knownAt))) {
+                bind(ps, volumeId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.ofNullable(rs.getObject(1, UUID.class)) : Optional.<UUID>empty();
+                }
+            }
+        });
+    }
+
     /** Publishes this node's public signing keys (once; a key id is fixed by its keys, so a second publish changes nothing). */
     public void publishSigningKey(String keyId, String nodeId, byte[] mlDsaPublic, byte[] ed25519Public, String provider) {
         tx(c -> {

@@ -150,7 +150,7 @@ class PgAccessControlTest {
         assertTrue(ac.can("marc", READ, POLICY, at(FEB)));
         assertFalse(ac.can("marc", WRITE, POLICY, at(FEB)));
         assertFalse(ac.can("marc", READ, MINUTES, at(FEB)));
-        assertEquals(java.util.Set.of("content.read", "shelf.create"), ac.permissionsAt("marc", POLICY, at(FEB)));
+        assertEquals(java.util.Set.of("content.read", "librarian.ask", "shelf.create"), ac.permissionsAt("marc", POLICY, at(FEB)));
         ac.endRole(r.id(), T2, "admin");
         assertTrue(ac.can("marc", READ, POLICY, at(APR)));
         assertFalse(ac.can("marc", READ, POLICY, at(JUL)));

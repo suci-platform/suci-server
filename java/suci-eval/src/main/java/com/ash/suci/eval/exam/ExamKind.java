@@ -3,7 +3,7 @@ package com.ash.suci.eval.exam;
 
 /** What an exam tests, as {@code exam_runs.exam_kind} records it, and the kind of model card it can pass. */
 public enum ExamKind {
-    T1_EXTRACT("EXTRACT_T1"), T2_EXTRACT("EXTRACT_T2"), T3_EXTRACT("LLM"), SEARCH("EMBED"), LEAKAGE(null);
+    T1_EXTRACT("EXTRACT_T1"), T2_EXTRACT("EXTRACT_T2"), T3_EXTRACT("LLM"), SEARCH("EMBED"), LEAKAGE(null), ANSWER("LLM");
 
     private final String cardKind;
 

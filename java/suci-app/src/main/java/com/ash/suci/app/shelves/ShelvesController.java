@@ -3,12 +3,14 @@ package com.ash.suci.app.shelves;
 
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.changes.AdminChangesController;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgAudit;
+import com.ash.suci.shelves.NodeScope;
 import com.ash.suci.shelves.PgShelves;
 import com.ash.suci.shelves.ShelfException;
 import com.ash.suci.shelves.ShelfVocabulary;
@@ -53,9 +55,11 @@ public class ShelvesController {
     private final PgAudit audit;
     private final PgAdminChanges changes;
     private final DataSource ds;
+    private final AsOfScope asOf;
 
     public ShelvesController(PgShelves shelves, ShelfViewers viewers, Entitlements entitlements, PgAudit audit, PgAdminChanges changes,
-            DataSource ds) {
+            DataSource ds, AsOfScope asOf) {
+        this.asOf = asOf;
         this.shelves = shelves;
         this.viewers = viewers;
         this.entitlements = entitlements;
@@ -169,7 +173,22 @@ public class ShelvesController {
             @RequestParam(name = "limit", required = false) String limit, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         Viewer v = viewer(p);
         UUID shelf = id(v, "shelf.members.read", id);
-        return call(() -> shelves.members(v, shelf, instant("validAt", validAt), instant("knownAt", knownAt), cursor, limit(limit)));
+        // S14 §5: as of a time, the members are cut to the reader's scope then met with their scope now; the Shelf must be visible now
+        Instant now = Instant.now();
+        Instant va = instant("validAt", validAt), ka = instant("knownAt", knownAt);
+        AsOfScope.Pair at = AsOfScope.Pair.of(va, ka, now);
+        at.notLater(now);
+        AsOfScope.Permit place;
+        try {
+            place = asOf.permit(v.principal(), at);
+        } catch (SuciException e) {
+            audit.record(v.principal(), "shelf.members.read", shelf.toString(), "DENIED", false);
+            throw e;
+        }
+        try (AsOfScope.Permit permit = place) {
+            NodeScope members = viewers.memberScope(v, at);
+            return call(() -> shelves.members(v, members, shelf, va, ka, cursor, limit(limit)));
+        }
     }
 
     @PostMapping("/api/v1/shelves/{id}/shares")

@@ -157,6 +157,15 @@ suci:
     stream-beat-seconds: 15     # SSE sends a fresh cursor at least this often
     streams-per-subscription: 2 # concurrent streams; past this 429
     streams-per-principal: 8
+  librarian:                  # S14 the Librarian (docs/LIMITS.md "The Librarian"); local models only, off until an ANSWER policy turns it on
+    reader:
+      daily-tokens: 200000      # tokens one reader may spend on answers in a UTC day
+    retention-days: ${SUCI_LIBRARIAN_RETENTION_DAYS:400}   # sealed question and answer kept this long, then only hashes (183 at least)
+    expire-batch: 1000          # answers one librarian.expire run forgets at most
+    passages: 12                # passages in one prompt at most (1 to 12)
+    prompt-tokens: 6000         # prompt tokens at most; lowest-ranked passages are dropped whole
+    answer-tokens: 600          # answer tokens at most
+    wall-seconds: 30            # one ask's wall time at most
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

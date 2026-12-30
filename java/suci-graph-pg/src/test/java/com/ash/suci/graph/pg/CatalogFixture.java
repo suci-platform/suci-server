@@ -111,8 +111,17 @@ final class CatalogFixture {
         return shown && !hidden;
     }
 
-    /** The card a reader sees of a volume at {@code at} as known at {@code known}, or null. */
+    /**
+     * The card a reader sees of a volume at {@code at} as known at {@code known}, or null: the schema's rule then, kept only while that card is
+     * still readable now (S14 §5, the Time Machine: a quarantine or shred since hides it at every instant, never bringing back the one before).
+     */
     Card readerEdition(String volume, Instant at, Instant known) {
+        Card then = ruleThen(volume, at, known);
+        return then != null && readable(then, Instant.now()) ? then : null;
+    }
+
+    /** The schema's {@code reader_edition} alone: the card a reader saw of a volume at {@code at} as known at {@code known}, or null. */
+    Card ruleThen(String volume, Instant at, Instant known) {
         Card newest = null;
         for (Card c : cards) {
             if (c.volume.equals(volume) && !c.committed.isAfter(known) && (c.effective == null || !c.effective.isAfter(at)) && readable(c, known)

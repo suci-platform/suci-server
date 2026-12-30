@@ -275,8 +275,8 @@ public final class PgEditionKeys implements EditionKeys {
 
     /**
      * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
-     * and their vectors (an embedding is a summary of the text), Tier 3's calls. Only the counts and hashes in the saga's step details remain,
-     * as proof.
+     * and their vectors (an embedding is a summary of the text), Tier 3's calls, and the sealed question and answer of every Librarian answer
+     * given one of its passages. Only the counts and hashes in the saga's step details and the answers' hashes remain, as proof.
      */
     static void eraseDerived(Connection c, String keyId) throws SQLException {
         eraseDerived(c, query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId));
@@ -294,7 +294,8 @@ public final class PgEditionKeys implements EditionKeys {
         java.sql.Array ids = c.createArrayOf("uuid", cards.toArray());
         for (String sql : List.of("DELETE FROM extractions WHERE card_id = ANY (?)", "DELETE FROM facts WHERE card_id = ANY (?)",
                 "SELECT chunks_erase(?)",                                // and asks for the vacuum that takes the deleted rows off the disk pages
-                "DELETE FROM llm_calls WHERE card_id = ANY (?)")) {      // Tier 3's prompts and answers quote the passage (Sprint 10)
+                "DELETE FROM llm_calls WHERE card_id = ANY (?)",         // Tier 3's prompts and answers quote the passage (Sprint 10)
+                "SELECT librarian_forget(?)")) {                         // the Librarian's sealed questions and answers that used it (Sprint 14)
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 ps.setArray(1, ids);
                 ps.execute();

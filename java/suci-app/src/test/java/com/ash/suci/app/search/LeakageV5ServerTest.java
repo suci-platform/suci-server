@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.graph.GraphScopes;
 import com.ash.suci.app.graph.GraphStores;
 import com.ash.suci.app.security.Authority;
@@ -121,10 +122,11 @@ class LeakageV5ServerTest {
             super(authority, stacks);
         }
 
+        // S14: every door asks with the Time Machine's pair (the three-instant form delegates here), so the plant is made in this one place
         @Override
-        public Reader forReader(String principal, Instant validAt, Instant knownAt) {
-            Reader r = super.forReader(principal, validAt, knownAt);
-            return leak ? new Reader(principal, super.forReader("hal", validAt, knownAt).rule(), r.privileged(), r.behind(), false) : r;
+        public Reader forReader(String principal, AsOfScope.Pair at) {
+            Reader r = super.forReader(principal, at);
+            return leak ? new Reader(principal, super.forReader("hal", at).rule(), r.privileged(), r.behind(), false) : r;
         }
     }
 

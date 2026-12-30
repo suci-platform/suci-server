@@ -2,6 +2,7 @@
 package com.ash.suci.app.exam;
 
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.librarian.LibrarianSettings;
 import com.ash.suci.app.search.EmbedSettings;
 import com.ash.suci.app.search.LibrarySearch;
 import com.ash.suci.app.tier2.Tier2Client;
@@ -14,10 +15,13 @@ import com.ash.suci.eval.exam.Exam;
 import com.ash.suci.eval.exam.ExamKind;
 import com.ash.suci.eval.exam.ExamReport;
 import com.ash.suci.eval.exam.ExamRunner;
+import com.ash.suci.eval.exam.LibrarianExam;
+import com.ash.suci.eval.exam.LibrarianProvider;
 import com.ash.suci.eval.exam.ProviderTier3;
 import com.ash.suci.eval.exam.Subjects;
 import com.ash.suci.llm.Gateway;
 import com.ash.suci.llm.LlmGateway;
+import com.ash.suci.llm.Prompt;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.trust.sign.SigningKey;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -38,7 +42,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Runs one queued exam: loads the packaged exam and its corpus (every file checked against the lock), picks the subject (the node's Tier 1
- * rule pack, its Tier 2 worker, the local Tier 3 provider whose digest is the card's model, or search over the exam Library), runs it,
+ * rule pack, its Tier 2 worker, the local model provider whose digest is the card's model (Tier 3 or the Librarian), or search over the exam Library), runs it,
  * signs the report with the node's Edition signer and finishes the run. Anything that stops it finishing is an ERROR with one sentence.
  */
 @Component
@@ -56,12 +60,13 @@ public class ExamService {
     private final Gateway gateway;
     private final LibrarySearch search;
     private final SigningKey signer;
+    private final LibrarianSettings librarian;
     private final PgAudit audit;
     private final EmbedSettings embed;
 
     public ExamService(ExamRuns runs, ExamSettings settings, ExamLibrary library, Tier1 tier1, ObjectProvider<Tier2Client> tier2, Tier2Settings tier2Settings,
             Gateway gateway, LibrarySearch search, SigningKey signer, PgAudit audit,
-            EmbedSettings embed) {
+            EmbedSettings embed, LibrarianSettings librarian) {
         this.embed = embed;
         this.runs = runs;
         this.settings = settings;
@@ -73,6 +78,7 @@ public class ExamService {
         this.search = search;
         this.signer = signer;
         this.audit = audit;
+        this.librarian = librarian;
     }
 
     /** Runs a claimed run to its end; never throws. */
@@ -95,6 +101,7 @@ public class ExamService {
                 case T1_EXTRACT -> ExamRunner.spans(exam, corpus, tier1(), ctx);
                 case T2_EXTRACT -> ExamRunner.spans(exam, corpus, tier2(), ctx);
                 case T3_EXTRACT -> ExamRunner.tier3(exam, corpus, tier3(run), new ExamRunner.Context(ctx.runId(), ctx.cardId(), ctx.cardSha256(), 1, null));
+                case ANSWER -> LibrarianExam.run(exam, corpus, librarian(run), ctx, cardLanguages(run.cardId()), null);
                 case SEARCH, LEAKAGE -> {
                     library.prepare(corpus);
                     library.checkReaders();
@@ -168,16 +175,41 @@ public class ExamService {
         };
     }
 
-    /** The local provider serving the card's model (by digest), or the first local provider when the run tests no card. */
     private Subjects.Tier3Reader tier3(ExamRuns.Run run) {
+        Gateway.Route r = localRoute(run);
+        return ProviderTier3.of(r.resilient(), r.config().maxTokens());
+    }
+
+    /** The same provider asked as the Librarian asks it (S14). */
+    private Subjects.AnswerReader librarian(ExamRuns.Run run) {
+        Gateway.Route r = localRoute(run);
+        Prompt installed = gateway.prompts().newest(Prompt.ANSWER)
+                .orElseThrow(() -> new IllegalStateException("The Librarian's prompt is not installed on this node, so its exam cannot run."));
+        return LibrarianProvider.of(r.resilient(), installed, Math.min(librarian.answerTokens(), r.config().maxTokens()));
+    }
+
+    /** The local provider serving the card's model (by digest), or the first local provider when the run tests no card. */
+    private Gateway.Route localRoute(ExamRuns.Run run) {
         String want = run.cardId() == null ? null : cardModel(run.cardId());
         for (Gateway.Route r : gateway.routes()) {
             if (r.info().residency() == LlmGateway.Residency.LOCAL && (want == null || want.equals(r.info().modelDigest()))) {
-                return ProviderTier3.of(r.resilient(), r.config().maxTokens());
+                return r;
             }
         }
         throw new IllegalStateException(want == null ? "No local Tier 3 provider is configured on this node, so the exam cannot run."
                 : "No local Tier 3 provider on this node serves the model the card names, so the exam cannot run.");
+    }
+
+    /** The languages the card claims; null when the run tests no card. */
+    private List<String> cardLanguages(UUID card) {
+        return card == null ? null : runs.tx(c -> {
+            try (var ps = c.prepareStatement("SELECT languages FROM model_cards WHERE model_card_id = ?")) {
+                ps.setObject(1, card);
+                try (var rs = ps.executeQuery()) {
+                    return rs.next() && rs.getArray(1) != null ? List.of((String[]) rs.getArray(1).getArray()) : null;
+                }
+            }
+        });
     }
 
     private String cardModel(UUID card) {

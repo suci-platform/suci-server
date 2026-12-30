@@ -2,6 +2,7 @@
 package com.ash.suci.llm.store;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.llm.LlmGateway.Purpose;
 import com.ash.suci.llm.LlmGateway.Residency;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -17,6 +18,10 @@ import javax.sql.DataSource;
  * {@code llm_policies}: bitemporal per subtree; the nearest policy in force wins, except that a policy {@code locked} off (an MNPI Wing)
  * turns Tier 3 off for its whole subtree, whatever lies below it. With no policy on the path Tier 3 is off, and the furthest a passage
  * may go is {@code local}. A change bumps the {@code llm-policy} epoch (a trigger on the table).
+ *
+ * <p>Each {@link Purpose} has its own policies (S14). The methods without one are {@link Purpose#EXTRACT}'s and read EXTRACT rows only, as
+ * before S14. {@link Purpose#ANSWER} (the Librarian) is off wherever no ANSWER policy turns it on, whatever the EXTRACT policies say, and a
+ * lock of either purpose turns it off below the lock.
  */
 public final class LlmPolicies {
 
@@ -50,12 +55,22 @@ public final class LlmPolicies {
     }
 
     public Effective effective(CallNumber at) {
-        return Jdbc.tx(ds, c -> effective(c, at));
+        return effective(at, Purpose.EXTRACT);
+    }
+
+    public Effective effective(CallNumber at, Purpose purpose) {
+        return Jdbc.tx(ds, c -> effective(c, at, purpose));
     }
 
     public static Effective effective(Connection c, CallNumber at) throws SQLException {
+        return effective(c, at, Purpose.EXTRACT);
+    }
+
+    /** The policy of {@code purpose} in force at a node; for ANSWER, a lock of either purpose on the path counts. */
+    public static Effective effective(Connection c, CallNumber at, Purpose purpose) throws SQLException {
+        String which = purpose == Purpose.EXTRACT ? "purpose = 'EXTRACT'" : "(purpose = 'ANSWER' OR locked)";
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = p.scope_path), p.scope_path::text), "
-                + "enabled, max_residency, locked, queue_after_publish FROM llm_policies p WHERE scope_path @> ?::ltree AND tx_to IS NULL AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()) "
+                + "enabled, max_residency, locked, queue_after_publish FROM llm_policies p WHERE scope_path @> ?::ltree AND " + which + " AND tx_to IS NULL AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()) "
                 + "ORDER BY nlevel(scope_path) DESC")) {
             ps.setString(1, at.ltree());
             try (ResultSet rs = ps.executeQuery()) {
@@ -80,11 +95,17 @@ public final class LlmPolicies {
         }
     }
 
-    /** The policy set at exactly this node, if any. */
+    /** The EXTRACT policy set at exactly this node, if any. */
     public static Optional<Policy> own(Connection c, CallNumber node, boolean lock) throws SQLException {
+        return own(c, node, lock, Purpose.EXTRACT);
+    }
+
+    /** The policy of {@code purpose} set at exactly this node, if any. */
+    public static Optional<Policy> own(Connection c, CallNumber node, boolean lock, Purpose purpose) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT enabled, max_residency, locked, queue_after_publish FROM llm_policies "
-                + "WHERE scope_path = ?::ltree AND tx_to IS NULL AND valid_to IS NULL" + (lock ? " FOR UPDATE" : ""))) {
+                + "WHERE scope_path = ?::ltree AND purpose = ? AND tx_to IS NULL AND valid_to IS NULL" + (lock ? " FOR UPDATE" : ""))) {
             ps.setString(1, node.ltree());
+            ps.setString(2, purpose.name());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(new Policy(rs.getBoolean(1), Residency.of(rs.getString(2)), rs.getBoolean(3), rs.getBoolean(4)))
                         : Optional.empty();
@@ -112,16 +133,29 @@ public final class LlmPolicies {
      * written. Refused (IllegalStateException) when turning Tier 3 on below a node locked off.
      */
     public static void set(Connection c, CallNumber node, Policy p, String by, UUID changeId) throws SQLException {
+        set(c, node, p, by, changeId, Purpose.EXTRACT);
+    }
+
+    /**
+     * {@link #set(Connection, CallNumber, Policy, String, UUID)} for {@code purpose}. An ANSWER policy goes to a local model only and has no
+     * after-publish queue (IllegalArgumentException otherwise; the schema refuses it too).
+     */
+    public static void set(Connection c, CallNumber node, Policy p, String by, UUID changeId, Purpose purpose) throws SQLException {
+        if (purpose == Purpose.ANSWER && (p.maxResidency() != Residency.LOCAL || p.queueAfterPublish())) {
+            throw new IllegalArgumentException("The Librarian uses only a local model and has no after-publish queue.");
+        }
         if (p.enabled()) {
-            Effective above = node.depth() <= 1 ? new Effective(Policy.OFF, Optional.empty(), Optional.empty()) : effective(c, node.parent());
+            Effective above = node.depth() <= 1 ? new Effective(Policy.OFF, Optional.empty(), Optional.empty()) : effective(c, node.parent(), purpose);
             if (above.lockedAt().isPresent()) {
-                throw new IllegalStateException("Tier 3 is locked off above " + node + ", so it cannot be turned on there.");
+                throw new IllegalStateException((purpose == Purpose.ANSWER ? "The Librarian" : "Tier 3") + " is locked off above " + node
+                        + ", so it cannot be turned on there.");
             }
         }
-        own(c, node, true);
-        Jdbc.exec(c, "UPDATE llm_policies SET tx_to = clock_timestamp() WHERE scope_path = ?::ltree AND tx_to IS NULL AND valid_to IS NULL", node.ltree());
-        Jdbc.exec(c, "INSERT INTO llm_policies (scope_path, enabled, max_residency, locked, queue_after_publish, set_by, change_id, tx_from, valid_from) "
-                + "VALUES (?::ltree, ?, ?, ?, ?, ?, ?, clock_timestamp(), clock_timestamp())", node.ltree(), p.enabled(), p.maxResidency().wire(), p.locked(),
-                p.queueAfterPublish(), by, changeId);
+        own(c, node, true, purpose);
+        Jdbc.exec(c, "UPDATE llm_policies SET tx_to = clock_timestamp() WHERE scope_path = ?::ltree AND purpose = ? AND tx_to IS NULL AND valid_to IS NULL",
+                node.ltree(), purpose.name());
+        Jdbc.exec(c, "INSERT INTO llm_policies (scope_path, purpose, enabled, max_residency, locked, queue_after_publish, set_by, change_id, tx_from, valid_from) "
+                + "VALUES (?::ltree, ?, ?, ?, ?, ?, ?, ?, clock_timestamp(), clock_timestamp())", node.ltree(), purpose.name(), p.enabled(),
+                p.maxResidency().wire(), p.locked(), p.queueAfterPublish(), by, changeId);
     }
 }

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.shelves;
 
+import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.mcp.McpCatalog;
 import com.ash.suci.mcp.McpShelves;
@@ -24,8 +26,10 @@ public class ShelfMcp implements McpShelves {
 
     private final PgShelves shelves;
     private final ShelfViewers viewers;
+    private final AsOfScope asOf;
 
-    public ShelfMcp(PgShelves shelves, ShelfViewers viewers, SuciMcp mcp) {
+    public ShelfMcp(PgShelves shelves, ShelfViewers viewers, SuciMcp mcp, AsOfScope asOf) {
+        this.asOf = asOf;
         this.shelves = shelves;
         this.viewers = viewers;
         mcp.addShelves(this);
@@ -48,12 +52,27 @@ public class ShelfMcp implements McpShelves {
             Viewer v = viewers.viewer(principal);
             UUID id = id(shelf);
             Instant at = validAt == null || validAt.isBlank() ? null : Instant.parse(validAt.strip());
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("shelf", view(shelves.get(v, id)));
-            PgShelves.MemberPage page = shelves.members(v, id, at, null, cursor, limit);
-            out.put("members", page.members());
-            out.put("cursor", page.cursor());
-            return out;
+            if (at != null && at.isAfter(Instant.now())) {
+                // S14 §5 (S11's rule): a reader sees the Editions already in effect
+                throw new McpCatalog.Refused("validAt may not be later than now.");
+            }
+            // as of a valid time (known now), as the REST door: one of the reader's as-of places, and the members cut by the same helper
+            Instant now = Instant.now();
+            AsOfScope.Pair pair = AsOfScope.Pair.of(at, null, now);
+            AsOfScope.Permit place;
+            try {
+                place = asOf.permit(principal, pair);
+            } catch (SuciException e) {
+                throw new McpCatalog.Refused(e.getMessage());
+            }
+            try (AsOfScope.Permit held = place) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("shelf", view(shelves.get(v, id)));
+                PgShelves.MemberPage page = shelves.members(v, viewers.memberScope(v, pair), id, at, null, cursor, limit);
+                out.put("members", page.members());
+                out.put("cursor", page.cursor());
+                return out;
+            }
         });
     }
 

@@ -27,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * The graph over HTTP (Sprint 9): SPARQL ({@code POST /api/v1/graph/query}), a node and its edges ({@code GET /api/v1/graph/node}) and
  * the Domain KGs in scope ({@code GET /api/v1/graph/kgs}), all through {@link GraphQueries}. A bound broken is a 400 with one sentence,
- * checked before anything is read from the graph.
+ * checked before anything is read from the graph. The explorer's doors ({@code node}, {@code neighbourhood}, {@code expand}) take
+ * {@code shelf}, {@code validAt} and {@code knownAt} (S14 §4, §5).
  */
 @RestController
 public class GraphController {
@@ -95,6 +96,7 @@ public class GraphController {
     public Map<String, Object> node(@RequestParam(name = "iri", required = false) String iri, @RequestParam(name = "dir", defaultValue = "both") String dir,
             @RequestParam(name = "validAt", required = false) String validAt, @RequestParam(name = "under", required = false) String under,
             @RequestParam(name = "limit", required = false) String limit, @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "knownAt", required = false) String knownAt, @RequestParam(name = "shelf", required = false) String shelf,
             @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         int n = GraphQueries.NODE_DEFAULT_LIMIT;
@@ -105,23 +107,31 @@ public class GraphController {
                 throw GraphQueries.bad("limit is between 1 and " + GraphQueries.NODE_MAX_LIMIT + ".");
             }
         }
-        return queries.node(who, iri, dir, GraphQueries.instant("validAt", validAt), GraphQueries.callNumber("under", under), n, cursor);
+        return queries.node(who, iri, dir, GraphQueries.instant("validAt", validAt), GraphQueries.instant("knownAt", knownAt),
+                GraphQueries.callNumber("under", under), ShelfScopes.parse("shelf", shelf), n, cursor);
     }
 
     /** The explorer's picture of a node: what lies within {@code hops} of it, leaves grouped by type when it is crowded. */
     @GetMapping("/api/v1/graph/neighbourhood")
     public Map<String, Object> neighbourhood(@RequestParam(name = "iri", required = false) String iri, @RequestParam(name = "hops", required = false) String hops,
             @RequestParam(name = "limit", required = false) String limit, @RequestParam(name = "under", required = false) String under,
-            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
-        return queries.neighbourhood(entitlements.requireUser(p), iri, hops, limit, GraphQueries.callNumber("under", under));
+            @RequestParam(name = "shelf", required = false) String shelf, @RequestParam(name = "validAt", required = false) String validAt,
+            @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        return queries.neighbourhood(who, iri, hops, limit, GraphQueries.callNumber("under", under), ShelfScopes.parse("shelf", shelf),
+                GraphQueries.instant("validAt", validAt), GraphQueries.instant("knownAt", knownAt));
     }
 
     /** One group of a node's leaves, a page at a time. */
     @GetMapping("/api/v1/graph/expand")
     public Map<String, Object> expand(@RequestParam(name = "iri", required = false) String iri, @RequestParam(name = "group", required = false) String group,
             @RequestParam(name = "cursor", required = false) String cursor, @RequestParam(name = "limit", required = false) String limit,
-            @RequestParam(name = "under", required = false) String under, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
-        return queries.expand(entitlements.requireUser(p), iri, group, cursor, limit, GraphQueries.callNumber("under", under));
+            @RequestParam(name = "under", required = false) String under, @RequestParam(name = "shelf", required = false) String shelf,
+            @RequestParam(name = "validAt", required = false) String validAt, @RequestParam(name = "knownAt", required = false) String knownAt,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        return queries.expand(who, iri, group, cursor, limit, GraphQueries.callNumber("under", under), ShelfScopes.parse("shelf", shelf),
+                GraphQueries.instant("validAt", validAt), GraphQueries.instant("knownAt", knownAt));
     }
 
     @GetMapping("/api/v1/graph/kgs")

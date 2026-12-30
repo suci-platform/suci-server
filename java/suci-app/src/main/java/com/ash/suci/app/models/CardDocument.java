@@ -17,10 +17,11 @@ import java.util.regex.Pattern;
  */
 public record CardDocument(String model, String kind, String lockEntryJson, String lockEntrySha256, String modelSha256, String intendedUse,
         String outOfScopeUse, String limits, String trainingData, String riskTier, String owner, String monitoring, String humanOversight,
-        List<String> languages) {
+        List<String> languages, List<String> usages) {
 
     public CardDocument {
         languages = languages == null ? null : List.copyOf(languages);
+        usages = usages == null ? null : List.copyOf(usages);
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -29,7 +30,8 @@ public record CardDocument(String model, String kind, String lockEntryJson, Stri
     private static final Pattern HEX64 = Pattern.compile("^[0-9a-f]{64}$");
     private static final List<String> TEXTS = List.of("intendedUse", "outOfScopeUse", "limits", "trainingData", "owner", "monitoring", "humanOversight");
     private static final Set<String> FIELDS = Set.of("model", "kind", "lockEntry", "intendedUse", "outOfScopeUse", "limits", "trainingData", "riskTier",
-            "owner", "monitoring", "humanOversight", "languages");
+            "owner", "monitoring", "humanOversight", "languages", "usages");
+    private static final List<String> USAGES = List.of("EXTRACT", "ANSWER");
     private static final Pattern LANGUAGE = Pattern.compile("^[a-z]{2}$");
 
     /** Refuses with IllegalArgumentException, one sentence. */
@@ -86,7 +88,8 @@ public record CardDocument(String model, String kind, String lockEntryJson, Stri
         }
         String lockJson = Hashes.canonical(entry);
         return new CardDocument(model, kind, lockJson, Hashes.sha256(lockJson), sha, text(n, "intendedUse"), text(n, "outOfScopeUse"),
-                text(n, "limits"), text(n, "trainingData"), risk, text(n, "owner"), text(n, "monitoring"), text(n, "humanOversight"), languages(n, kind));
+                text(n, "limits"), text(n, "trainingData"), risk, text(n, "owner"), text(n, "monitoring"), text(n, "humanOversight"), languages(n, kind),
+                usages(n, kind));
     }
 
     /**
@@ -113,6 +116,35 @@ public record CardDocument(String model, String kind, String lockEntryJson, Stri
         return List.copyOf(out);
     }
 
+    /**
+     * What an LLM card's model may be used for (S14): EXTRACT (Tier 3) and ANSWER (the Librarian), each once, in the order given. Absent means
+     * EXTRACT only, as every card before S14 says; only an LLM card may list them.
+     */
+    private static List<String> usages(JsonNode n, String kind) {
+        JsonNode v = n.get("usages");
+        if (v == null || v.isNull()) {
+            return null;
+        }
+        if (!kind.equals("LLM")) {
+            throw new IllegalArgumentException("Only an LLM card lists usages.");
+        }
+        if (!v.isArray() || v.isEmpty() || v.size() > USAGES.size()) {
+            throw new IllegalArgumentException("The field usages lists EXTRACT, ANSWER or both.");
+        }
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (JsonNode u : v) {
+            if (!u.isTextual() || !USAGES.contains(u.textValue()) || !out.add(u.textValue())) {
+                throw new IllegalArgumentException("The field usages lists EXTRACT, ANSWER or both, each once.");
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** Whether the card's model may be used for {@code usage} (EXTRACT or ANSWER); a card with no usages is EXTRACT only. */
+    public boolean usedFor(String usage) {
+        return usages == null ? "EXTRACT".equals(usage) && kind.equals("LLM") : usages.contains(usage);
+    }
+
     /** The canonical JSON of the whole card at {@code version}. */
     public String canonical(int version) {
         ObjectNode n = JSON.createObjectNode().put("model", model).put("version", version).put("kind", kind).put("intendedUse", intendedUse)
@@ -125,6 +157,9 @@ public record CardDocument(String model, String kind, String lockEntryJson, Stri
         }
         if (languages != null) {                            // absent, not null, for a card of no language limit: its hash is as before S13
             languages.forEach(n.putArray("languages")::add);
+        }
+        if (usages != null) {                               // absent for a card that lists none: its hash is as before S14
+            usages.forEach(n.putArray("usages")::add);
         }
         return Hashes.canonical(n);
     }

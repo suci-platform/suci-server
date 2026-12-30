@@ -80,7 +80,7 @@ class ExamCliTest {
             ByteArrayOutputStream e2 = new ByteArrayOutputStream();
             assertEquals(2, new ExamCli(new PrintStream(new ByteArrayOutputStream()), new PrintStream(e2, true, StandardCharsets.UTF_8))
                     .run(new String[] {"exam", "run", "--local", "--exam", "t1-rules"}));
-            assertEquals("A local run takes a T3_EXTRACT exam; the others run in the server (suci-eval exam run --server).", e2.toString().strip());
+            assertEquals("A local run takes a T3_EXTRACT or ANSWER exam; the others run in the server (suci-eval exam run --server).", e2.toString().strip());
         } finally {
             server.stop(0);
         }

@@ -44,20 +44,21 @@ public final class LlmPolicyChange implements ChangeHandler {
     @Override
     public Description describe(Connection c, String payloadJson) throws SQLException {
         Payloads.PolicySet p = Payloads.policy(payloadJson);
-        LlmPolicies.Effective now = LlmPolicies.effective(c, p.node());
+        LlmPolicies.Effective now = LlmPolicies.effective(c, p.node(), p.purpose());
         Map<String, Object> diff = new LinkedHashMap<>();
         diff.put("before", view(now.policy(), now.from().orElse(null)));
         diff.put("after", view(p.policy(), p.node().toString()));
-        return new Description("Set the Tier 3 policy at " + p.node() + ": " + (p.policy().enabled() ? "on, up to " + p.policy().maxResidency().wire() : "off")
+        String what = p.purpose() == LlmGateway.Purpose.ANSWER ? "the Librarian's policy" : "the Tier 3 policy";
+        return new Description("Set " + what + " at " + p.node() + ": " + (p.policy().enabled() ? "on, up to " + p.policy().maxResidency().wire() : "off")
                 + (p.policy().queueAfterPublish() ? ", queued after publish" : "") + ".", Hashes.canonical(diff));
     }
 
     @Override
     public String basis(Connection c, String payloadJson) throws SQLException {
         Payloads.PolicySet p = Payloads.policy(payloadJson);
-        LlmPolicies.Effective now = LlmPolicies.effective(c, p.node());
+        LlmPolicies.Effective now = LlmPolicies.effective(c, p.node(), p.purpose());
         Map<String, Object> b = new LinkedHashMap<>();
-        b.put("own", LlmPolicies.own(c, p.node(), false).map(x -> view(x, p.node().toString())).orElse(null));
+        b.put("own", LlmPolicies.own(c, p.node(), false, p.purpose()).map(x -> view(x, p.node().toString())).orElse(null));
         b.put("effective", view(now.policy(), now.from().orElse(null)));
         b.put("lockedAt", now.lockedAt().orElse(null));
         return Hashes.sha256(Hashes.canonical(b));
@@ -66,7 +67,7 @@ public final class LlmPolicyChange implements ChangeHandler {
     @Override
     public void apply(Connection c, String payloadJson, String approver) throws SQLException {
         Payloads.PolicySet p = Payloads.policy(payloadJson);
-        LlmPolicies.set(c, p.node(), p.policy(), approver, ChangeHandler.applying(c).changeId());
+        LlmPolicies.set(c, p.node(), p.policy(), approver, ChangeHandler.applying(c).changeId(), p.purpose());
     }
 
     static Map<String, Object> view(LlmPolicies.Policy p, String from) {

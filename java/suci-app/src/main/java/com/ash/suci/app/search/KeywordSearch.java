@@ -169,7 +169,7 @@ final class KeywordSearch {
         List<Object> args = new ArrayList<>();
         String from = scope.now()
                 ? "chunk_index i JOIN library_nodes n ON n.node_id = i.volume_node_id WHERE (i.window_to IS NULL OR i.window_to > now())"
-                : "library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                : "library_nodes n JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionAsOf("n.node_id", scope.validAt(), scope.knownAt())
                         + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE n.node_type = 'VOLUME'";
         String sql = "SELECT i.chunk_id, i.lex_length, (SELECT string_agg(u.lexeme || ' ' || cardinality(u.positions), ' ') FROM unnest(i.lex) u "
                 + "WHERE u.lexeme = ANY(?)) FROM " + from + (lang.equals(Analyzer.OTHER) ? " AND NOT i.lang = ANY(?)" : " AND i.lang = ANY(?)") + " AND i.lex @@ ?::tsquery AND " + in(scope.nodes(), args) + " AND NOT i.chunk_id = ANY(?) "
@@ -241,7 +241,8 @@ final class KeywordSearch {
             throw new IllegalArgumentException("a search of now reads chunk_index");
         }
         List<Object> args = new ArrayList<>();
-        String edition = ReaderSql.editionOf("n.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()));
+        // S14 §5: the Edition the reader saw then, kept only while it is still readable now
+        String edition = ReaderSql.editionAsOf("n.node_id", scope.validAt(), scope.knownAt());
         ScopeDocs.Cover cover = pastCover(c, scope);
         String sql = ScopeDocs.with(cover, args) + "SELECT e FROM (SELECT " + edition + " AS e FROM docs n) x WHERE e IS NOT NULL ORDER BY e";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -278,7 +279,7 @@ final class KeywordSearch {
                 + "cc.key_id, k.ordinal, k.kind, k.lang, k.heading, k.span_ref, k.chunk_sha256, k.content, k.content_enc FROM catalog_chunks k "
                 + "JOIN catalog_cards cc ON cc.card_id = k.card_id JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE " + in(scope.nodes(), args)
                 + " AND k.chunk_id = ANY(?) AND NOT search_is_off(n.node_id) AND "
-                + (scope.now() ? ReaderSql.publishedNow("cc") : ReaderSql.published("cc", scope.validAt(), scope.knownAt()));
+                + (scope.now() ? ReaderSql.publishedNow("cc") : ReaderSql.publishedAsOf("cc", scope.validAt(), scope.knownAt()));
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             int p = 1;
             for (Object a : args) {

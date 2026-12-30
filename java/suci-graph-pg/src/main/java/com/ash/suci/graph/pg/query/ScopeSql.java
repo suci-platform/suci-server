@@ -106,11 +106,12 @@ public final class ScopeSql {
 
     /**
      * The publication rule for graph alias {@code g}: a graph tied to a card (an Edition graph, and a domain slice taken from an Edition) is
-     * read only while that card is the Edition a reader sees of its document, at {@code validAt} as known at {@code knownAt}. An Edition
-     * graph that has lost its card is never read.
+     * read only while that card is the Edition a reader sees of its document, at {@code validAt} as known at {@code knownAt}, and is still
+     * readable now (S14 §5, the Time Machine: an Edition quarantined or shredded since is hidden at every instant). An Edition graph that has
+     * lost its card is never read.
      */
     static String published(Instant validAt, Instant knownAt) {
-        return "((g.tier <> 'EDITION' AND g.card_id IS NULL) OR " + ReaderSql.published("g", validAt, knownAt) + ")";
+        return "((g.tier <> 'EDITION' AND g.card_id IS NULL) OR " + ReaderSql.publishedAsOf("g", validAt, knownAt) + ")";
     }
 
     /**

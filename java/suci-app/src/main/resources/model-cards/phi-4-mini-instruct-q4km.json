@@ -1,0 +1,45 @@
+{
+  "model": "phi-4-mini-instruct-q4km",
+  "kind": "LLM",
+  "lockEntry": {
+    "role": "llm",
+    "kind": "gguf-causal-lm",
+    "exported_with": "llama.cpp v1.2.0 convert_hf_to_gguf.py and llama-quantize Q4_K_M",
+    "files": {
+      "PROVENANCE.txt": {
+        "sha256": "a54ff1b731361f96ce9ee2d56fa478182ad9249a8e92c575b450fb3f773fb2a2",
+        "size": 738
+      },
+      "model.gguf": {
+        "sha256": "791720016e014bea62ad5ede224d8fc7dab0ea473051c222ea14af108a55924e",
+        "size": 2493844416
+      }
+    },
+    "format": "gguf (Q4_K_M, converted by us from the publisher's safetensors; run by llama.cpp's llama-server)",
+    "licence": "MIT",
+    "licence_evidence": {
+      "line": "MIT License",
+      "url": "https://huggingface.co/microsoft/Phi-4-mini-instruct/blob/cfbefacb99257ffa30c83adab238a50856ac3083/LICENSE"
+    },
+    "revision": "cfbefacb99257ffa30c83adab238a50856ac3083",
+    "source": "https://huggingface.co/microsoft/Phi-4-mini-instruct",
+    "card": {
+      "path": "phi-4-mini-instruct-q4km/card.md",
+      "sha256": "e6c36c54c3268fe5df0e56bac162fcb891754be53cfdd12175e81be1a71ffe9d"
+    }
+  },
+  "intendedUse": "The Librarian: answering a reader's question in English from passages of bank documents that the reader may read, each sentence with a verbatim quote of the passage it rests on.",
+  "outOfScopeUse": "Not a source of fact or advice without its quotes, never used to take a decision about a person or a customer, and no tools, no actions and no memory. This card does not allow Tier 3 extraction.",
+  "limits": "Listed for English only: French and German are added, as a new card version, once a recorded trial of librarian-v1 shows kept sentences in them. The server does not hold a question by its language. The server keeps a sentence only if its quotes are verbatim in the passages; that proves the quote, not that the sentence follows from it. Text planted in a passage can bend the wording of an answer. Grounding, refusal and citation quality differ by language: they are measured per language in the exam report and are not yet a pass condition. Not evaluated for bias. A small model on CPU is slow and may answer wrongly or refuse when it could answer.",
+  "trainingData": "Pre-trained by its publisher (Microsoft, Phi-4-mini-instruct) on public and synthetic data; Suci neither trains nor fine-tunes it and sends it no bank data for training.",
+  "riskTier": "HIGH",
+  "owner": "The bank's model owner for the Librarian, named when the card is approved.",
+  "monitoring": "The Library Exam librarian-v1 on each new card version (kept quotes verbatim, no citation of an injected passage, the same output for the same question; grounding, refusal and citation figures per language); a model file that no longer matches its pinned SHA-256 is refused at start.",
+  "humanOversight": "A second person with model.approve approves the card after a passing exam run; every answer shows its quotes and links to the source, which the reader judges.",
+  "languages": [
+    "en"
+  ],
+  "usages": [
+    "ANSWER"
+  ]
+}

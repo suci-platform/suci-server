@@ -101,7 +101,11 @@ public class ShelfScopes {
     public record Resolved(GraphScope.Rule.Shelf selector, String documents) {
     }
 
-    /** {@link #selector}, with the member documents search reads: one resolution, one audit line. */
+    /**
+     * {@link #selector}, with the member documents search reads: one resolution, one audit line. Whether the Shelf is there is decided by the
+     * reader's scope now (S14 §5: the Shelf itself must be visible now); its members are cut to the reader's own scope for the read
+     * ({@code reader}'s rule: as of a time, their scope then met with their scope now).
+     */
     public Resolved resolve(String who, GraphScopes.Reader reader, UUID shelf, Instant validAt, Instant knownAt) {
         Viewer v = viewer(who, reader);
         MembershipSql.Target t;
@@ -110,8 +114,17 @@ public class ShelfScopes {
         } catch (ShelfException e) {
             throw new SuciException(e.kind() == ShelfException.Kind.NOT_FOUND ? ErrorCode.NOT_FOUND : ErrorCode.BAD_REQUEST, e.getMessage());
         }
-        return new Resolved(new GraphScope.Rule.Shelf(shelf, t.version(), MembershipSql.cards(t, v.read(), v.curate(), validAt, knownAt)),
-                MembershipSql.documents(t, v.read(), v.curate(), validAt, knownAt));
+        NodeScope members = memberScope(who, reader);
+        return new Resolved(new GraphScope.Rule.Shelf(shelf, t.version(), MembershipSql.cards(t, members, v.curate(), validAt, knownAt)),
+                MembershipSql.documents(t, members, v.curate(), validAt, knownAt));
+    }
+
+    /** The scope a Shelf's members are cut to for this read: the reader's own rule (met with every person behind an agent). */
+    static NodeScope memberScope(String who, GraphScopes.Reader reader) {
+        if (reader.blocked() || reader.rule().isEmpty()) {
+            return NodeScope.NONE;
+        }
+        return NodeScope.of(reader.rule().get().allowed(), reader.rule().get().denied());
     }
 
     /**
@@ -164,8 +177,9 @@ public class ShelfScopes {
     }
 
     /**
-     * The reader as Shelves needs to know them: their READ scope (the graph scope's own, met with every person behind an agent), their
-     * CURATE scope (for pins to earlier Editions), and whether they read the audit. An agent with anyone behind it gone holds nothing.
+     * The reader as Shelves needs to know them: their READ scope now (met with every person behind an agent), which decides whether a Shelf
+     * is there for them; their CURATE scope (for pins to earlier Editions); and whether they read the audit. An agent with anyone behind it
+     * gone holds nothing. The members of a read are cut to {@link #memberScope} instead, which as of a time is narrower.
      */
     Viewer viewer(String who, GraphScopes.Reader reader) {
         Viewer.Permits permits = (perm, node) -> node == null ? authority.power(who, perm) : authority.holds(who, perm, node);
@@ -174,8 +188,8 @@ public class ShelfScopes {
         }
         Reading r = authority.read();
         Authority.Behind behind = authority.behind(r, who);
-        NodeScope read = reader.blocked() || reader.rule().isEmpty() ? NodeScope.NONE
-                : NodeScope.of(reader.rule().get().allowed(), reader.rule().get().denied());
+        SubtreeScope now = reader.blocked() ? new SubtreeScope(List.of(), List.of()) : authority.scopeNow(r, who, Permission.READ);
+        NodeScope read = now.allowed().isEmpty() ? NodeScope.NONE : NodeScope.of(now.allowed(), now.denied());
         SubtreeScope curate = reader.blocked() ? new SubtreeScope(List.of(), List.of()) : authority.scopeNow(r, who, Permission.CURATE);
         boolean auditor = authority.power(who, "audit.read");
         List<String> people = reader.blocked() ? List.of() : reader.behind();

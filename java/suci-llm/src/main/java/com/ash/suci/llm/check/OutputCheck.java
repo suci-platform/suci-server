@@ -100,20 +100,11 @@ public final class OutputCheck {
      */
     public static Checked check(String answer, String schemaJson, String passage, Redaction redaction, String lang) {
         NumberStyle style = NumberStyle.of(lang);
-        Schema schema = schema(schemaJson);
-        JsonNode root;
-        try {
-            root = JSON.readTree(answer == null ? "" : answer.strip());
-        } catch (JsonProcessingException e) {
-            return new Checked(true, "The answer is not one JSON document.", JSON.createArrayNode(), 0);
+        Document doc = document(answer, schemaJson);
+        if (doc.root() == null) {
+            return new Checked(true, doc.reason(), JSON.createArrayNode(), 0);
         }
-        if (root == null || root.isMissingNode()) {
-            return new Checked(true, "The answer is empty.", JSON.createArrayNode(), 0);
-        }
-        List<com.networknt.schema.Error> errors = schema.validate(root);
-        if (!errors.isEmpty()) {
-            return new Checked(true, "The answer does not meet its schema (" + errors.size() + " errors).", JSON.createArrayNode(), 0);
-        }
+        JsonNode root = doc.root();
         ArrayNode kept = JSON.createArrayNode();
         int dropped = 0;
         JsonNode items = root.path("items");
@@ -147,6 +138,32 @@ public final class OutputCheck {
             kept.add(restored);
         }
         return new Checked(false, null, kept, dropped);
+    }
+
+    /** A model's answer read as one JSON document that meets its schema ({@code root}), or why not ({@code reason}, one sentence). */
+    public record Document(JsonNode root, String reason) {
+    }
+
+    /**
+     * The first check, alone: {@code answer} is one JSON document (nothing before or after it, no duplicate keys) and meets the schema. Used by
+     * Tier 3 before span grounding and by the Librarian's door before the quote check (S14).
+     */
+    public static Document document(String answer, String schemaJson) {
+        Schema schema = schema(schemaJson);
+        JsonNode root;
+        try {
+            root = JSON.readTree(answer == null ? "" : answer.strip());
+        } catch (JsonProcessingException e) {
+            return new Document(null, "The answer is not one JSON document.");
+        }
+        if (root == null || root.isMissingNode()) {
+            return new Document(null, "The answer is empty.");
+        }
+        List<com.networknt.schema.Error> errors = schema.validate(root);
+        if (!errors.isEmpty()) {
+            return new Document(null, "The answer does not meet its schema (" + errors.size() + " errors).");
+        }
+        return new Document(root, null);
     }
 
     /** The item with placeholders put back in its texts; null when it is not an object with a text span. */

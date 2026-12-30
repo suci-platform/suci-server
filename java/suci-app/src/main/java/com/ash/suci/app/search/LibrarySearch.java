@@ -3,6 +3,7 @@ package com.ash.suci.app.search;
 
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.graph.GraphScopes;
 import com.ash.suci.app.graph.ShelfScopes;
 import com.ash.suci.app.profile.ProductionProfile;
@@ -87,6 +88,8 @@ public class LibrarySearch {
 
     private final Map<String, Integer> running = new ConcurrentHashMap<>();
     private final ShelfScopes shelves;
+    /** The Time Machine's helper (S14 §5): the reader's scope as of a time, and the cap of two as-of requests per reader. */
+    private final AsOfScope asOfScope;
     private final GraphScopes scopes;
     private final PgStacks stacks;
     private final Authority authority;
@@ -125,8 +128,10 @@ public class LibrarySearch {
             @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:false}") boolean ginFirst,
             @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
             @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost,
-            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves) {
+            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves,
+            AsOfScope asOfScope) {
         this.shelves = shelves;
+        this.asOfScope = asOfScope;
         String refusal = ginFirstRefusal(profile, ginFirst);
         if (refusal != null) {
             throw new IllegalStateException(ProductionProfile.message(List.of(refusal)));
@@ -160,6 +165,43 @@ public class LibrarySearch {
 
     /** @param via how it was asked, for the audit log ({@code API}, {@code MCP}) */
     public Map<String, Object> search(String who, JsonNode body, String via) {
+        if (LIBRARIAN.equals(via)) {
+            throw new IllegalArgumentException("The Librarian searches through retrieve.");
+        }
+        return run(who, body, via, null, null);
+    }
+
+    /** The {@code via} of the Librarian's searches (S14). */
+    public static final String LIBRARIAN = "librarian";
+
+    /** A search for the Librarian: the answer as any search gives it, and each hit's whole passage text, in hit order. */
+    public record Retrieved(Map<String, Object> answer, List<String> texts) {
+        public Retrieved {
+            texts = List.copyOf(texts);
+        }
+
+        /** Never prints a passage. */
+        @Override
+        public String toString() {
+            return "Retrieved[" + texts.size() + " passages]";
+        }
+    }
+
+    /**
+     * The Librarian's one retrieval (S14 §1 step 3): the same search, audited as {@code search.query} with {@code via=librarian}, and the whole
+     * text of each hit beside it (the evidence; never put in the answer map, which holds snippets as always). It takes no as-of place of its
+     * own: the Librarian's question already holds one (review L11), as the SPARQL door's inner calls do.
+     */
+    public Retrieved retrieve(String who, JsonNode body, String questionMac) {
+        if (questionMac == null || !questionMac.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("The Librarian's search names its question by its MAC.");
+        }
+        List<String> texts = new ArrayList<>();
+        Map<String, Object> out = run(who, body, LIBRARIAN, texts, "mac:" + questionMac);
+        return new Retrieved(out, texts);
+    }
+
+    private Map<String, Object> run(String who, JsonNode body, String via, List<String> texts, String auditTarget) {
         check(body);
         String query = text(body, "query");
         if (query == null || query.isBlank() || query.length() > MAX_QUERY) {
@@ -174,7 +216,6 @@ public class LibrarySearch {
         }
         Instant now = Instant.now();
         Instant validAt = instant(body, "validAt"), knownAt = instant(body, "knownAt");
-        boolean asOf = validAt != null || knownAt != null;
         Instant valid = validAt == null ? now : validAt, known = knownAt == null ? now : knownAt;
         if (valid.isAfter(now) || known.isAfter(now)) {
             throw bad((valid.isAfter(now) ? "validAt" : "knownAt") + " may not be later than now.");
@@ -195,8 +236,10 @@ public class LibrarySearch {
             done(who);
             throw new SuciException(ErrorCode.TOO_MANY, "You have " + AT_ONCE + " searches running already.");
         }
-        try {
-            return answer(who, via, query, terms, modes, under, shelf, asOf, valid, known, limit, perEdition);
+        AsOfScope.Pair at = AsOfScope.Pair.of(validAt, knownAt, now);
+        // the Librarian holds the reader's as-of place for its whole question; its search takes none of its own (review L11)
+        try (AsOfScope.Permit p = LIBRARIAN.equals(via) ? asOfScope.permit(who, AsOfScope.Pair.now(now)) : asOfScope.permit(who, at)) {
+            return answer(who, via, query, terms, modes, under, shelf, at, limit, perEdition, texts, auditTarget);
         } finally {
             done(who);
         }
@@ -207,9 +250,13 @@ public class LibrarySearch {
     }
 
     private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, Set<String> modes, CallNumber under,
-            UUID shelf, boolean asOf, Instant validAt, Instant knownAt, int limit, int perEdition) {
-        GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
-        String target = "sha256:" + sha256(query);
+            UUID shelf, AsOfScope.Pair at, int limit, int perEdition, List<String> texts, String auditTarget) {
+        boolean asOf = at.asOf();
+        Instant validAt = at.validAt(), knownAt = at.knownAt();
+        // as of a time (S14 §5): the reader's card now met with their card then, and the Editions of the as-of rule (still readable now)
+        GraphScopes.Reader reader = scopes.forReader(who, at);
+        // the Librarian's question is named by its keyed MAC, never a plain hash a short question could be confirmed from (Fable B1)
+        String target = auditTarget != null ? auditTarget : "sha256:" + sha256(query);
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", via);
         detail.put("validAt", validAt.toString());
@@ -284,7 +331,8 @@ public class LibrarySearch {
             AtomicBoolean conceptsCut = new AtomicBoolean();
             Lane<List<Long>> about = named.isEmpty() ? null : lane(CONCEPTS, asOf, budget, lane -> {
                 // the graph is asked first, and waited for only as long as a reader should wait
-                FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, validAt, knownAt, conceptWait));
+                // a search of now asks the graph of now (no instants: no as-of scope is worked out); as of a time, at the same pair
+                FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, asOf ? validAt : null, asOf ? knownAt : null, conceptWait));
                 Thread.ofVirtual().name("suci-search-graph").start(graph);
                 Set<String> beside;
                 try {
@@ -311,7 +359,7 @@ public class LibrarySearch {
             // a concept counts half: it says what a passage is about, not that it answers
             List<Fuser.Fused> fused = Fuser.fuse(List.of(new Fuser.Ranking(2, wordHits.stream().map(Bm25.Hit::id).toList()),
                     new Fuser.Ranking(2, near == null ? List.of() : near.ids()), new Fuser.Ranking(1, concept == null ? List.of() : concept)));
-            truncated = collect(fused, scope, terms, limit, perEdition, hits) || ranked != null && ranked.cut();
+            truncated = collect(fused, scope, terms, limit, perEdition, hits, texts) || ranked != null && ranked.cut();
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("hits", hits);
@@ -354,7 +402,8 @@ public class LibrarySearch {
     }
 
     /** Confirms the ranked passages in order until {@code limit} are shown; returns whether another one could have been. */
-    private boolean collect(List<Fuser.Fused> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits) {
+    private boolean collect(List<Fuser.Fused> ranked, KeywordSearch.Scope scope, Map<String, Set<String>> terms, int limit, int perEdition, List<Map<String, Object>> hits,
+            List<String> texts) {
         Map<UUID, Integer> of = new HashMap<>();
         for (int from = 0, page = firstPage(limit); from < ranked.size(); from += page, page = PAGE) {
             List<Fuser.Fused> some = ranked.subList(from, Math.min(ranked.size(), from + page));
@@ -376,6 +425,9 @@ public class LibrarySearch {
                 Map<String, Object> hit = view(k, text, terms.get(Analyzer.group(k.lang())));
                 hit.put("ranks", ranks(f));
                 hits.add(hit);
+                if (texts != null) {
+                    texts.add(text);
+                }
             }
         }
         return false;

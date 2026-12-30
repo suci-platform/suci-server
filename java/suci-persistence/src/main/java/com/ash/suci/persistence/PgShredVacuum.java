@@ -18,6 +18,10 @@ import javax.sql.DataSource;
  * The {@code shred-vacuum} work (Sprint 11): passages deleted by a shred, or by turning search off, stay readable in dead rows and index entries
  * until PostgreSQL vacuums their tables. Every such deletion leaves a request in the work queue ({@code chunks_erase}); one vacuum answers all
  * that wait. A request is closed only after the vacuum, so a node that stops halfway leaves it to the next.
+ *
+ * <p>Sprint 14: forgetting a Librarian answer's sealed text (a shred, or retention) leaves the old row version, text and wrapped key included,
+ * until a vacuum; {@code librarian_forget} and {@code librarian_expire} ask for one with {@code {"table": "librarian_answers"}} instead of a
+ * Library, and that table is then vacuumed too.
  */
 public final class PgShredVacuum {
 
@@ -44,13 +48,21 @@ public final class PgShredVacuum {
                 try (PreparedStatement ps = c.prepareStatement("WITH oldest AS (SELECT GREATEST((SELECT max(GREATEST(age(a.backend_xmin), age(a.backend_xid))) "
                         + "FROM pg_stat_activity a WHERE a.datname = current_database() OR a.datname IS NULL), "
                         + "(SELECT max(age(r.xmin)) FROM pg_replication_slots r), 0) AS age) "
-                        + "SELECT q.work_id, format('chunk_index_p%s', lpad(p::text, 2, '0')) FROM work_queue q CROSS JOIN oldest "
-                        + "JOIN generate_series(0, 15) p ON satisfies_hash_partition('chunk_index'::regclass, 16, p, (q.payload->>'library')::uuid) "
+                        + "SELECT q.work_id, format('chunk_index_p%s', lpad(p::text, 2, '0')), q.payload->>'table' FROM work_queue q CROSS JOIN oldest "
+                        + "LEFT JOIN generate_series(0, 15) p ON q.payload ? 'library' "
+                        + "AND satisfies_hash_partition('chunk_index'::regclass, 16, p, (q.payload->>'library')::uuid) "
                         + "WHERE q.kind = 'shred-vacuum' AND q.state = 'READY' AND age((q.payload->>'xid')::xid8::xid) > oldest.age");
                         ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        asked.add(rs.getLong(1));
-                        tables.add(rs.getString(2));
+                        if (!asked.contains(rs.getLong(1))) {
+                            asked.add(rs.getLong(1));
+                        }
+                        if (rs.getObject(2) != null && rs.getString(2).startsWith("chunk_index_p") && !"chunk_index_p".equals(rs.getString(2))) {
+                            tables.add(rs.getString(2));
+                        }
+                        if ("librarian_answers".equals(rs.getString(3))) {
+                            tables.add("librarian_answers");        // the one table a request may name: never text from the queue in the statement
+                        }
                     }
                 }
                 if (asked.isEmpty()) {

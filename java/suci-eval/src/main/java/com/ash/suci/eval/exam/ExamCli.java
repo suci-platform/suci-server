@@ -37,6 +37,8 @@ import java.util.UUID;
  *       Tier 3 against a local OpenAI-compatible server (llama.cpp's llama-server), signed with a key of this machine (created in the key
  *       file on first use); for choosing the bundled model, not for approving a card, which needs the server's run
  *       every language with a score within 0.05 of a floor is asked again once, and the worse counts; a run with --limit is a trial, not judged
+ *   suci-eval exam run --local --exam librarian-v1 ... (same options)
+ *       the Librarian's exam (S14) against a local server; bin/librarian-exam.sh starts one
  *   suci-eval exam rescore --answers DIR/answers.jsonl [--out DIR] [--key-file FILE] [--exams-dir DIR]
  *       scores a local run's saved answers again, without the model: answers that kept the model's text are grounded again with the current
  *       checks; older ones (items only) are scored as they were kept
@@ -133,8 +135,11 @@ public final class ExamCli {
     private int local(Map<String, String> o) throws Exception {
         Corpus.Source src = source(o);
         Exam exam = Exam.load(src, need(o, "exam"));
+        if (exam.kind() == ExamKind.ANSWER) {
+            return localAnswers(o, src, exam);
+        }
         if (exam.kind() != ExamKind.T3_EXTRACT) {
-            throw new IllegalArgumentException("A local run takes a T3_EXTRACT exam; the others run in the server (suci-eval exam run --server).");
+            throw new IllegalArgumentException("A local run takes a T3_EXTRACT or ANSWER exam; the others run in the server (suci-eval exam run --server).");
         }
         Corpus corpus = Corpus.open(src, exam.corpusLock());
         corpus.verify();
@@ -175,6 +180,38 @@ public final class ExamCli {
             if (kept[0].second() != null && kept[0].second()[i] != null) {
                 m.put("again", kept[0].second()[i]);
             }
+            lines.append(JSON.writeValueAsString(m)).append('\n');
+        }
+        Files.writeString(dir.resolve("answers.jsonl"), lines, StandardCharsets.UTF_8);
+        return verdict(r, dir);
+    }
+
+    /** The Librarian's exam against a local OpenAI-compatible server: a trial for choosing a model; approving a card needs the server's run. */
+    private int localAnswers(Map<String, String> o, Corpus.Source src, Exam exam) throws Exception {
+        Corpus corpus = Corpus.open(src, exam.corpusLock());
+        int limit = Integer.parseInt(o.getOrDefault("limit", "0"));
+        if (limit > 0) {
+            exam = limited(exam, limit);
+        }
+        String sha = need(o, "model-sha256");
+        int maxTokens = LibrarianProvider.MAX_ANSWER_TOKENS;
+        LlmSettings.Provider p = new LlmSettings.Provider("exam-local", "openai", LlmGateway.Residency.LOCAL, need(o, "llm-url"), "/chat/completions",
+                need(o, "model"), sha, null, "Authorization", true, maxTokens, 1, BigDecimal.ZERO, BigDecimal.ZERO, null);
+        Duration timeout = Duration.ofSeconds(Long.parseLong(o.getOrDefault("request-seconds", "300")));
+        LibrarianProvider model = LibrarianProvider.of(new OpenAiCompatibleProvider(p, Duration.ofSeconds(10), timeout), maxTokens);
+        Path dir = Path.of(o.getOrDefault("out", "exam-" + exam.id()));
+        Files.createDirectories(dir);
+        SigningKey key = SigningKeyFile.loadOrCreate(Path.of(o.getOrDefault("key-file", dir.resolve("exam-signing.key").toString())));
+        long t0 = System.nanoTime();
+        err.println("Library Exam " + exam.id() + ": " + exam.answerItems().size() + " questions on " + p.model() + ".");
+        StringBuilder lines = new StringBuilder();
+        java.util.List<Map<String, Object>> kept = new java.util.ArrayList<>();
+        ExamRunner.Outcome r = LibrarianExam.run(exam, corpus, model, new ExamRunner.Context("local-" + UUID.randomUUID(), null, null, 1,
+                s -> err.println("  " + s + " (" + (System.nanoTime() - t0) / 1_000_000_000 + " s)")), null, kept::add);
+        r = local(r, sha, limit);
+        ExamReport report = ExamReport.of(r.body());
+        write(dir, report, ExamReport.signatureFile(report, report.sign(key), key.publicKeys()));
+        for (Map<String, Object> m : kept) {
             lines.append(JSON.writeValueAsString(m)).append('\n');
         }
         Files.writeString(dir.resolve("answers.jsonl"), lines, StandardCharsets.UTF_8);
@@ -261,7 +298,7 @@ public final class ExamCli {
             throw new IllegalArgumentException("The answers file has no answers.");
         }
         Exam scored = new Exam(exam.id(), exam.version(), exam.kind(), exam.title(), exam.corpusLock(), exam.labels(), exam.k(), exam.thresholds(),
-                exam.spanItems(), java.util.List.copyOf(answered), exam.searchItems(), exam.sha256());
+                exam.spanItems(), java.util.List.copyOf(answered), exam.searchItems(), exam.answerItems(), exam.sha256());
         String subject = old != null && old.path("subject").isTextual() ? old.path("subject").asText() : "saved answers";
         ExamRunner.Outcome r = ExamRunner.tier3Rescore(scored, corpus, subject, new ExamRunner.Context("rescore-" + UUID.randomUUID(), null, null, 1, x -> {
         }), new ExamRunner.Tier3Answers(a1.toArray(Subjects.Answer[]::new), anySecond ? a2.toArray(Subjects.Answer[]::new) : null));
@@ -302,8 +339,10 @@ public final class ExamCli {
     private static Exam limited(Exam e, int perLanguage) {
         Map<String, Integer> seen = new HashMap<>();
         var items = e.tier3Items().stream().filter(i -> seen.merge(i.lang(), 1, Integer::sum) <= perLanguage).toList();
+        Map<String, Integer> asked = new HashMap<>();
+        var questions = e.answerItems().stream().filter(i -> asked.merge(i.lang(), 1, Integer::sum) <= perLanguage).toList();
         return new Exam(e.id(), e.version(), e.kind(), e.title(), e.corpusLock(), e.labels(), e.k(), e.thresholds(), e.spanItems(), items, e.searchItems(),
-                e.sha256());
+                questions, e.sha256());
     }
 
     private int remote(Map<String, String> o) throws Exception {

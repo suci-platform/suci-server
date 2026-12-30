@@ -3,3 +3,4 @@ t2-entities
 t3-quantities
 search-scenarios
 leakage-blind
+librarian-v1

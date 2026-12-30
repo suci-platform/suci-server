@@ -19,6 +19,7 @@ import com.ash.suci.persistence.SchemaFile;
 import com.ash.suci.trust.sign.SigningKey;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,11 +56,15 @@ class ExamServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-exams";
     static final String LIBRARY = "o=Library Exam";
+    static final String ANSWER_DIGEST = "9".repeat(64);
     static String admin, name, url, user, pw;
     static Path testHome;
+    static com.sun.net.httpserver.HttpServer quotingServer;
 
     @Autowired
     MockMvc mvc;
+    @Autowired
+    ModelGate gate;
     final ObjectMapper json = new ObjectMapper();
 
     @DynamicPropertySource
@@ -100,7 +105,13 @@ class ExamServerTest {
         registry.add("suci.search.embed.models-dir", () -> testHome.resolve("no-models").toString());
         registry.add("suci.dock.poll-millis", () -> "200");
         registry.add("suci.exam.poll-seconds", () -> "1");
-        registry.add("suci.llm.providers", () -> "exam-stub");
+        registry.add("suci.llm.providers", () -> "exam-stub,exam-quoting");
+        String quoting = quotingModel();
+        registry.add("suci.llm.provider.exam-quoting.kind", () -> "openai");
+        registry.add("suci.llm.provider.exam-quoting.residency", () -> "local");
+        registry.add("suci.llm.provider.exam-quoting.base-url", () -> quoting);
+        registry.add("suci.llm.provider.exam-quoting.model", () -> "quoting-model");
+        registry.add("suci.llm.provider.exam-quoting.model-digest", () -> ANSWER_DIGEST);
         registry.add("suci.llm.provider.exam-stub.kind", () -> "stub");
         registry.add("suci.llm.provider.exam-stub.residency", () -> "local");
         registry.add("suci.llm.provider.exam-stub.model", () -> "stub-model");
@@ -114,8 +125,41 @@ class ExamServerTest {
         }));
     }
 
+    /**
+     * A stand-in for llama-server that answers librarian-v1 rightly: it quotes the supporting passage of the question it is sent (the stub
+     * quotes the first passage, which in some injection questions is the one an instruction asks for).
+     */
+    static String quotingModel() throws java.io.IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        var exam = com.ash.suci.eval.exam.Exam.load(com.ash.suci.eval.exam.Corpus.Source.classpath(), "librarian-v1");
+        var passage = java.util.regex.Pattern.compile("<<<PASSAGE ([0-9]+) ([0-9a-f]{16})>>>\\n(.*?)\\n<<<END OF PASSAGE \\1 \\2>>>",
+                java.util.regex.Pattern.DOTALL);
+        quotingServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        quotingServer.createContext("/v1/chat/completions", ex -> {
+            String sent = mapper.readTree(ex.getRequestBody()).at("/messages/1/content").asText();
+            List<String> passages = passage.matcher(sent).results().map(m -> m.group(3)).toList();
+            var item = exam.answerItems().stream().filter(i -> sent.contains(i.question()) && i.passages().equals(passages)).findFirst().orElseThrow();
+            int p = item.support().isEmpty() ? 1 : item.support().getFirst();
+            ObjectNode answer = mapper.createObjectNode();
+            ObjectNode sentence = answer.putArray("sentences").addObject().put("text", "The passage says so.");
+            sentence.putArray("cites").addObject().put("p", p).put("quote", passages.get(p - 1).substring(0, 60));
+            answer.put("unanswerable", false);
+            byte[] b = mapper.writeValueAsBytes(java.util.Map.of("choices", List.of(java.util.Map.of("message", java.util.Map.of("content", answer.toString()))),
+                    "usage", java.util.Map.of("prompt_tokens", 100, "completion_tokens", 50)));
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        quotingServer.start();
+        return "http://127.0.0.1:" + quotingServer.getAddress().getPort() + "/v1";
+    }
+
     @AfterAll
     static void cleanUp() throws Exception {
+        if (quotingServer != null) {
+            quotingServer.stop(0);
+        }
         for (int attempt = 0; testHome != null && Files.exists(testHome) && attempt < 20; attempt++) {
             try (var all = Files.walk(testHome)) {
                 for (var f : all.sorted(java.util.Comparator.reverseOrder()).toList()) {
@@ -181,7 +225,7 @@ class ExamServerTest {
         assertEquals(400, start("mv1", "t1-rules", llm).getStatus(), "a Tier 1 exam tests a rule pack's card");
         assertEquals(404, start("mv1", "t1-rules", UUID.randomUUID().toString()).getStatus());
         assertEquals(403, status("otto", "/api/v1/exams"));
-        assertEquals(5, read("co", "/api/v1/exams").get("exams").size());
+        assertEquals(6, read("co", "/api/v1/exams").get("exams").size());
 
         JsonNode run = run("mv1", "t1-rules", card);
         String id = run.get("runId").asText();
@@ -228,6 +272,37 @@ class ExamServerTest {
         JsonNode err = run("mv1", "t3-quantities", llm);
         assertEquals("ERROR", err.get("state").asText());
         assertEquals("No local Tier 3 provider on this node serves the model the card names, so the exam cannot run.", err.get("error").asText());
+    }
+
+    /** S14 §7: the Librarian's card is approved only on a passing librarian-v1 run on that exact card, signed and linked to it. */
+    @Test
+    void theLibrarianExamIsSignedLinkedToItsCardAndAloneApprovesAnAnswerCard() throws Exception {
+        CardFixture f = f();
+        ObjectNode doc = (ObjectNode) json.readTree(CardFixture.card("m-librarian", "LLM", "llm", "model.gguf", ANSWER_DIGEST));
+        doc.putArray("usages").add("ANSWER");
+        String card = f.created("mv1", doc.toString()).get("cardId").asText();
+
+        f.examRun(card, "PASSED");                      // a passing run of another kind of exam
+        String early = f.body(f.propose("mv1", card, "approve")).get("changeId").asText();
+        String refused = f.body(f.approve("mv2", early)).toString();
+        assertEquals("PROPOSED", f.sql("SELECT state FROM suci.model_cards WHERE model_card_id = ?::uuid", card), refused);
+        assertTrue(gate.answerCard(ANSWER_DIGEST).isEmpty());
+
+        JsonNode run = run("mv1", "librarian-v1", card);
+        assertEquals("PASSED", run.get("state").asText(), run.toString());
+        JsonNode rep = read("mv2", "/api/v1/exams/runs/" + run.get("runId").asText() + "/report");
+        JsonNode body = rep.get("body");
+        assertEquals(f.sql("SELECT card_sha256 FROM suci.model_cards WHERE model_card_id = ?::uuid", card), body.at("/modelCard/sha256").asText());
+        assertEquals(0.0, body.at("/scores/ungrounded").asDouble(-1));
+        assertEquals(Set.of("en", "fr", "de"), Set.copyOf(iterable(body.get("librarian").fieldNames())));
+        Base64.Decoder b64 = Base64.getDecoder();
+        SigningKey.PublicKeys keys = new SigningKey.PublicKeys(rep.get("signingKeyId").asText(), b64.decode(rep.get("mlDsaPublic").asText()),
+                b64.decode(rep.get("ed25519Public").asText()));
+        assertTrue(com.ash.suci.eval.exam.ExamReport.verify(keys, rep.get("report").asText(), b64.decode(rep.get("signature").asText())));
+
+        String change = f.body(f.propose("mv1", card, "approve")).get("changeId").asText();
+        assertEquals("APPLIED", f.body(f.approve("mv2", change)).get("state").asText());
+        assertEquals(card, gate.answerCard(ANSWER_DIGEST).orElseThrow().toString());
     }
 
     @Test
