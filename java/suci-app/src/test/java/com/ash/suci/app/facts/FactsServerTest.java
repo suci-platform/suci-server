@@ -77,6 +77,8 @@ class FactsServerTest {
     LakeTables lakeTables;
     @Autowired
     PgEditionKeys keys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
     final ObjectMapper json = new ObjectMapper();
 
     static String volume(String stack, String v) {
@@ -297,7 +299,7 @@ class FactsServerTest {
             assertEquals(open.get(i).content(), new String(text, StandardCharsets.UTF_8), "the Edition's key opens it");
             assertEquals(open.get(i).sha256(), r.sha256());
         }
-        keys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, keyId, "key-custodian");
         assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + sealed + "'"), "shredded with the Edition");
         assertEquals(List.of(String.valueOf(open.size())), sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + plain + "'"), "and only that one");
     }
@@ -387,8 +389,8 @@ class FactsServerTest {
         for (String[] same : List.of(new String[] {"extract", "resultSha256"}, new String[] {"facts", "factsSha256"}, new String[] {"index", "chunksSha256"})) {
             assertEquals(step(first, same[0]).get("detail").get(same[1]), step(again, same[0]).get("detail").get(same[1]), same[0]);
         }
-        keys.destroy(first.get("keyId").asText(), "key-custodian", UUID.randomUUID());
-        keys.destroy(again.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, first.get("keyId").asText(), "key-custodian");
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, again.get("keyId").asText(), "key-custodian");
         assertEquals(List.of(), cardsIn(search("rita", canary)));
         assertEquals(List.of(), residues(canary), "the shredded text is gone from every table");
     }
@@ -431,7 +433,7 @@ class FactsServerTest {
         assertEquals(List.of(mine), cardsIn(search("rita", canary, "validAt", then, "knownAt", then)), "but is, as of then");
         assertEquals(List.of(), cardsIn(search("rita", "SEEKSECOND" + RUN, "validAt", then, "knownAt", then)));
         assertEquals(List.of(), cardsIn(search("noah", canary, "validAt", then, "knownAt", then)));
-        keys.destroy(first.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, first.get("keyId").asText(), "key-custodian");
         assertEquals(List.of(), cardsIn(search("rita", canary, "validAt", then, "knownAt", then)), "shredded: found at no time");
     }
 
@@ -559,7 +561,7 @@ class FactsServerTest {
         assertTrue(new String(opened, StandardCharsets.UTF_8).contains(sealedCanary), "the Edition's key opens it");
 
         // shredding: the facts rows, the extractions and the slice go; the lake cells stay ciphertext nobody can open
-        keys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, keyId, "key-custodian");
         assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.facts WHERE card_id = '" + sealed + "'"));
         assertEquals(List.of("0"), sql("SELECT count(*) FROM suci.extractions WHERE card_id = '" + sealed + "'"));
         assertEquals(List.of("true"), sql("SELECT (dropped_at IS NOT NULL)::text FROM suci.rdf_graphs WHERE iri = 'urn:kg:facts/" + sealed + "'"));

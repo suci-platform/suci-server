@@ -474,6 +474,8 @@ class SuciServerTest {
 
     @Autowired
     com.ash.suci.persistence.PgEditionKeys editionKeys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
 
     /** Uploads an Edition and waits for the Dock to finish with it: readers see an Edition only once it is published. */
     com.fasterxml.jackson.databind.JsonNode publish(String who, String volume, String text, String... params) throws Exception {
@@ -583,7 +585,7 @@ class SuciServerTest {
     void cryptoShreddingLeavesTheProofButNeverTheText() throws Exception {
         var e = publish("wes", "cn=Shred Me,ou=Credit,ou=Risk,o=Bank", "A secret that must be erasable.");
         String card = e.get("cardId").asText();
-        editionKeys.destroy(e.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, shredDs, e.get("keyId").asText(), "key-custodian");
         content("cora", card, 410);
         var report = verify("cora", card);
         org.junit.jupiter.api.Assertions.assertEquals("SHREDDED", report.get("verdict").asText(), report.toString());

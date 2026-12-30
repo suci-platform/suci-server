@@ -660,7 +660,7 @@ class GraphLeakageServerTest {
         // the boundary is the database's own clock, which stamps the shred: no sleep and no skew between this JVM and PostgreSQL
         String beforeShred = F.sql("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')").getFirst();
         assertTrue(F.read(F.query(mvc, "vera", F.body(ALL)).andExpect(status().isOk())).toString().contains("SHRED-CANARY-" + RUN));
-        editionKeys.destroy(s.path("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, s.path("keyId").asText(), "key-custodian");
         for (ObjectNode b : List.of(F.body(ALL), F.body(ALL).put("knownAt", beforeShred).put("validAt", beforeShred))) {
             JsonNode a = F.read(F.query(mvc, "vera", b).andExpect(status().isOk()));
             assertFalse(a.toString().contains("SHRED-CANARY-" + RUN), b + ": " + a);

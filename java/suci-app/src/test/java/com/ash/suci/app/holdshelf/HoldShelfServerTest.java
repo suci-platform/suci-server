@@ -68,6 +68,8 @@ class HoldShelfServerTest {
     MockMvc mvc;
     @Autowired
     com.ash.suci.persistence.PgEditionKeys editionKeys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
     @LocalServerPort
     int port;
     final ObjectMapper json = new ObjectMapper();
@@ -505,7 +507,7 @@ class HoldShelfServerTest {
         assertTrue(Integer.parseInt(sql("SELECT count(*) FROM suci.catalog_chunks WHERE card_id = '" + okCard + "'").getFirst()) > 0, "the index step wrote its passages");
 
         for (String key : new java.util.TreeSet<>(List.of(ok.get("upload").get("keyId").asText(), bad.get("upload").get("keyId").asText()))) {
-            editionKeys.destroy(key, "key-custodian", UUID.randomUUID());
+            com.ash.suci.app.ShredApproval.destroy(editionKeys, shredDs, key, "key-custodian");
         }
         JsonNode h = get200("cora", "/api/v1/holdshelf/" + hold);
         assertTrue(h.get("report").isNull(), "the report quoted the content");
