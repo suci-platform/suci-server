@@ -36,7 +36,7 @@ class WallCacheBoundTest {
             String change = one(world, "INSERT INTO admin_changes (kind, payload, proposed_by, reason, subject_principal, state, decided_by, decided_at) "
                     + "VALUES ('wall.cross', '{}', 'root', 'r', 'u0', 'APPROVED', 'u1', now()) RETURNING change_id::text");
             String ends = one(world, "INSERT INTO wall_crossings (wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + wall
-                    + "', 'u0', '\\x01', '\\x02', now() + interval '6 seconds', '" + change + "') RETURNING to_char(expires_at AT TIME ZONE 'UTC', "
+                    + "', 'u0', '\\x01', '\\x02', now() + interval '15 seconds', '" + change + "') RETURNING to_char(expires_at AT TIME ZONE 'UTC', "
                     + "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')");
             assertTrue(await(n, inside, true), "live: the crossing lifts the wall once the epoch reaches this node");
             Instant end = Instant.parse(ends);

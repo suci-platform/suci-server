@@ -413,8 +413,8 @@ public final class WallChanges {
                     + "VALUES (?, ?, ?, ?, ?, now() + make_interval(secs => ?), ?)", crossing, wall, person, Barriers.unb64(FlatJson.text(p, "reasonEnc")),
                     Barriers.unb64(FlatJson.text(p, "keyEnc")), (double) seconds(p), a.changeId());
             // its review is owed when it ends: the task is made now, for whoever holds breakglass.review (no sweep waits for the end)
-            exec(c, "INSERT INTO tasks (kind, subject_id, by_permission) VALUES (?, ?, ?)", RecordsVocabulary.TASK_CROSSING_REVIEW, crossing,
-                    RecordsVocabulary.BREAKGLASS_REVIEW);
+            exec(c, "INSERT INTO tasks (kind, subject_id, by_permission, due_at) SELECT ?, ?, ?, expires_at FROM wall_crossings WHERE crossing_id = ?",
+                    RecordsVocabulary.TASK_CROSSING_REVIEW, crossing, RecordsVocabulary.BREAKGLASS_REVIEW, crossing);
             audit(c, approver, RecordsVocabulary.AUDIT_WALL_CROSS, crossing.toString(), kind());
         }
     }
@@ -500,17 +500,19 @@ public final class WallChanges {
         public void apply(Connection c, String payloadJson, String approver) throws SQLException {
             Map<String, Object> p = FlatJson.read(payloadJson);
             Barriers.Node n = Barriers.node(c, scope(payloadJson));
-            if (n == null) {
-                throw new IllegalStateException("the node is gone");
-            }
             String person = FlatJson.text(p, "person");
+            // a node gone, or behind a wall the person is now outside of, is the missing node (S17 review B3)
+            if (n == null || PgBreakGlass.walled(c, person, n.path())) {
+                throw new IllegalStateException("There is no such node.");
+            }
             UUID grant = UUID.fromString(String.valueOf(FlatJson.text(p, "grant")));
             Applying a = ChangeHandler.applying(c);
             exec(c, "INSERT INTO break_glass_grants (grant_id, principal_id, node_id, reason_enc, key_enc, mode, expires_at, change_id) "
                     + "VALUES (?, ?, ?, ?, ?, 'APPROVED', now() + make_interval(hours => ?), ?)", grant, person, n.id(),
                     Barriers.unb64(FlatJson.text(p, "reasonEnc")), Barriers.unb64(FlatJson.text(p, "keyEnc")), hours(p), a.changeId());
-            exec(c, "INSERT INTO tasks (kind, subject_id, by_permission) VALUES (?, ?, ?)", RecordsVocabulary.TASK_BREAKGLASS_REVIEW, grant,
-                    RecordsVocabulary.BREAKGLASS_REVIEW);
+            // due when the grant ends: the console shows a review task only once it may be closed (review L6w)
+            exec(c, "INSERT INTO tasks (kind, subject_id, by_permission, due_at) SELECT ?, ?, ?, expires_at FROM break_glass_grants WHERE grant_id = ?",
+                    RecordsVocabulary.TASK_BREAKGLASS_REVIEW, grant, RecordsVocabulary.BREAKGLASS_REVIEW, grant);
             exec(c, "INSERT INTO audit_log (principal_id, action, target, outcome, detail, node_id) VALUES (?, ?, ?, 'ALLOWED', "
                     + "jsonb_build_object('kind', ?::text), ?)", approver, RecordsVocabulary.AUDIT_BREAKGLASS_OPEN, grant.toString(), kind(), node);
         }

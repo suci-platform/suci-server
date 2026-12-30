@@ -147,11 +147,11 @@ class AgentDoorsServerTest {
     void theCatalogServesAnAgentOnlyWhatThePeopleBehindItMayRead() throws Exception {
         published();
         String desks = "/api/v1/catalog/editions?volume=" + DESK, policies = "/api/v1/catalog/editions?volume=" + POLICY;
-        assertEquals(403, code("priya", desks));
-        assertEquals(403, code("w-bot", desks), "its own card reaches the Desk; Priya's does not");
+        assertEquals(404, code("priya", desks));
+        assertEquals(404, code("w-bot", desks), "its own card reaches the Desk; Priya's does not");
         assertEquals(200, code("w-bot", policies));
         assertEquals(read("priya", policies).toString(), read("w-bot", policies).toString(), "answered as Priya is");
-        assertEquals(403, code("o-bot", policies), "nobody behind it: nothing");
+        assertEquals(404, code("o-bot", policies), "nobody behind it: nothing");
         assertEquals(200, code("sysadm", desks));
     }
 

@@ -252,6 +252,26 @@ public final class PgStacks {
     }
 
     /**
+     * Whether moving {@code node} under {@code newParent} would take it out of an OPEN wall (S17 review L1w): a wall around a node strictly
+     * above it that does not also cover the new parent. Removing a node from a wall takes two people, so a move may not do it with one, even
+     * for an insider. A wall around the node itself, or below it, moves with it.
+     */
+    public boolean leavesAWall(CallNumber node, CallNumber newParent) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM wall_states s "
+                + "JOIN wall_nodes wn ON wn.wall_id = s.wall_id AND wn.valid_from <= now() AND (wn.valid_to IS NULL OR wn.valid_to > now()) AND wn.tx_to IS NULL "
+                + "JOIN library_nodes n ON n.node_id = wn.node_id WHERE s.state = 'OPEN' AND s.tx_to IS NULL AND s.valid_from <= now() "
+                + "AND (s.valid_to IS NULL OR s.valid_to > now()) AND n.ltree_path @> ?::ltree AND n.ltree_path <> ?::ltree AND NOT n.ltree_path @> ?::ltree)")) {
+            bind(ps, node.ltree(), node.ltree(), newParent.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /**
      * Moves {@code node} (and everything under it) to {@code to}, within its Library. Checks the shape (a Volume under a Stack, ...), that
      * {@code to} is free and never named an Edition, and that the node is not moved under itself; the caller has checked the rights and
      * the protections. Current role assignments in the subtree follow it (the old rows closed in transaction time, so the database's

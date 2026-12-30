@@ -277,7 +277,7 @@ public class FactsController {
             ps.setString(2, reader.onBehalfOf());
             ps.setString(3, target);
             ps.setString(4, outcome);
-            ps.setString(5, JSON.writeValueAsString(detail));
+            ps.setString(5, JSON.writeValueAsString(com.ash.suci.persistence.PgAudit.marked(c, who, outcome, detail)));
             ps.setBoolean(6, reader.privileged());
             ps.setString(7, nodeId);
             ps.executeUpdate();

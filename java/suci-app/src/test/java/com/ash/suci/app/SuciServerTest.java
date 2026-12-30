@@ -345,7 +345,7 @@ class SuciServerTest {
                 .content(grant("nina", "reader", "ou=Risk,o=Bank"))).andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.state").value("PROPOSED")).andReturn().getResponse().getContentAsString();
         String id = json.readTree(body).get("changeId").asText();
-        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isNotFound());
         mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("omar"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("APPLIED"));
@@ -360,7 +360,7 @@ class SuciServerTest {
                 .andExpect(jsonPath("$[0].extractedMeta").doesNotExist());
         mvc.perform(get("/api/v1/admin/directory").header("Authorization", bearer("root"))).andExpect(jsonPath("$[0].name").value("Bank"));
         mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("root"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("root"))).andExpect(status().isNotFound());
     }
 
     @Test

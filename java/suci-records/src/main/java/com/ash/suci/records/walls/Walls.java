@@ -16,6 +16,7 @@ public interface Walls {
     /**
      * Opens a wall around {@code nodes} at once, with no insiders (ruling 8: opening only takes away); its id. The first insiders, who
      * would otherwise lose their own desk's documents, come through {@link #proposeInsiders}: one wall.open change a second person approves.
+     * A {@code reason}, when given, is kept sealed on the OPEN row; it is not required.
      */
     UUID open(String code, List<CallNumber> nodes, String reason, String actor);
 

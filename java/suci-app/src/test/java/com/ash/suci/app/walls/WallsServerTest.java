@@ -3,7 +3,6 @@ package com.ash.suci.app.walls;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.core.CallNumber;
@@ -237,6 +236,10 @@ class WallsServerTest {
         return send(who, MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
+    Answer patch(String who, String path, String body) throws Exception {
+        return send(who, MockMvcRequestBuilders.patch(path).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
     long count(String sql) throws Exception {
         try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();
@@ -267,11 +270,17 @@ class WallsServerTest {
         assertEquals(200, proposed.status(), proposed.text());
         String change = proposed.body().path("changeId").asText();
         Answer self = post("ada", "/api/v1/admin/changes/" + change + "/approve", "{}");
-        assertNotEquals(200, self.status(), "four eyes: " + self.text());
+        assertEquals(403, self.status(), "four eyes: " + self.text());
         Answer approved = post("cora", "/api/v1/admin/changes/" + change + "/approve", "{}");
         assertEquals(200, approved.status(), approved.text());
         wall = id;
         return id;
+    }
+
+    /** Two answers alike: the same status and the same sentence (the bodies differ in {@code instance}, the request's path). */
+    static void alike(Answer a, Answer b, String what) {
+        assertEquals(a.status(), b.status(), what + ": " + b.text());
+        assertEquals(a.detail(), b.detail(), what);
     }
 
     /** The walled node and the missing one answer alike: both 404, the same sentence once each names what it was asked. */
@@ -301,6 +310,12 @@ class WallsServerTest {
                     who + " ripple");
             same(get(who, "/api/v1/shelves?under={u}", DESK), get(who, "/api/v1/shelves?under={u}", NOPE), DESK, NOPE, who + " shelves");
             same(get(who, "/api/v1/stacks/{v}/ticks", DESK), get(who, "/api/v1/stacks/{v}/ticks", NOPE), DESK, NOPE, who + " as-of");
+            same(get(who, "/api/v1/holdshelf?under={u}", DESK), get(who, "/api/v1/holdshelf?under={u}", NOPE), DESK, NOPE, who + " hold shelf");
+        }
+        // review B1: a node administrator outside the wall may not rename (nor move) what is behind it; it is the missing node
+        for (String who : List.of("ada", "root")) {
+            same(patch(who, "/api/v1/stacks", "{\"node\":\"" + DESK + "\",\"name\":\"Renamed\"}"),
+                    patch(who, "/api/v1/stacks", "{\"node\":\"" + NOPE + "\",\"name\":\"Renamed\"}"), DESK, NOPE, who + " stacks rename");
         }
         assertTrue(count("SELECT count(*) FROM audit_log WHERE action = 'wall.open' AND principal_id = 'ada' AND outcome = 'ALLOWED'") >= 1);
     }
@@ -314,7 +329,8 @@ class WallsServerTest {
         assertEquals(200, ticks.status(), ticks.text());
         Answer shelves = get("ivy", "/api/v1/shelves?under={u}", DESK);
         assertEquals(200, shelves.status(), shelves.text());
-        assertNotEquals(404, get("ivy", "/api/v1/editions/{c}/tables", desk1).status(), "the insider reaches the Edition");
+        Answer tables = get("ivy", "/api/v1/editions/{c}/tables", desk1);
+        assertEquals(200, tables.status(), "the insider reaches the Edition: " + tables.text());
         Answer hers = get("ivy", "/api/v1/reading-rooms/answers/{id}", IVYS_ANSWER);
         assertEquals(200, hers.status(), hers.text());
         assertFalse(hers.body().path("withheld").asBoolean(), hers.text());
@@ -342,12 +358,11 @@ class WallsServerTest {
             Answer notAnId = get(who, "/api/v1/walls/{id}", "nope");
             assertEquals(404, hidden.status(), hidden.text());
             assertEquals("There is no such wall.", hidden.detail());
-            assertEquals(hidden.text(), missing.text(), who);
-            assertEquals(hidden.text(), notAnId.text(), who);
-            assertEquals(hidden.text(), get(who, "/api/v1/walls/{id}/insiders", id).text(), who + " insiders");
-            assertEquals(hidden.text(), post(who, "/api/v1/walls/" + id + "/close", "{\"reason\":\"I would like it gone.\"}").text(), who + " close");
-            assertEquals(hidden.text(), post(who, "/api/v1/walls/" + id + "/crossings", "{\"person\":\"cara\",\"days\":1,\"reason\":\"Let me in.\"}").text(),
-                    who + " crossings");
+            alike(hidden, missing, who);
+            alike(hidden, notAnId, who);
+            alike(hidden, get(who, "/api/v1/walls/{id}/insiders", id), who + " insiders");
+            alike(hidden, post(who, "/api/v1/walls/" + id + "/close", "{\"reason\":\"I would like it gone.\"}"), who + " close");
+            alike(hidden, post(who, "/api/v1/walls/" + id + "/crossings", "{\"person\":\"cara\",\"days\":1,\"reason\":\"Let me in.\"}"), who + " crossings");
             assertEquals(0, get(who, "/api/v1/walls").body().path("items").size(), who);
         }
         Answer insiders = get("ada", "/api/v1/walls/{id}/insiders", id);
@@ -368,7 +383,8 @@ class WallsServerTest {
         Answer reason = get("cora", "/api/v1/walls/crossings/{id}/reason", change);
         assertEquals(200, reason.status(), reason.text());
         assertEquals("The curator must check the table.", reason.body().path("reason").asText());
-        assertNotEquals(200, post("cara", "/api/v1/admin/changes/" + change + "/approve", "{}").status(), "never by the person crossing");
+        Answer own = post("cara", "/api/v1/admin/changes/" + change + "/approve", "{}");
+        assertEquals(404, own.status(), "never by the person crossing, who cannot see the change: " + own.text());
         Answer approved = post("cora", "/api/v1/admin/changes/" + change + "/approve", "{}");
         assertEquals(200, approved.status(), approved.text());
         assertTrue(facts("cara", DESK) > 0, "live: the curator reads");
@@ -400,9 +416,17 @@ class WallsServerTest {
         assertEquals(1, banner.body().path("items").size(), banner.text());
         String grant = banner.body().path("items").get(0).path("grantId").asText();
 
-        Answer walledAsk = post("ada", "/api/v1/break-glass", "{\"node\":\"" + DESK + "\",\"reason\":\"An incident needs the desk tonight.\"}");
-        assertEquals(200, post("cole", "/api/v1/admin/changes/" + walledAsk.body().path("changeId").asText() + "/approve", "{}").status());
-        same(get("ada", "/api/v1/facts?under={u}", DESK), get("ada", "/api/v1/facts?under={u}", NOPE), DESK, NOPE, "break-glass inside a wall");
+        // the request door: a walled node is the missing node (review B3)
+        same(post("ada", "/api/v1/break-glass", "{\"node\":\"" + DESK + "\",\"reason\":\"An incident needs the desk tonight.\"}"),
+                post("ada", "/api/v1/break-glass", "{\"node\":\"" + NOPE + "\",\"reason\":\"An incident needs the desk tonight.\"}"), DESK, NOPE,
+                "break-glass request");
+        // a grant at the Stack above the walled Volume opens the Stack, never the Volume behind the wall
+        Answer stackAsk = post("ada", "/api/v1/break-glass", "{\"node\":\"ou=S," + WALL + "\",\"reason\":\"An incident needs the stack tonight.\"}");
+        assertEquals(200, stackAsk.status(), stackAsk.text());
+        Answer stackOpened = post("cole", "/api/v1/admin/changes/" + stackAsk.body().path("changeId").asText() + "/approve", "{}");
+        assertEquals(200, stackOpened.status(), stackOpened.text());
+        assertEquals(0, facts("ada", "ou=S," + WALL), "the Stack opens, its walled Volume's facts do not");
+        same(get("ada", "/api/v1/facts?under={u}", DESK), get("ada", "/api/v1/facts?under={u}", NOPE), DESK, NOPE, "break-glass never crosses a wall");
 
         Answer emergency = post("ada", "/api/v1/break-glass", "{\"node\":\"" + POLICY + "\",\"reason\":\"Nobody is awake.\",\"mode\":\"EMERGENCY\"}");
         assertEquals(409, emergency.status(), emergency.text());
@@ -416,7 +440,7 @@ class WallsServerTest {
         Answer hidden = post("ivy", "/api/v1/break-glass/" + grant + "/close", "{}");
         Answer missing = post("ivy", "/api/v1/break-glass/" + UUID.randomUUID() + "/close", "{}");
         assertEquals(404, hidden.status());
-        assertEquals(hidden.text(), missing.text(), "a grant the caller may not touch is a missing one");
+        alike(hidden, missing, "a grant the caller may not touch is a missing one");
         Answer noRight = post("ivy", "/api/v1/break-glass", "{\"node\":\"" + POLICY + "\",\"reason\":\"A reader may not ask.\"}");
         assertEquals(404, noRight.status(), noRight.text());
     }

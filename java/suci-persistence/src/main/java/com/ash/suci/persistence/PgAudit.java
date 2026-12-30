@@ -52,14 +52,18 @@ public final class PgAudit {
     /**
      * S17 §2: a content read made under a live break-glass grant carries the grant's id (and the Volume's Call Number, for its review) beside
      * the ordinary line, as {@code {"breakGlass":…,"callNumber":…}}. A read the person could have made without the grant is not marked. The
-     * target is the Edition's DN, alone or followed by " tables" or " extracts". Null when there is nothing to mark.
+     * target is the Edition's DN, alone or followed by " tables" or " extracts", and by " via MCP" from the MCP door. An agent reads under
+     * the grant of a person behind it (its card is met with theirs), so every one of {@code people_behind(principal)} is asked (review B5).
+     * Null when there is nothing to mark.
      */
     static String breakGlass(Connection c, String principal, String target) throws SQLException {
-        String grant, callNumber, path;
+        String grant, callNumber, path, person;
         java.util.List<String> types;
-        try (PreparedStatement ps = c.prepareStatement("SELECT b.grant_id::text, n.call_number, n.ltree_path::text, n.rdn_types FROM catalog_cards cc "
-                + "JOIN library_nodes n ON n.node_id = cc.volume_node_id JOIN break_glass_paths(?, now(), now()) b ON b.ltree_path @> n.ltree_path "
-                + "WHERE cc.edition_dn = ? OR cc.edition_dn = regexp_replace(?, ' (tables|extracts)$', '') ORDER BY nlevel(b.ltree_path) DESC, b.grant_id LIMIT 1")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT b.grant_id::text, n.call_number, n.ltree_path::text, n.rdn_types, pb.person FROM catalog_cards cc "
+                + "JOIN library_nodes n ON n.node_id = cc.volume_node_id CROSS JOIN people_behind(?) AS pb(person) "
+                + "JOIN LATERAL break_glass_paths(pb.person, now(), now()) b ON b.ltree_path @> n.ltree_path "
+                + "WHERE cc.edition_dn = ? OR cc.edition_dn = regexp_replace(?, '( (tables|extracts))?( via MCP)?$', '') "
+                + "ORDER BY nlevel(b.ltree_path) DESC, b.grant_id LIMIT 1")) {
             bind(ps, principal, target, target);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
@@ -69,9 +73,10 @@ public final class PgAudit {
                 callNumber = rs.getString(2);
                 path = rs.getString(3);
                 types = java.util.Arrays.asList((String[]) rs.getArray(4).getArray());
+                person = rs.getString(5);
             }
         }
-        if (PgAccessControl.readsWithoutBreakGlass(c, principal, com.ash.suci.core.CallNumber.fromLtree(path, types))) {
+        if (PgAccessControl.readsWithoutBreakGlass(c, person, com.ash.suci.core.CallNumber.fromLtree(path, types))) {
             return null;
         }
         try (PreparedStatement ps = c.prepareStatement("SELECT jsonb_build_object('breakGlass', ?::text, 'callNumber', ?::text)::text")) {
@@ -81,6 +86,33 @@ public final class PgAudit {
                 return rs.getString(1);
             }
         }
+    }
+
+    /**
+     * The live break-glass grant the principal, or a person behind it, holds now (the latest opened); null when none. A search, graph, facts
+     * or Librarian line written while one is live carries its id with no Call Number (S17 review ruling 1, L3w), so the review sees that the
+     * person searched while the glass was broken.
+     */
+    public static String liveGrant(Connection c, String principal) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT g.grant_id::text FROM break_glass_grants g WHERE g.principal_id IN (SELECT people_behind(?)) "
+                + "AND g.opened_at <= now() AND g.expires_at > now() AND (g.closed_at IS NULL OR g.closed_at > now()) ORDER BY g.opened_at DESC, g.grant_id LIMIT 1")) {
+            bind(ps, principal);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    /** {@code detail} with the live grant's id added as {@code breakGlass} when the line is ALLOWED and one is live; else {@code detail}. */
+    public static <V> java.util.Map<String, Object> marked(Connection c, String principal, String outcome, java.util.Map<String, V> detail) throws SQLException {
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>(detail);
+        if ("ALLOWED".equals(outcome)) {
+            String grant = liveGrant(c, principal);
+            if (grant != null) {
+                out.put("breakGlass", grant);
+            }
+        }
+        return out;
     }
 
     /** Privileged reads since a point, newest first. */

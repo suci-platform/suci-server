@@ -167,7 +167,10 @@ public class WallsController {
     public Map<String, Object> addNode(@PathVariable("id") String id, @RequestBody(required = false) NodeBody b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID wall = id(id, PgWalls.NO_WALL);
-        CallNumber node = callNumber(b == null ? null : b.node());
+        if (b == null) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "Name the node.");
+        }
+        CallNumber node = callNumber(b.node());
         call(() -> {
             walls.addNode(wall, node, who);
             return null;
@@ -179,7 +182,10 @@ public class WallsController {
     public Map<String, Object> removeNode(@PathVariable("id") String id, @RequestBody(required = false) NodeBody b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID wall = id(id, PgWalls.NO_WALL);
-        CallNumber node = callNumber(b == null ? null : b.node());
+        if (b == null) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "Name the node.");
+        }
+        CallNumber node = callNumber(b.node());
         return proposed(call(() -> walls.proposeRemoveNode(wall, node, b.reason(), who)));
     }
 
@@ -282,10 +288,13 @@ public class WallsController {
         }
     }
 
-    /** A Call Number that does not parse names no node: the 404 of a missing one. */
+    /** A node not named is a bad request (400); a Call Number that does not parse names no node: the 404 of a missing one. */
     static CallNumber callNumber(String given) {
+        if (given == null || given.isBlank()) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "Name the node.");
+        }
         try {
-            return CallNumber.parse(given == null ? "" : given.strip());
+            return CallNumber.parse(given.strip());
         } catch (RuntimeException e) {
             throw new SuciException(ErrorCode.NOT_FOUND, PgWalls.NO_NODE);
         }

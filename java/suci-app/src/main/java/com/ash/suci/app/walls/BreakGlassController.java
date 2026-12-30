@@ -58,7 +58,10 @@ public class BreakGlassController {
     @PostMapping("/api/v1/break-glass")
     public Map<String, Object> request(@RequestBody(required = false) Request b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        CallNumber node = WallsController.callNumber(b == null ? null : b.node());
+        if (b == null) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "A break-glass request names a node and a reason.");
+        }
+        CallNumber node = WallsController.callNumber(b.node());
         BreakGlassMode mode;
         try {
             mode = b.mode() == null || b.mode().isBlank() ? BreakGlassMode.APPROVED : BreakGlassMode.valueOf(b.mode().strip().toUpperCase(Locale.ROOT));

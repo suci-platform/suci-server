@@ -158,6 +158,11 @@ public class StacksController {
         authority.require(who, "directory.manage", node.parent());
         authority.require(who, "directory.manage", parent);
         stacks.node(node).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, "there is no node " + node));
+        if (stacks.leavesAWall(node, parent)) {
+            // taking a node out of a wall loosens it, which needs a second person (wall.node.remove), never a move by one (S17 review L1w)
+            audit.record(who, "directory.move", node + " -> " + to, "DENIED", false);
+            throw new SuciException(ErrorCode.CONFLICT, "A move may not take a node out of an information wall; propose removing it from the wall first.");
+        }
         if (stacks.editionsUnder(node)) {
             // what was published stays as protected as it was: a move never loosens encryption or write protection over Editions
             EncryptionMode before = keys.modeAt(node);

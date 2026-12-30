@@ -246,7 +246,8 @@ public class Authority {
      * The subtrees where the principal holds a named role permission now, such as {@code task.work}: the rule of {@link #holds} for a whole query
      * at once. A role at a node covers its subtree, a role over the installation every Library; roles reach the principal directly or through
      * their groups; an agent's is met with every person behind it, and an agent holding nothing holds it nowhere. Named permissions come from
-     * roles only (ACL lines carry the content ladder, {@link Permission}).
+     * roles only (ACL lines carry the content ladder, {@link Permission}). Not walled (S17 review ruling 4): every caller meets it with the
+     * reader's Library Card, which is.
      */
     public SubtreeScope where(String principal, String permission) {
         UserProfile profile = profile(principal);
@@ -363,9 +364,29 @@ public class Authority {
         }
     }
 
+    /**
+     * Refuses unless the principal holds {@code permission} at {@code node}. A node that is not there, or that the principal cannot see in
+     * the Stacks (a wall it is outside of included, S17 review B2), answers the 404 of a missing node; 403 is left for a node the principal
+     * sees but may not change.
+     */
     public void require(String user, String permission, CallNumber node) {
         if (!holds(user, permission, node)) {
+            if (node != null && (!exists(node) || reachable(user, List.of(node)).isEmpty())) {
+                throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + node);   // the Stacks door's own sentence
+            }
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs " + permission + (node == null ? " over the installation" : " over " + node));
+        }
+    }
+
+    /** Whether a node with this Call Number is in the Directory now. */
+    public boolean exists(CallNumber node) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT 1 FROM library_nodes WHERE ltree_path = ?::ltree")) {
+            ps.setString(1, node.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("the Directory could not be read", e);
         }
     }
 

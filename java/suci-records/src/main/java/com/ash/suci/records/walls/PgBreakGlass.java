@@ -45,6 +45,11 @@ public final class PgBreakGlass implements BreakGlass {
         this.settings = settings;
     }
 
+    /** Whether the node at {@code path} is behind a wall {@code person} is outside of, now. */
+    static boolean walled(Connection c, String person, String path) throws SQLException {
+        return Barriers.exists(c, "SELECT 1 FROM walled_paths(?::text, now(), now()) w WHERE w.ltree_path @> ?::ltree", person, path);
+    }
+
     static String reasonAad(UUID grant) {
         return "suci-break-glass/reason/" + grant;
     }
@@ -57,16 +62,18 @@ public final class PgBreakGlass implements BreakGlass {
     public UUID request(CallNumber node, String reason, BreakGlassMode mode, String actor) {
         String why = Barriers.sentence(reason, "The reason");
         BreakGlassMode m = mode == null ? BreakGlassMode.APPROVED : mode;
-        if (m == BreakGlassMode.EMERGENCY && !settings.emergency()) {
-            throw new RecordsException(Kind.REFUSED, EMERGENCY_OFF);
-        }
         return b.act(RecordsVocabulary.AUDIT_BREAKGLASS_OPEN, node == null ? null : node.toString(), actor, c -> {
             if (!Barriers.person(c, actor)) {
                 throw new RecordsException(Kind.REFUSED, "Only a person may break the glass.");
             }
+            // a node behind a wall the person is outside of is the missing node (S17 review B3): break-glass never names a wall
             Barriers.Node n = node == null ? null : Barriers.node(c, node);
-            if (n == null || !Barriers.holds(c, actor, RecordsVocabulary.BREAKGLASS_REQUEST, n.path())) {
+            if (n == null || !Barriers.holds(c, actor, RecordsVocabulary.BREAKGLASS_REQUEST, n.path()) || walled(c, actor, n.path())) {
                 throw new RecordsException(Kind.MISSING, PgWalls.NO_NODE);
+            }
+            // the setting is told only to someone who may ask (review L5w)
+            if (m == BreakGlassMode.EMERGENCY && !settings.emergency()) {
+                throw new RecordsException(Kind.REFUSED, EMERGENCY_OFF);
             }
             UUID grant = UUID.randomUUID();
             Sealed sealed = b.seal(c, reasonAad(grant), why);
@@ -75,8 +82,8 @@ public final class PgBreakGlass implements BreakGlass {
                         + "VALUES (?, ?, ?, ?, ?, 'EMERGENCY', now() + make_interval(hours => ?))", grant, actor, n.id(), sealed.enc(), sealed.keyEnc(),
                         settings.breakGlassHours());
                 // every compliance officer is asked in the same transaction: one task for whoever holds breakglass.review
-                exec(c, "INSERT INTO tasks (kind, subject_id, by_permission) VALUES (?, ?, ?)", RecordsVocabulary.TASK_BREAKGLASS_REVIEW, grant,
-                        RecordsVocabulary.BREAKGLASS_REVIEW);
+                exec(c, "INSERT INTO tasks (kind, subject_id, by_permission, due_at) SELECT ?, ?, ?, expires_at FROM break_glass_grants WHERE grant_id = ?",
+                        RecordsVocabulary.TASK_BREAKGLASS_REVIEW, grant, RecordsVocabulary.BREAKGLASS_REVIEW, grant);
                 b.audit(c, actor, RecordsVocabulary.AUDIT_BREAKGLASS_OPEN, grant.toString(), "ALLOWED", "EMERGENCY");
                 return grant;
             }
@@ -133,9 +140,10 @@ public final class PgBreakGlass implements BreakGlass {
             if (g == null || !reviewer(c, g, actor)) {
                 throw new RecordsException(Kind.MISSING, NO_GRANT);
             }
-            // the person's lines in the grant's hours that carry its id (PgAudit marks only reads the grant alone allowed)
-            return Barriers.strings(c, "SELECT DISTINCT detail->>'callNumber' FROM audit_log WHERE principal_id = ? AND at >= ? AND at <= ? "
-                    + "AND detail->>'breakGlass' = ? ORDER BY 1", g.principalId(), Barriers.ts(g.openedAt()), Barriers.ts(g.ends()), grant.toString())
+            // the lines in the grant's hours that carry its id, by the mark alone: an agent of the person reads under it too (review B5);
+            // PgAudit marks only reads the grant alone allowed, and a search or Librarian line carries the id with no Call Number
+            return Barriers.strings(c, "SELECT DISTINCT detail->>'callNumber' FROM audit_log WHERE at >= ? AND at <= ? "
+                    + "AND detail->>'breakGlass' = ? AND detail->>'callNumber' IS NOT NULL ORDER BY 1", Barriers.ts(g.openedAt()), Barriers.ts(g.ends()), grant.toString())
                     .stream().map(CallNumber::parse).toList();
         });
     }

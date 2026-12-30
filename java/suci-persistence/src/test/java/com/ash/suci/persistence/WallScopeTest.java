@@ -98,6 +98,8 @@ class WallScopeTest {
         Set<String> held = ac.permissionsAt("root", LIMITS, AsOf.now());
         assertFalse(held.contains("content.read"), held.toString());
         assertTrue(held.contains("wall.manage"), "wall.manage manages a wall without being inside it");
+        assertFalse(held.contains("directory.manage") || held.contains("holdshelf.review"), "review B1: no node administration behind a wall: " + held);
+        assertTrue(PgAccessControl.OUTSIDE_A_WALL.containsAll(held), held.toString());
         assertTrue(ac.permissionsAt("root", PROCEDURE, AsOf.now()).contains("content.read"));
     }
 

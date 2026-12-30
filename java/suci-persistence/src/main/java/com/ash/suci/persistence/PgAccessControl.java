@@ -45,6 +45,14 @@ public final class PgAccessControl implements AccessControl {
     /** The purpose a break-glass READ line carries in a {@link Derivation} (the Access Explorer shows it as such). */
     public static final String BREAK_GLASS = "break-glass";
 
+    /**
+     * What survives at a node inside a wall the principal is outside of (S17 review B1): the records and oversight rights that manage a wall,
+     * judge it, or keep and destroy what it protects without reading it. Every other permission, content and node administration alike
+     * (rename, move, Hold Shelf review), is dropped, so a curator or node administrator outside the wall answers as one with no grant.
+     */
+    public static final Set<String> OUTSIDE_A_WALL = Set.of("wall.manage", "audit.read", "hold.manage", "retention.manage", "keys.manage",
+            "disposition.decide", "change.approve", "wall.cross.approve", "breakglass.approve", "breakglass.review");
+
     /** Role permissions that give content access, and the Library Card permission each gives. */
     private static final Map<String, Permission> CONTENT = Map.of(
             "content.read", Permission.READ, "content.write", Permission.WRITE, "content.curate", Permission.CURATE);
@@ -577,10 +585,10 @@ public final class PgAccessControl implements AccessControl {
                 out.add("content.read");
             }
             out.removeAll(denied);
-            // a wall takes every content permission away at a node inside it, whatever role gave it (S17 review L1): Authority.holds and
-            // require decide here, so a curator or administrator outside the wall answers as one with no grant
+            // a wall takes every permission but the named few away at a node inside it, whatever role gave it (S17 review L1, B1):
+            // Authority.holds and require decide here, so a curator or administrator outside the wall answers as one with no grant
             if (walledAt(c, principalId, node, asOf)) {
-                out.removeAll(CONTENT.keySet());
+                out.retainAll(OUTSIDE_A_WALL);
             }
             return out;
         });

@@ -2855,8 +2855,13 @@ CREATE TABLE wall_states (
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   set_by        TEXT NOT NULL REFERENCES principals(principal_id),
   change_id     UUID REFERENCES admin_changes(change_id),
+  -- S17 review ruling 3: why the wall was opened, sealed under a data key wrapped by a key ring (key_enc: the ring's id, length-prefixed,
+  -- then the wrapped key, as a task's note). Kept on the OPEN row when a reason was given; never in the clear.
+  reason_enc    BYTEA,
+  key_enc       BYTEA,
   PRIMARY KEY (wall_id, tx_from),
   CONSTRAINT wall_states_close CHECK ((state = 'CLOSED') = (change_id IS NOT NULL)),
+  CONSTRAINT wall_states_reason CHECK ((reason_enc IS NULL) = (key_enc IS NULL) AND (reason_enc IS NULL OR state = 'OPEN')),
   CHECK (valid_to IS NULL OR valid_to > valid_from),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE UNIQUE INDEX wall_states_current ON wall_states (wall_id) WHERE tx_to IS NULL;

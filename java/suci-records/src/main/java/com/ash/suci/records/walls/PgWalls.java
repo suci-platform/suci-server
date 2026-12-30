@@ -10,6 +10,7 @@ import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.records.RecordsException;
 import com.ash.suci.records.RecordsException.Kind;
 import com.ash.suci.records.RecordsVocabulary;
+import com.ash.suci.records.Sealed;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -44,6 +45,11 @@ public final class PgWalls implements Walls {
         this.changes = changes;
     }
 
+    /** The AAD a wall's opening reason is sealed under. */
+    static String reasonAad(UUID wall) {
+        return "suci-wall/reason/" + wall;
+    }
+
     @Override
     public UUID open(String code, List<CallNumber> nodes, String reason, String actor) {
         String c0 = code == null ? "" : code.strip();
@@ -53,7 +59,8 @@ public final class PgWalls implements Walls {
         if (nodes == null || nodes.isEmpty() || nodes.size() > MOST_NODES) {
             throw new RecordsException(Kind.INVALID, "A wall protects 1 to " + MOST_NODES + " nodes.");
         }
-        Barriers.sentence(reason, "The reason");
+        // a reason is kept, sealed, on the OPEN row when one is given, and not required (S17 review ruling 3)
+        String why = reason == null || reason.isBlank() ? null : Barriers.sentence(reason, "The reason");
         return b.act(RecordsVocabulary.AUDIT_WALL_OPEN, c0, actor, c -> {
             List<Barriers.Node> found = new ArrayList<>();
             for (CallNumber cn : nodes) {
@@ -74,7 +81,9 @@ public final class PgWalls implements Walls {
                     wall = rs.getObject(1, UUID.class);
                 }
             }
-            exec(c, "INSERT INTO wall_states (wall_id, state, set_by) VALUES (?, 'OPEN', ?)", wall, actor);
+            Sealed sealed = why == null ? null : b.seal(c, reasonAad(wall), why);
+            exec(c, "INSERT INTO wall_states (wall_id, state, set_by, reason_enc, key_enc) VALUES (?, 'OPEN', ?, ?, ?)", wall, actor,
+                    sealed == null ? null : sealed.enc(), sealed == null ? null : sealed.keyEnc());
             for (Barriers.Node n : found.stream().distinct().toList()) {
                 exec(c, "INSERT INTO wall_nodes (wall_id, node_id, set_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", wall, n.id(), actor);
             }

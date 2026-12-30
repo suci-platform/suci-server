@@ -1127,7 +1127,7 @@ public class Librarian {
             ps.setString(2, action);
             ps.setString(3, target);
             ps.setString(4, outcome);
-            ps.setString(5, json(new TreeMap<>(detail)));
+            ps.setString(5, json(new TreeMap<>(com.ash.suci.persistence.PgAudit.marked(c, who, outcome, detail))));
             ps.setString(6, nodeId);
             ps.executeUpdate();
         } catch (SQLException e) {

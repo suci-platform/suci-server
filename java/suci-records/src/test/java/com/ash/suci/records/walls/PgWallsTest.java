@@ -51,6 +51,11 @@ class PgWallsTest {
         assertTrue(w.reads("analyst", PROCEDURE));
         assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'wall.open' AND outcome = 'ALLOWED' AND target = '" + rates + "'"));
         assertEquals(0, w.count("SELECT count(*) FROM audit_log WHERE detail::text LIKE '%during the deal%'"), "never the reason's text");
+        assertEquals(1, w.count("SELECT count(*) FROM wall_states WHERE wall_id = '" + rates + "' AND state = 'OPEN' AND reason_enc IS NOT NULL "
+                + "AND position('during the deal' IN encode(reason_enc, 'escape')) = 0"), "ruling 3: the reason is kept, sealed, on the OPEN row");
+        UUID quiet = w.walls.open("W-QUIET", List.of(CREDIT), null, "abe");
+        assertEquals(1, w.count("SELECT count(*) FROM wall_states WHERE wall_id = '" + quiet + "' AND reason_enc IS NULL"), "a reason is not required");
+        w.changes.approve(w.walls.proposeClose(quiet, "The quiet wall was a test.", "abe"), "cora", null, null);
         assertEquals(List.of(MARKET), w.walls.wall(rates, "ada").orElseThrow().nodes());
     }
 

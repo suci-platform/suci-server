@@ -4,11 +4,13 @@ package com.ash.suci.records.walls;
 import static com.ash.suci.records.walls.WallsWorld.LIMITS;
 import static com.ash.suci.records.walls.WallsWorld.MARKET;
 import static com.ash.suci.records.walls.WallsWorld.PROCEDURE;
+import static com.ash.suci.records.walls.WallsWorld.RISK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.persistence.PgAdminChanges;
@@ -56,6 +58,8 @@ class PgBreakGlassTest {
         w.changes.approve(change, "cora", null, null);
 
         assertTrue(w.reads("ada", PROCEDURE), "READ at its node");
+        assertTrue(new com.ash.suci.persistence.PgStacks(w.ds).reachable("ada", List.of(PROCEDURE)).contains(PROCEDURE),
+                "ruling 5: the requester's role already shows the node in the Stacks");
         assertFalse(w.access.scope("ada", Permission.WRITE, AsOf.now()).covers(PROCEDURE), "never WRITE");
         assertFalse(w.access.permissionsAt("ada", PROCEDURE, AsOf.now()).contains("content.curate"));
         List<BreakGlassGrant> mine = w.breakGlass.mine("ada");
@@ -87,12 +91,19 @@ class PgBreakGlassTest {
     }
 
     @Test
-    void aGrantInsideAWallOpensNothingThere() {
-        UUID change = w.breakGlass.request(LIMITS, "An incident needs the limits table tonight.", BreakGlassMode.APPROVED, "ada");
+    void aWalledNodeIsTheMissingNodeAndAGrantAboveTheWallOpensNothingBehindIt() {
+        RecordsException walled = assertThrows(RecordsException.class,
+                () -> w.breakGlass.request(LIMITS, "An incident needs the limits table tonight.", BreakGlassMode.APPROVED, "ada"));
+        RecordsException missing = assertThrows(RecordsException.class, () -> w.breakGlass.request(CallNumber.parse("cn=Nope," + MARKET),
+                "An incident needs the limits table tonight.", BreakGlassMode.APPROVED, "ada"));
+        assertEquals(RecordsException.Kind.MISSING, walled.kind(), "review B3: the request door does not tell a walled node from a missing one");
+        assertEquals(missing.getMessage(), walled.getMessage());
+        UUID change = w.breakGlass.request(RISK, "An incident needs the whole risk wing tonight.", BreakGlassMode.APPROVED, "ada");
         w.changes.approve(change, "cole", null, null);
+        assertTrue(w.reads("ada", PROCEDURE), "the grant opens the Wing");
         assertFalse(w.reads("ada", LIMITS), "break-glass never crosses a wall, by the rule of the scope query");
         assertFalse(w.access.permissionsAt("ada", LIMITS, AsOf.now()).contains("content.read"), "nor does Authority.holds");
-        UUID grant = w.breakGlass.mine("ada").stream().filter(g -> g.node().equals(LIMITS)).findFirst().orElseThrow().id();
+        UUID grant = w.breakGlass.mine("ada").stream().filter(g -> g.node().equals(RISK)).findFirst().orElseThrow().id();
         w.breakGlass.close(grant, "cole");
     }
 
@@ -102,6 +113,9 @@ class PgBreakGlassTest {
                 () -> w.breakGlass.request(PROCEDURE, "Nobody is awake to approve this.", BreakGlassMode.EMERGENCY, "ada"));
         assertEquals(RecordsException.Kind.REFUSED, off.kind());
         assertEquals(PgBreakGlass.EMERGENCY_OFF, off.getMessage());
+        assertEquals(RecordsException.Kind.MISSING, assertThrows(RecordsException.class,
+                () -> w.breakGlass.request(PROCEDURE, "A reader learns nothing of the setting.", BreakGlassMode.EMERGENCY, "analyst")).kind(),
+                "review L5w: the right is checked before the setting is told");
         assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class,
                 () -> w.breakGlass.request(PROCEDURE, "An agent asks for itself.", BreakGlassMode.APPROVED, "adabot")).kind());
         RecordsException hidden = assertThrows(RecordsException.class,
