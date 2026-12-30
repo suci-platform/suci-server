@@ -111,6 +111,15 @@ public final class PgDependents implements Dependents {
         return g;
     }
 
+    /**
+     * A fact's subject as the quote rule reads it (SQL over fact {@code f} and its card {@code cc}): null when there is none, or when it is local
+     * to its own Edition (the Dock mints a table row's subject as {@code <edition_graph_uri>#<row>}), else the subject.
+     */
+    static String global(String f, String cc) {
+        return "(CASE WHEN " + f + ".subject_iri IS NULL OR starts_with(" + f + ".subject_iri, " + cc + ".edition_graph_uri || '#') THEN NULL ELSE "
+                + f + ".subject_iri END)";
+    }
+
     private static void quotes(Connection c, RippleRun run, UUID source, List<DiffItem> rippling, int most, Map<Key, Gather> edges) throws SQLException {
         List<Integer> items = new ArrayList<>(), tiers = new ArrayList<>(), ordinals = new ArrayList<>();
         Map<Integer, DiffItem> byOrdinal = new HashMap<>();
@@ -129,11 +138,15 @@ public final class PgDependents implements Dependents {
         try (PreparedStatement ps = c.prepareStatement("SELECT cc.volume_node_id, f.card_id, f.tier, f.ordinal, i.item "
                 + "FROM unnest(?::int[], ?::int[], ?::int[]) AS i(item, tier, ord) "
                 + "JOIN facts o ON o.card_id = ? AND o.tier = i.tier AND o.ordinal = i.ord "
+                + "JOIN catalog_cards oc ON oc.card_id = o.card_id "
                 + "JOIN facts f ON f.concept_iri = o.concept_iri AND f.kind = o.kind AND f.currency IS NOT DISTINCT FROM o.currency "
-                + "AND f.unit_ucum IS NOT DISTINCT FROM o.unit_ucum AND (o.subject_iri IS NULL OR f.subject_iri IS NULL OR f.subject_iri = o.subject_iri) "
+                + "AND f.unit_ucum IS NOT DISTINCT FROM o.unit_ucum "
                 + "AND f.value IS NOT DISTINCT FROM o.value AND f.value_hi IS NOT DISTINCT FROM o.value_hi AND f.value_date IS NOT DISTINCT FROM o.value_date "
                 + "JOIN catalog_cards cc ON cc.card_id = f.card_id "
-                + "WHERE o.concept_iri IS NOT NULL AND (o.value IS NOT NULL OR o.value_date IS NOT NULL) AND cc.volume_node_id <> ? AND "
+                // §3.1's subject clause, with a subject minted inside its own Edition (<edition graph>#...) counted as no subject: it names
+                // nothing another Volume could name (leakage v10 review, ruling 3)
+                + "WHERE (" + global("o", "oc") + " IS NULL OR " + global("f", "cc") + " IS NULL OR " + global("f", "cc") + " = " + global("o", "oc") + ") "
+                + "AND o.concept_iri IS NOT NULL AND (o.value IS NOT NULL OR o.value_date IS NOT NULL) AND cc.volume_node_id <> ? AND "
                 + ReaderSql.publishedNow("f") + " ORDER BY cc.volume_node_id, f.card_id, f.tier, f.ordinal, i.item")) {
             ps.setArray(1, c.createArrayOf("integer", items.toArray()));
             ps.setArray(2, c.createArrayOf("integer", tiers.toArray()));

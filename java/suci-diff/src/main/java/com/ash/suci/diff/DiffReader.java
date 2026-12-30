@@ -642,11 +642,13 @@ public final class DiffReader {
 
     /**
      * Edition {@code n}: the one given now; or readable now and shown by the as-of rule for a stretch at either end of which this caller's card
-     * reached the Volume; or held, never shredded, for a curator at the Volume.
+     * reached the Volume; or held, never shredded, for a curator at the Volume. Every Edition number, there or not, takes the same three
+     * statements (this one, then {@link #shownTo}'s two, with a null card when there is none), and the answer is decided after them, so the reads
+     * tell a reader of the Volume nothing of an Edition they may not have (S16 §2, "by the same reads").
      */
     private static Optional<Resolved> byNumber(Connection c, DiffViewer who, CallNumber call, UUID volume, int n) throws SQLException {
-        UUID card;
-        boolean readable, held, shredded;
+        UUID card = null;
+        boolean readable = false, held = false, shredded = false;
         try (PreparedStatement ps = c.prepareStatement("SELECT cc.card_id, " + ReaderSql.readableNow("cc.card_id") + ", "
                 + "EXISTS (SELECT 1 FROM hold_shelf h WHERE h.card_id = cc.card_id AND h.resolved_at IS NULL), "
                 + "EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = cc.card_id AND e.kind = 'SHREDDED') "
@@ -655,38 +657,51 @@ public final class DiffReader {
             ps.setObject(1, volume);
             ps.setInt(2, n);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return Optional.empty();
+                if (rs.next()) {
+                    card = rs.getObject(1, UUID.class);
+                    readable = rs.getBoolean(2);
+                    held = rs.getBoolean(3);
+                    shredded = rs.getBoolean(4);
                 }
-                card = rs.getObject(1, UUID.class);
-                readable = rs.getBoolean(2);
-                held = rs.getBoolean(3);
-                shredded = rs.getBoolean(4);
             }
         }
-        if (shredded) {
+        boolean shown = shownTo(c, who.then(), call, volume, card);          // always run, whatever the first statement found
+        if (card == null || shredded) {
             return Optional.empty();
         }
         if (!readable) {
             return held && who.curate().covers(call) ? Optional.of(new Resolved(card, n, true)) : Optional.empty();
         }
-        // the Edition the reader is given now needs only the scope now, which compare() has tested already
-        if (current(c, volume, card)) {
-            return Optional.of(new Resolved(card, n, false));
-        }
+        return shown ? Optional.of(new Resolved(card, n, false)) : Optional.empty();
+    }
+
+    /**
+     * Whether an Edition readable now is one this caller may be shown, by the diff's rule (S16 §2, diff review B3): the one the as-of rule gives
+     * a reader of the Volume now (which needs only the scope now, tested by the caller), or an earlier one shown for some stretch at either end
+     * of which the caller's card reached the Volume ({@code then}; null for the development stand-in, whom nothing narrows). Always two
+     * statements, a null card included (which is shown to nobody). The Impact Ripple gives a task's old and new values by this same rule.
+     */
+    public static boolean shownTo(Connection c, DiffViewer.Then then, CallNumber call, UUID volume, UUID card) throws SQLException {
+        boolean current = current(c, volume, card);
         // an earlier one: shown for some stretch, and the caller's card then reached the Volume at either end of it (granted during it, or
         // revoked during it, the caller could read it at one end)
         List<Instant> at = new ArrayList<>();
         List<Boolean> given = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(stretchesSql())) {
             ps.setObject(1, volume);
-            ps.setObject(2, card);
+            card(ps, 2, card);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     at.add(rs.getTimestamp(1).toInstant());
                     given.add(rs.getBoolean(2));
                 }
             }
+        }
+        if (card == null) {
+            return false;
+        }
+        if (current) {
+            return true;
         }
         Instant now = Instant.now();
         for (int i = 0; i < at.size(); i++) {
@@ -700,18 +715,27 @@ public final class DiffReader {
                     break;
                 }
             }
-            if (who.then() == null || who.then().covers(call, at.get(i)) || who.then().covers(call, end)) {
-                return Optional.of(new Resolved(card, n, false));
+            if (then == null || then.covers(call, at.get(i)) || then.covers(call, end)) {
+                return true;
             }
         }
-        return Optional.empty();
+        return false;
+    }
+
+    /** Binds a card id, or a typed null when there is none. */
+    private static void card(PreparedStatement ps, int at, UUID card) throws SQLException {
+        if (card == null) {
+            ps.setNull(at, java.sql.Types.OTHER);
+        } else {
+            ps.setObject(at, card);
+        }
     }
 
     /** Whether the card is the one the as-of rule gives a reader of the Volume now. */
     private static boolean current(Connection c, UUID volume, UUID card) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(" + ReaderSql.editionAsOf("?::uuid", "now()", "now()") + " = ?::uuid, FALSE)")) {
             ps.setObject(1, volume);
-            ps.setObject(2, card);
+            card(ps, 2, card);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getBoolean(1);
