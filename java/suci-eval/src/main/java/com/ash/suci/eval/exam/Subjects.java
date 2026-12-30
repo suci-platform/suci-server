@@ -50,6 +50,21 @@ public final class Subjects {
         String describe();
     }
 
+    /** The model's text for one Librarian question ({@code raw}), or one sentence saying why there is none ({@code failed}). */
+    public record Reply(String raw, String failed) {
+        public static Reply failure(String sentence) {
+            return new Reply(null, sentence);
+        }
+    }
+
+    /** The Librarian's model under test (S14): asked as the gateway asks it, with the passages between delimiters tagged {@code tag}. */
+    public interface AnswerReader {
+        Reply ask(String question, List<String> passages, String tag);
+
+        /** The provider and model digest, for the report. */
+        String describe();
+    }
+
     /** Who asks a search question: the exam's own reader (READ on the whole exam Library) or one who must see nothing. */
     public enum Reader {
         EXAM, BLIND

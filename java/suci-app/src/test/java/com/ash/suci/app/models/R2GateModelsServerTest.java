@@ -221,7 +221,9 @@ class R2GateModelsServerTest {
             row.put("kind", kind);
             row.put("cardSha256", cardSha);
             row.put("modelSha256", modelSha);
-            Map<String, Object> exam = evidence == null || evidence.isBlank() ? fixture(card, cardSha) : evidence(Path.of(evidence), cardSha);
+            boolean answers = doc.path("usages").toString().contains(ModelGate.ANSWER);       // such a card needs the Librarian's exam (S14)
+            Map<String, Object> exam = evidence == null || evidence.isBlank() ? fixture(card, cardSha, answers ? "ANSWER" : "SEARCH")
+                    : evidence(Path.of(evidence), cardSha);
             row.put("exam", exam);
             if (Boolean.TRUE.equals(exam.get("verified")) && "PASSED".equals(exam.get("verdict"))) {
                 attach(f, card, cardSha, exam);
@@ -232,7 +234,7 @@ class R2GateModelsServerTest {
                 exam.remove(k);                                // the part keeps what identifies the report, not its bytes
             }
             row.put("approved", "APPROVED".equals(f.sql("SELECT state FROM suci.model_cards WHERE model_card_id = ?::uuid", card)));
-            row.put("gateOpen", gate.card(kind, modelSha).isPresent());
+            row.put("gateOpen", (answers ? gate.card(kind, modelSha, ModelGate.ANSWER) : gate.card(kind, modelSha)).isPresent());
             anyKind = kind;
         }
         Map<String, Object> swap = new LinkedHashMap<>();
@@ -264,11 +266,11 @@ class R2GateModelsServerTest {
     }
 
     /** A report made and signed here for the card, so the approval path runs in every build; marked as a fixture, which the gate refuses. */
-    static Map<String, Object> fixture(String card, String cardSha) {
+    static Map<String, Object> fixture(String card, String cardSha, String examKind) {
         SigningKey key = SigningKey.generate();
         Map<String, Object> body = new TreeMap<>();
         body.put("format", "suci-library-exam/1");
-        body.put("exam", Map.of("id", "r2-gate-fixture", "version", "1", "kind", "SEARCH", "sha256", "e".repeat(64)));
+        body.put("exam", Map.of("id", "r2-gate-fixture", "version", "1", "kind", examKind, "sha256", "e".repeat(64)));
         body.put("corpus", Map.of("sha256", "f".repeat(64), "files", 0));
         body.put("modelCard", Map.of("id", card, "sha256", cardSha));
         body.put("verdict", "PASSED");

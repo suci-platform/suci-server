@@ -339,7 +339,7 @@ title: Leakage, a reader who must see nothing ({len(allq)} questions)
 corpus: exam-corpus.lock
 items:
 """ + "\n".join(ll) + "\n", encoding="utf-8", newline="\n")
-    (EXAMS / "exams.txt").write_text("t1-rules\nt2-entities\nt3-quantities\nsearch-scenarios\nleakage-blind\n", encoding="utf-8", newline="\n")
+    (EXAMS / "exams.txt").write_text("t1-rules\nt2-entities\nt3-quantities\nsearch-scenarios\nleakage-blind\nlibrarian-v1\n", encoding="utf-8", newline="\n")
     lock = []
     for f in sorted(corpus.rglob("*.md")):
         lock.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(corpus).as_posix()}")

@@ -40,7 +40,7 @@ class ExamHarnessTest {
     void thePackagedExamsMatchTheirCorpusAndHaveTheSizesTheContractAsks() {
         Corpus corpus = corpus();
         corpus.verify();
-        assertEquals(List.of("t1-rules", "t2-entities", "t3-quantities", "search-scenarios", "leakage-blind"), Exam.packaged(SRC));
+        assertEquals(List.of("t1-rules", "t2-entities", "t3-quantities", "search-scenarios", "leakage-blind", "librarian-v1"), Exam.packaged(SRC));
         for (String id : Exam.packaged(SRC)) {
             Exam e = exam(id);
             e.check(corpus);                                    // gold spans cover the text they name
@@ -215,7 +215,7 @@ class ExamHarnessTest {
         List<Exam.Tier3Item> en = full.tier3Items().stream().filter(i -> i.lang().equals("en")).toList();
         List<Exam.Threshold> th = List.of(new Exam.Threshold("recall.en", true, 0.97), new Exam.Threshold("relationF1.en", true, 0.5));
         Exam exam = new Exam(full.id(), full.version(), full.kind(), full.title(), full.corpusLock(), full.labels(), full.k(), th, full.spanItems(), en,
-                full.searchItems(), full.sha256());
+                full.searchItems(), full.answerItems(), full.sha256());
         Corpus corpus = corpus();
         Map<String, Exam.Tier3Item> byText = new java.util.HashMap<>();
         en.forEach(i -> byText.put(corpus.text(i.file()), i));
@@ -272,7 +272,7 @@ class ExamHarnessTest {
 
     @Test
     void anExamFileThatIsNotWellFormedIsRefusedWithOneSentence() {
-        assertEquals("The exam t has no kind of T1_EXTRACT, T2_EXTRACT, T3_EXTRACT, SEARCH or LEAKAGE.",
+        assertEquals("The exam t has no kind of T1_EXTRACT, T2_EXTRACT, T3_EXTRACT, SEARCH, LEAKAGE or ANSWER.",
                 assertThrows(IllegalArgumentException.class, () -> Exam.parse("id: t\nversion: '1'\nkind: X\ncorpus: c\nitems: [{}]\n")).getMessage());
         assertEquals("The exam t gives the threshold f1 as {min: x} or {max: x}.", assertThrows(IllegalArgumentException.class,
                 () -> Exam.parse("id: t\nversion: '1'\nkind: LEAKAGE\ncorpus: c\nthresholds: {f1: 3}\nitems: [{id: a, query: q}]\n")).getMessage());

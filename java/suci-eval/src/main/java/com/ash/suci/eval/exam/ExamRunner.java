@@ -291,7 +291,7 @@ public final class ExamRunner {
         return finish(exam, body, flat, failures);
     }
 
-    private static Map<String, Object> body(Exam exam, Corpus corpus, Context ctx, String subject) {
+    static Map<String, Object> body(Exam exam, Corpus corpus, Context ctx, String subject) {
         Map<String, Object> body = new TreeMap<>();
         body.put("format", FORMAT);
         body.put("runId", ctx.runId());
@@ -305,7 +305,7 @@ public final class ExamRunner {
         return body;
     }
 
-    private static Outcome finish(Exam exam, Map<String, Object> body, Map<String, Double> flat, List<String> failures) {
+    static Outcome finish(Exam exam, Map<String, Object> body, Map<String, Double> flat, List<String> failures) {
         List<Map<String, Object>> checked = new ArrayList<>();
         for (Exam.Threshold t : exam.thresholds()) {
             Double v = flat.get(t.metric());
@@ -384,7 +384,7 @@ public final class ExamRunner {
         }
     }
 
-    private static void need(Exam exam, ExamKind... kinds) {
+    static void need(Exam exam, ExamKind... kinds) {
         for (ExamKind k : kinds) {
             if (exam.kind() == k) {
                 return;

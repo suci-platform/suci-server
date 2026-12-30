@@ -13,6 +13,8 @@ import com.ash.suci.eval.exam.Exam;
 import com.ash.suci.eval.exam.ExamKind;
 import com.ash.suci.eval.exam.ExamReport;
 import com.ash.suci.eval.exam.ExamRunner;
+import com.ash.suci.eval.exam.LibrarianExam;
+import com.ash.suci.eval.exam.LibrarianProvider;
 import com.ash.suci.eval.exam.ProviderTier3;
 import com.ash.suci.eval.exam.Subjects;
 import com.ash.suci.llm.Gateway;
@@ -37,7 +39,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Runs one queued exam: loads the packaged exam and its corpus (every file checked against the lock), picks the subject (the node's Tier 1
- * rule pack, its Tier 2 worker, the local Tier 3 provider whose digest is the card's model, or search over the exam Library), runs it,
+ * rule pack, its Tier 2 worker, the local model provider whose digest is the card's model (Tier 3 or the Librarian), or search over the exam Library), runs it,
  * signs the report with the node's Edition signer and finishes the run. Anything that stops it finishing is an ERROR with one sentence.
  */
 @Component
@@ -91,6 +93,7 @@ public class ExamService {
                 case T1_EXTRACT -> ExamRunner.spans(exam, corpus, tier1(), ctx);
                 case T2_EXTRACT -> ExamRunner.spans(exam, corpus, tier2(), ctx);
                 case T3_EXTRACT -> ExamRunner.tier3(exam, corpus, tier3(run), new ExamRunner.Context(ctx.runId(), ctx.cardId(), ctx.cardSha256(), 1, null));
+                case ANSWER -> LibrarianExam.run(exam, corpus, librarian(run), ctx, null);
                 case SEARCH, LEAKAGE -> {
                     library.prepare(corpus);
                     library.checkReaders();
@@ -164,12 +167,23 @@ public class ExamService {
         };
     }
 
-    /** The local provider serving the card's model (by digest), or the first local provider when the run tests no card. */
     private Subjects.Tier3Reader tier3(ExamRuns.Run run) {
+        Gateway.Route r = localRoute(run);
+        return ProviderTier3.of(r.resilient(), r.config().maxTokens());
+    }
+
+    /** The same provider asked as the Librarian asks it (S14). */
+    private Subjects.AnswerReader librarian(ExamRuns.Run run) {
+        Gateway.Route r = localRoute(run);
+        return LibrarianProvider.of(r.resilient(), r.config().maxTokens());
+    }
+
+    /** The local provider serving the card's model (by digest), or the first local provider when the run tests no card. */
+    private Gateway.Route localRoute(ExamRuns.Run run) {
         String want = run.cardId() == null ? null : cardModel(run.cardId());
         for (Gateway.Route r : gateway.routes()) {
             if (r.info().residency() == LlmGateway.Residency.LOCAL && (want == null || want.equals(r.info().modelDigest()))) {
-                return ProviderTier3.of(r.resilient(), r.config().maxTokens());
+                return r;
             }
         }
         throw new IllegalStateException(want == null ? "No local Tier 3 provider is configured on this node, so the exam cannot run."

@@ -470,6 +470,30 @@ class LibrarianServerTest {
         }
     }
 
+    /** S14 §7: without an APPROVED card that lists ANSWER for the running model's digest, ask is refused and nothing is sent. */
+    @Test
+    void withoutAnApprovedCardAskIsRefused() throws Exception {
+        world();
+        String calls = sql("SELECT count(*) FROM llm_calls").getFirst();
+        try {
+            exec("UPDATE model_cards SET state = 'RETIRED', retired_by = 'c1', retired_at = now() WHERE model = 'stub-model' AND state = 'APPROVED'");
+            Answer a = ask("rita", exposures, QUESTION, key());
+            assertEquals(200, a.status(), a.body().toString());
+            assertEquals("POLICY", a.body().path("result").asText(), a.body().toString());
+            assertEquals("No APPROVED model card lets the Librarian's model answer questions.", a.body().path("message").asText());
+            assertEquals(0, a.body().path("sentences").size());
+            assertEquals(calls, sql("SELECT count(*) FROM llm_calls").getFirst(), "nothing sent to the model");
+        } finally {
+            // a retired card never comes back, so the next version is approved for the tests that follow
+            exec("INSERT INTO model_cards (model, version, kind, lock_entry, lock_entry_sha256, model_sha256, intended_use, out_of_scope_use, "
+                    + "limits, training_data, risk_tier, owner, monitoring, human_oversight, card, card_sha256, created_by, languages, usages, state, "
+                    + "proposed_by, proposed_at, approved_by, approved_at, approve_change_id) SELECT model, version + 1, kind, lock_entry, "
+                    + "lock_entry_sha256, model_sha256, intended_use, out_of_scope_use, limits, training_data, risk_tier, owner, monitoring, "
+                    + "human_oversight, card, repeat('9', 64), created_by, languages, usages, 'APPROVED', proposed_by, now(), approved_by, now(), "
+                    + "approve_change_id FROM model_cards WHERE model = 'stub-model' AND version = 1");
+        }
+    }
+
     void answerPolicy(boolean on) throws Exception {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);

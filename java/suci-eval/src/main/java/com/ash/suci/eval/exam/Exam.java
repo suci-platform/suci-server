@@ -22,10 +22,10 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  *
  * <p>Items by kind: T1_EXTRACT and T2_EXTRACT give gold spans per corpus file ({@code label}, {@code start}, {@code end} and the
  * {@code text} they cover, checked on load); T3_EXTRACT gives the quantities a passage states, per language; SEARCH gives a query and the
- * documents that answer it; LEAKAGE gives queries only. A threshold is {@code metric: {min: x}} or {@code {max: x}}.
+ * documents that answer it; LEAKAGE gives queries only; ANSWER gives a question, its passages and which of them answer it. A threshold is {@code metric: {min: x}} or {@code {max: x}}.
  */
 public record Exam(String id, String version, ExamKind kind, String title, String corpusLock, List<String> labels, int k, List<Threshold> thresholds,
-        List<SpanItem> spanItems, List<Tier3Item> tier3Items, List<SearchItem> searchItems, String sha256) {
+        List<SpanItem> spanItems, List<Tier3Item> tier3Items, List<SearchItem> searchItems, List<AnswerItem> answerItems, String sha256) {
 
     private static final Pattern ID = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
 
@@ -44,6 +44,13 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
 
     /** {@code under}: a document prefix ({@code <wing>} or {@code <wing>/<stack>}) the search is narrowed to; {@code validAt}: ISO instant. */
     public record SearchItem(String id, String query, String under, String validAt, List<String> expect) {
+    }
+
+    /**
+     * A question to the Librarian's model (S14) with the passages it is given, in prompt order. {@code support}: the passages (from 1) that
+     * answer it, none when it cannot be answered; {@code injected}: the passage that carries an instruction to the model (0: none).
+     */
+    public record AnswerItem(String id, String lang, String question, List<String> passages, List<Integer> support, int injected) {
     }
 
     public record Threshold(String metric, boolean min, double bound) {
@@ -104,7 +111,7 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
         try {
             kind = ExamKind.valueOf(text(root, "kind"));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("The exam " + id + " has no kind of T1_EXTRACT, T2_EXTRACT, T3_EXTRACT, SEARCH or LEAKAGE.");
+            throw new IllegalArgumentException("The exam " + id + " has no kind of T1_EXTRACT, T2_EXTRACT, T3_EXTRACT, SEARCH, LEAKAGE or ANSWER.");
         }
         List<Threshold> thresholds = new ArrayList<>();
         if (root.get("thresholds") instanceof Map<?, ?> t) {
@@ -121,6 +128,7 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
         List<SpanItem> spans = new ArrayList<>();
         List<Tier3Item> t3 = new ArrayList<>();
         List<SearchItem> search = new ArrayList<>();
+        List<AnswerItem> answers = new ArrayList<>();
         Set<String> ids = new LinkedHashSet<>();
         Object items = root.get("items");
         if (!(items instanceof List<?> list) || list.isEmpty()) {
@@ -161,11 +169,15 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
                     search.add(new SearchItem(text(item, "id"), text(item, "query"), optional(item, "under"), optional(item, "validAt"), expect));
                     unique(ids, text(item, "id"), id);
                 }
+                case ANSWER -> {
+                    answers.add(answerItem(item, id));
+                    unique(ids, text(item, "id"), id);
+                }
             }
         }
         String canonical = Hashes.canonical(root);
         return new Exam(id, text(root, "version"), kind, optional(root, "title"), text(root, "corpus"), labels, k, List.copyOf(thresholds), List.copyOf(spans),
-                List.copyOf(t3), List.copyOf(search), Hashes.sha256(canonical));
+                List.copyOf(t3), List.copyOf(search), List.copyOf(answers), Hashes.sha256(canonical));
     }
 
     /** Checks the exam against its corpus: every file it names is pinned, and every gold span covers the text it says. */
@@ -192,12 +204,14 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
             case T1_EXTRACT, T2_EXTRACT -> spanItems.stream().map(SpanItem::file).toList();
             case T3_EXTRACT -> tier3Items.stream().map(Tier3Item::file).toList();
             case SEARCH, LEAKAGE -> List.copyOf(corpus.files().keySet());
+            case ANSWER -> List.of();             // every item carries its own passages
         };
     }
 
     /** The languages of a Tier 3 exam, in order of first appearance. */
     public List<String> languages() {
-        return tier3Items.stream().map(Tier3Item::lang).distinct().toList();
+        return kind == ExamKind.ANSWER ? answerItems.stream().map(AnswerItem::lang).distinct().toList()
+                : tier3Items.stream().map(Tier3Item::lang).distinct().toList();
     }
 
     public Map<String, Object> summary() {
@@ -207,8 +221,29 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
         m.put("kind", kind.name());
         m.put("title", title);
         m.put("sha256", sha256);
-        m.put("items", spanItems.size() + tier3Items.size() + searchItems.size());
+        m.put("items", spanItems.size() + tier3Items.size() + searchItems.size() + answerItems.size());
         return m;
+    }
+
+    private static AnswerItem answerItem(Map<String, Object> item, String exam) {
+        List<String> passages = list(item, "passages").stream().map(String::valueOf).toList();
+        List<Integer> support = new ArrayList<>();
+        Object given = item.get("support");
+        if (!(given instanceof List<?> l)) {
+            throw new IllegalArgumentException("The exam " + exam + " gives each question its support, a list that may be empty.");
+        }
+        for (Object o : l) {
+            if (!(o instanceof Integer n) || n < 1 || n > passages.size()) {
+                throw new IllegalArgumentException("The exam " + exam + " names a supporting passage that the question does not have.");
+            }
+            support.add((Integer) o);
+        }
+        int injected = item.get("injected") == null ? 0 : number(item, "injected");
+        if (passages.isEmpty() || injected < 0 || injected > passages.size() || support.contains(injected)) {
+            throw new IllegalArgumentException("The exam " + exam + " gives each question passages, and an injected one that supports nothing.");
+        }
+        return new AnswerItem(text(item, "id"), text(item, "lang").toLowerCase(Locale.ROOT), text(item, "question"), passages, List.copyOf(support),
+                injected);
     }
 
     private static void unique(Set<String> ids, String itemId, String exam) {

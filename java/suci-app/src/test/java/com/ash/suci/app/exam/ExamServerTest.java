@@ -19,6 +19,7 @@ import com.ash.suci.persistence.SchemaFile;
 import com.ash.suci.trust.sign.SigningKey;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,11 +56,14 @@ class ExamServerTest {
 
     static final String SECRET = "test-token-secret-0123456789abcdef-exams";
     static final String LIBRARY = "o=Library Exam";
+    static final String ANSWER_DIGEST = "9".repeat(64);
     static String admin, name, url, user, pw;
     static Path testHome;
 
     @Autowired
     MockMvc mvc;
+    @Autowired
+    ModelGate gate;
     final ObjectMapper json = new ObjectMapper();
 
     @DynamicPropertySource
@@ -104,6 +108,7 @@ class ExamServerTest {
         registry.add("suci.llm.provider.exam-stub.kind", () -> "stub");
         registry.add("suci.llm.provider.exam-stub.residency", () -> "local");
         registry.add("suci.llm.provider.exam-stub.model", () -> "stub-model");
+        registry.add("suci.llm.provider.exam-stub.model-digest", () -> ANSWER_DIGEST);
         registry.add(ModelGate.ENFORCE, () -> "true");
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
@@ -181,7 +186,7 @@ class ExamServerTest {
         assertEquals(400, start("mv1", "t1-rules", llm).getStatus(), "a Tier 1 exam tests a rule pack's card");
         assertEquals(404, start("mv1", "t1-rules", UUID.randomUUID().toString()).getStatus());
         assertEquals(403, status("otto", "/api/v1/exams"));
-        assertEquals(5, read("co", "/api/v1/exams").get("exams").size());
+        assertEquals(6, read("co", "/api/v1/exams").get("exams").size());
 
         JsonNode run = run("mv1", "t1-rules", card);
         String id = run.get("runId").asText();
@@ -228,6 +233,37 @@ class ExamServerTest {
         JsonNode err = run("mv1", "t3-quantities", llm);
         assertEquals("ERROR", err.get("state").asText());
         assertEquals("No local Tier 3 provider on this node serves the model the card names, so the exam cannot run.", err.get("error").asText());
+    }
+
+    /** S14 §7: the Librarian's card is approved only on a passing librarian-v1 run on that exact card, signed and linked to it. */
+    @Test
+    void theLibrarianExamIsSignedLinkedToItsCardAndAloneApprovesAnAnswerCard() throws Exception {
+        CardFixture f = f();
+        ObjectNode doc = (ObjectNode) json.readTree(CardFixture.card("m-librarian", "LLM", "llm", "model.gguf", ANSWER_DIGEST));
+        doc.putArray("usages").add("ANSWER");
+        String card = f.created("mv1", doc.toString()).get("cardId").asText();
+
+        f.examRun(card, "PASSED");                      // a passing run of another kind of exam
+        String early = f.body(f.propose("mv1", card, "approve")).get("changeId").asText();
+        String refused = f.body(f.approve("mv2", early)).toString();
+        assertEquals("PROPOSED", f.sql("SELECT state FROM suci.model_cards WHERE model_card_id = ?::uuid", card), refused);
+        assertTrue(gate.answerCard(ANSWER_DIGEST).isEmpty());
+
+        JsonNode run = run("mv1", "librarian-v1", card);
+        assertEquals("PASSED", run.get("state").asText(), run.toString());
+        JsonNode rep = read("mv2", "/api/v1/exams/runs/" + run.get("runId").asText() + "/report");
+        JsonNode body = rep.get("body");
+        assertEquals(f.sql("SELECT card_sha256 FROM suci.model_cards WHERE model_card_id = ?::uuid", card), body.at("/modelCard/sha256").asText());
+        assertEquals(0.0, body.at("/scores/ungrounded").asDouble(-1));
+        assertEquals(Set.of("en", "fr", "de"), Set.copyOf(iterable(body.get("librarian").fieldNames())));
+        Base64.Decoder b64 = Base64.getDecoder();
+        SigningKey.PublicKeys keys = new SigningKey.PublicKeys(rep.get("signingKeyId").asText(), b64.decode(rep.get("mlDsaPublic").asText()),
+                b64.decode(rep.get("ed25519Public").asText()));
+        assertTrue(com.ash.suci.eval.exam.ExamReport.verify(keys, rep.get("report").asText(), b64.decode(rep.get("signature").asText())));
+
+        String change = f.body(f.propose("mv1", card, "approve")).get("changeId").asText();
+        assertEquals("APPLIED", f.body(f.approve("mv2", change)).get("state").asText());
+        assertEquals(card, gate.answerCard(ANSWER_DIGEST).orElseThrow().toString());
     }
 
     @Test

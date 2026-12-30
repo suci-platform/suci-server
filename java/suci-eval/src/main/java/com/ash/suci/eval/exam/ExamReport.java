@@ -88,6 +88,16 @@ public record ExamReport(String canonical, String sha256, String markdown) {
                         .append(" | ").append(m.get("unanswered")).append(" |\n");
             });
         }
+        if (b.get("librarian") instanceof Map<?, ?> langs) {
+            s.append("\n## The Librarian, per language\n\n| Language | Questions | Grounded sentences | Unanswerable refused | Citation precision "
+                    + "| Answered | Invalid | Unanswered |\n|---|---|---|---|---|---|---|---|\n");
+            langs.forEach((l, v) -> {
+                Map<String, Object> m = (Map<String, Object>) v;
+                s.append("| ").append(l).append(" | ").append(m.get("questions")).append(" | ").append(m.get("groundedSentenceRate")).append(" | ")
+                        .append(m.get("noSupport")).append(" | ").append(m.get("citationPrecision")).append(" | ").append(m.get("answered")).append(" | ")
+                        .append(m.get("invalidAnswers")).append(" | ").append(m.get("unansweredCalls")).append(" |\n");
+            });
+        }
         if (b.get("determinism") instanceof Map<?, ?> d) {
             s.append("\n## Determinism\n\n");
             if (d.get("nonDeterministic") != null) {
