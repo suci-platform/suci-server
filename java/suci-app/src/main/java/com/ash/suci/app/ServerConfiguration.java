@@ -83,6 +83,19 @@ public class ServerConfiguration {
         return EditionSettings.from(env);
     }
 
+    /**
+     * The S17 settings (walls, break-glass, DSAR, retention), checked at start: a value out of range stops the start in one sentence. The
+     * emergency mode of break-glass stays off unless {@code suci.break-glass.emergency} turns it on (owner decision 4).
+     */
+    @Bean
+    com.ash.suci.records.RecordsSettings recordsSettings(Environment env) {
+        com.ash.suci.records.RecordsSettings s = com.ash.suci.records.RecordsSettings.from(env::getProperty);
+        if (s.emergency()) {
+            LOG.warn("Break-glass emergency mode is on: a grant opens at once and every compliance officer is asked to review it");
+        }
+        return s;
+    }
+
     @Bean
     PgEditionKeys editionKeys(DataSource ds, EditionSettings settings) {
         return new PgEditionKeys(ds, new LocalMasterKeys(settings.keysDir(), PgEditionKeys.checks(ds)));

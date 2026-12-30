@@ -450,6 +450,19 @@ a while later. The cap of 5,000 counted edges a run is a constant, not a setting
 | `suci.ripple.match-millis` | `1000` | How often the matcher reads the publication log |
 | `suci.ripple.run-millis` | `1000` | How often a node looks for `ripple.run` work |
 
+## Records, privacy and barriers (Sprint 17)
+Information walls, break-glass, legal holds, retention and DSAR. `RecordsSettings` checks every value when the server starts; a value outside
+its range stops the start with one sentence. The schema holds the hard ceilings too (a crossing at most 90 days, break-glass at most 24 hours).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.walls.crossing-max-days` | `30` | The longest crossing of a wall a person may be given (1 to 90) |
+| `suci.break-glass.hours` | `4` | How long an approved break-glass read lasts (1 to 24) |
+| `suci.break-glass.emergency` | `false` | The emergency mode: a break-glass read opens at once and is reviewed afterwards. Off until the owner decides |
+| `suci.dsar.case-days` | `30` | How long an approved DSAR case stays open (1 to 90) |
+| `suci.retention.sweep-minutes` | `60` | How often the retention sweep looks for due Editions (1 to 1440); it makes items and tasks and destroys nothing |
+| `suci.retention.zone` | `UTC` | The bank's stated time zone: due dates are whole days there |
+
 ## The Shelves API (Sprint 13)
 
 A Shelf selects Volumes and grants nothing: every answer is cut to the caller's own Library Card. A Shelf or node the caller cannot see is 404,

@@ -98,15 +98,33 @@ class PgEditionKeysTest {
     void shreddingWipesTheKeyForGoodButNotUnderLegalHold() throws SQLException {
         EditionKey held = keys.newEditionKey(POLICY);
         UUID card = card("cn=Held Policy,ou=Credit,ou=Risk,o=Bank", held.keyId());
+        String matter;
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'HELD', 'legal')");
+            st.execute("INSERT INTO principals (principal_id, kind, display_name) VALUES ('legal', 'USER', 'Legal'), ('legal2', 'USER', 'Legal 2') "
+                    + "ON CONFLICT DO NOTHING");
+            // S17: a hold is an open matter, read by card_held in the shred's own transaction; a matter over the Risk Wing holds the Edition
+            try (var rs = st.executeQuery("INSERT INTO legal_matters (code, title_enc, key_enc, opened_by) VALUES ('M-KEYS', '\\x01', '\\x02', 'legal') "
+                    + "RETURNING matter_id")) {
+                rs.next();
+                matter = rs.getString(1);
+            }
+            st.execute("INSERT INTO matter_scopes (matter_id, kind, node_id, added_by) SELECT '" + matter + "', 'NODE', node_id, 'legal' FROM library_nodes "
+                    + "WHERE call_number = '" + RISK + "'");
         }
         var e = assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", APPROVED));
+        assertEquals(PgEditionKeys.LEGAL_HOLD, e.getMessage(), "one sentence, and no matter named to the person who asked");
         assertTrue(e.getMessage().contains("legal hold"), e.getMessage());
         assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", null), "needs approval");
 
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO edition_events (card_id, kind, actor, at) VALUES ('" + card + "', 'UNHELD', 'legal', now() + interval '1 second')");
+            String change;
+            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('matter.release', '{}', 'legal', 'settled') "
+                    + "RETURNING change_id")) {
+                rs.next();
+                change = rs.getString(1);
+            }
+            st.execute("UPDATE legal_matters SET state = 'RELEASED', released_at = now(), released_by = 'legal2', change_id = '" + change + "' WHERE matter_id = '"
+                    + matter + "'");
         }
         keys.destroy(held.keyId(), "custodian", APPROVED);
         assertEquals("DESTROYED", keys.state(held.keyId()).orElseThrow());
@@ -116,6 +134,18 @@ class PgEditionKeysTest {
             rs.next();
             assertEquals(1, rs.getInt(1), "the Edition records its shredding");
         }
+    }
+
+    @Test
+    void aHeldEventAloneHoldsNothingTheMattersDecide() throws SQLException {
+        EditionKey k = keys.newEditionKey(POLICY);
+        UUID card = card("cn=Event Only,ou=Credit,ou=Risk,o=Bank", k.keyId());
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            // HELD on edition_events is the record curators hear on the feed, written after a matter; it is never what a shred reads
+            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'HELD', 'legal')");
+        }
+        keys.destroy(k.keyId(), "custodian", APPROVED);
+        assertEquals("DESTROYED", keys.state(k.keyId()).orElseThrow());
     }
 
     @Test

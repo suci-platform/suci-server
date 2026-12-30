@@ -27,6 +27,15 @@ menus:
       - {href: /library-exam, icon: exam, label: Library Exam, note: "Model cards, their history and exam runs", requires: exam.run}
       - {href: /exam, icon: exam, label: Exam Room, note: A bounded room for examiners, requires: exam.host, planned: S22}
       - {href: /receipts, icon: receipt, label: Answer Receipts, note: Verify and replay, requires: content.read, planned: S19}
+  - label: Governance
+    items:
+      - {href: /governance/walls, icon: shield, label: Walls, note: "Information walls, their insiders and crossings", requires: [wall.manage, wall.cross.approve], planned: S17}
+      - {href: /governance/break-glass, icon: key, label: Break-glass, note: "Timed reads opened by a second person, and their review", requires: [breakglass.request, breakglass.approve, breakglass.review], planned: S17}
+      - {href: /governance/holds, icon: scale, label: Legal holds, note: "Matters, what they hold, custodians", requires: hold.manage, planned: S17}
+      - {href: /governance/retention, icon: time, label: Retention, note: "Schedules, bindings and events", requires: retention.manage, planned: S17}
+      - {href: /governance/disposition, icon: check, label: Disposition, note: "Due Editions, decisions and certificates", requires: [disposition.decide, retention.manage, keys.manage], planned: S17}
+      - {href: /governance/privacy, icon: users, label: Privacy, note: "Data subject access requests and erasure", requires: [dsar.manage, erasure.propose], planned: S17}
+      - {href: /governance/workflows, icon: check, label: Review workflows, note: "Review before readers see an Edition", requires: workflow.manage, planned: S17}
   - label: Admin
     items:
       - {href: /admin/directory, icon: library, label: Directory, note: "Nodes, editions, windows: never what a document says", requires: directory.manage}

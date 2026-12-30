@@ -19,7 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Schema 0.28.0 (Sprint 16 foundation): Semantic Diff and Impact Ripple. The diff tables hold references only (no column that could hold text,
+ * Schema 0.28.0 (Sprint 16 foundation, kept in 0.29.0): Semantic Diff and Impact Ripple. The diff tables hold references only (no column that could hold text,
  * a value or a label, and the references of each section's shape); a finished diff never changes; a Volume names at most one owner, a person or
  * a group; a ripple runs once per Edition, from an earlier Edition of its Volume, and a finished run never changes; tasks are about documents,
  * belong to people or groups, hold references only, are closed once with a sealed note, and are never deleted; a notice is seen once; a shred
@@ -80,7 +80,6 @@ class DiffRippleSchemaTest {
 
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
-        assertEquals("0.28.0", SchemaFile.VERSION);
         assertEquals(List.of(SchemaFile.VERSION), strings("SELECT version FROM schema_info"));
     }
 

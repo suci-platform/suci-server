@@ -62,6 +62,12 @@ public final class PgEditionKeys implements EditionKeys {
     private volatile Duration termLockWait = Duration.ofSeconds(5);
     private volatile int shredAttempts = 6;
 
+    /**
+     * What the person who asked hears when a hold refuses a destruction (S17 §3): the same sentence whichever matter holds and however many.
+     * Only a holder of {@code hold.manage} is told the matters' codes, by the records lane, never here.
+     */
+    public static final String LEGAL_HOLD = "Refused: under legal hold.";
+
     /** Sets the wait for the graph store's locks and the attempts before a shred gives up (operations, tests). */
     public PgEditionKeys shredRetry(Duration wait, int attempts) {
         if (wait.isNegative() || wait.isZero() || attempts < 1) {
@@ -217,11 +223,12 @@ public final class PgEditionKeys implements EditionKeys {
                 if (!"ACTIVE".equals(state)) {
                     throw new KeyException("key " + keyId + " is already destroyed");
                 }
-                // a card is held while its latest HELD/UNHELD event is HELD
-                List<String> held = query(c, "SELECT cc.edition_dn FROM catalog_cards cc WHERE cc.key_id = ? AND (SELECT e.kind FROM edition_events e "
-                        + "WHERE e.card_id = cc.card_id AND e.kind IN ('HELD','UNHELD') ORDER BY e.at DESC LIMIT 1) = 'HELD'", rs -> rs.getString(1), keyId);
+                // a hold is judged here, in the destroying transaction and under the key's row lock, from the open matters themselves
+                // (card_held, S17 §0), never from the HELD/UNHELD events a matcher writes later: a matter opened one instant before wins
+                List<UUID> held = query(c, "SELECT cc.card_id FROM catalog_cards cc WHERE cc.key_id = ? AND card_held(cc.card_id)",
+                        rs -> rs.getObject(1, UUID.class), keyId);
                 if (!held.isEmpty()) {
-                    throw new KeyException("refused: under legal hold: " + held);
+                    throw new KeyException(LEGAL_HOLD);
                 }
                 exec(c, "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = ?, change_id = ? "
                         + "WHERE key_id = ?", by, changeId, keyId);
@@ -277,8 +284,9 @@ public final class PgEditionKeys implements EditionKeys {
      * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
      * and their vectors (an embedding is a summary of the text), Tier 3's calls, the sealed question and answer of every Librarian answer
      * given one of its passages, and (Sprint 16) every diff it is in, the references and sealed notes of the ripple tasks it started and the
-     * stale-answer notices of its ripples (a passage's chunk_sha256 is a fingerprint of its text). Only the counts and hashes in the saga's step
-     * details, the answers' hashes and the ids of ripple runs and tasks remain, as proof.
+     * stale-answer notices of its ripples (a passage's chunk_sha256 is a fingerprint of its text). Sprint 17: its DSAR hits, the notes of its
+     * disposition items and workflow runs, and its review, disposition and DSAR tasks. Only the counts and hashes in the saga's step details,
+     * the answers' hashes, the ids of ripple runs and tasks, certificates, disposition items and legal matters remain, as proof.
      */
     static void eraseDerived(Connection c, String keyId) throws SQLException {
         eraseDerived(c, query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId));
@@ -298,7 +306,8 @@ public final class PgEditionKeys implements EditionKeys {
                 "SELECT chunks_erase(?)",                                // and asks for the vacuum that takes the deleted rows off the disk pages
                 "DELETE FROM llm_calls WHERE card_id = ANY (?)",         // Tier 3's prompts and answers quote the passage (Sprint 10)
                 "SELECT librarian_forget(?)",                            // the Librarian's sealed questions and answers that used it (Sprint 14)
-                "SELECT ripple_forget(?)")) {                            // its diffs, the tasks' references and notes, the notices (Sprint 16)
+                "SELECT ripple_forget(?)",                               // its diffs, the tasks' references and notes, the notices (Sprint 16)
+                "SELECT records_forget(?)")) {                           // its DSAR hits, disposition and workflow notes, S17 tasks (Sprint 17)
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 ps.setArray(1, ids);
                 ps.execute();
