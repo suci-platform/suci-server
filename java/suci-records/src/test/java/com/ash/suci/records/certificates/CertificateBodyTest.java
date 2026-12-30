@@ -60,4 +60,15 @@ class CertificateBodyTest {
         assertTrue(body.contains("\"erasure\":{\"basis\":\"DSAR\",\"requestId\":\"" + ID + "\"}"), body);
         assertFalse(body.contains("keyId") || body.contains("keyWipedAt") || body.contains("schedule"));
     }
+
+    /** B1: a long Volume name and a pairwise OIDC subject are names, not hashes; the rule still holds for every other string. */
+    @Test
+    void longNamesAreNotHashes() {
+        CallNumber icaap = CallNumber.parse("cn=ICAAP_2026_Internal_Capital_Adequacy_Assessment,ou=Risk,o=Bank");
+        String subject = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGh";
+        String body = CertificateBody.canonical(new Certificate(ID, CARD, icaap, 1, null, AT, "SCHEDULE", CertificateBody.schedule("RS-7Y", 1, "c"), subject,
+                "cole", "f".repeat(64), Map.of(), AT));
+        assertTrue(body.contains(subject) && body.contains("ICAAP_2026"));
+        assertTrue(CertificateBody.hashLike(subject), "elsewhere it would be refused");
+    }
 }

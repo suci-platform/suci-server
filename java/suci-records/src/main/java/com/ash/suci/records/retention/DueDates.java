@@ -51,7 +51,12 @@ public final class DueDates {
         if (!s.matches("^P([0-9]+Y)?([0-9]+M)?([0-9]+W)?([0-9]+D)?$") || s.equals("P")) {
             throw new IllegalArgumentException("A retention period is an ISO 8601 period of years, months, weeks or days, such as P7Y.");
         }
-        Period p = Period.parse(s);
+        Period p;
+        try {
+            p = Period.parse(s);
+        } catch (java.time.DateTimeException e) {
+            throw new IllegalArgumentException("A retention period is an ISO 8601 period of years, months, weeks or days, such as P7Y.");
+        }
         if (p.isZero()) {
             throw new IllegalArgumentException("A retention period is longer than nothing.");
         }

@@ -67,6 +67,15 @@ final class RecordsHttp {
         }
     }
 
+    /** A day, or null when none or a malformed one is given (the store then refuses it, after checking the right). */
+    static LocalDate dayOrNull(String given) {
+        try {
+            return given == null || given.isBlank() ? null : LocalDate.parse(given.strip());
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
     /** Refuses a caller who may not read these things with the 404 of a missing one. */
     static void readable(boolean may, String missing) {
         if (!may) {

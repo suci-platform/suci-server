@@ -142,6 +142,13 @@ public final class RecordsStore {
                 + "jsonb_strip_nulls(jsonb_build_object('kind', ?::text)), ?)", by == null ? "anonymous" : by, action, target, outcome, kind, node);
     }
 
+    /** An audit line with a count beside its kind (how many of something, never which). */
+    public void audit(Connection c, String by, String action, String target, String outcome, String kind, String countName, long count) throws SQLException {
+        exec(c, "INSERT INTO audit_log (principal_id, action, target, outcome, detail, node_id) VALUES (?, ?, ?, ?, "
+                + "jsonb_strip_nulls(jsonb_build_object('kind', ?::text, ?::text, ?::bigint)), ?)", by == null ? "anonymous" : by, action, target, outcome, kind,
+                countName, count, node);
+    }
+
     /** An audit line in its own transaction (a refusal, after the work was rolled back). */
     public void alone(String by, String action, String target, String outcome) {
         try (Connection c = ds.getConnection()) {
@@ -168,6 +175,19 @@ public final class RecordsStore {
                 + "AND gm.tx_to IS NULL AND ids.depth < " + MAX_GROUP_DEPTH + ") SELECT 1 FROM role_assignments ra JOIN role_permissions rp ON rp.role_id = ra.role_id "
                 + "AND rp.permission = ? WHERE ra.principal_id IN (SELECT id FROM ids) AND ra.scope_path @> ?::ltree AND ra.valid_from <= now() "
                 + "AND (ra.valid_to IS NULL OR ra.valid_to > now()) AND ra.tx_to IS NULL", principal, permission, path);
+    }
+
+    /** The scope paths over which an active person holds any one of the permissions now (empty when none; '' is the installation). */
+    public static List<String> scopes(Connection c, String principal, String... permissions) throws SQLException {
+        if (!person(c, principal)) {
+            return List.of();
+        }
+        return strings(c, "WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT gm.group_id, ids.depth + 1 "
+                + "FROM group_members gm JOIN ids ON gm.member_id = ids.id WHERE gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now()) "
+                + "AND gm.tx_to IS NULL AND ids.depth < " + MAX_GROUP_DEPTH + ") SELECT DISTINCT ra.scope_path::text FROM role_assignments ra "
+                + "JOIN role_permissions rp ON rp.role_id = ra.role_id AND rp.permission = ANY (?) WHERE ra.principal_id IN (SELECT id FROM ids) "
+                + "AND ra.valid_from <= now() AND (ra.valid_to IS NULL OR ra.valid_to > now()) AND ra.tx_to IS NULL", principal,
+                c.createArrayOf("text", permissions));
     }
 
     /** Whether the principal holds any one of the permissions over the whole installation. */

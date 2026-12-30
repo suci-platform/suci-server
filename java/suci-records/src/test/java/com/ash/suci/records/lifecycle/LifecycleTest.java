@@ -104,9 +104,8 @@ class LifecycleTest {
         UUID own = w.disposition.proposeApproval(item, "Mine to approve.", "cora");
         assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(own, "cora", null, null), "the decider never approves (four eyes on the change)");
         w.changes.reject(own, "cole", "The decider cannot approve their own decision.", null);
-        UUID byCole = w.disposition.proposeApproval(item, "Cole proposes it.", "cole");
-        PgAdminChanges.Refusal same = assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(byCole, "cora", null, null));
-        assertTrue(same.getMessage().contains(Seats.THREE_PEOPLE), "nor approves another's proposal of their own decision");
+        assertEquals(PgDisposition.DECIDER_FILES, assertThrows(RecordsException.class,
+                () -> w.disposition.proposeApproval(item, "Cole files it.", "cole")).getMessage(), "L2r: only the decider files the approval");
         assertEquals("DUE", w.stateOf(item));
         w.changes.approve(w.disposition.proposeApproval(item, "The decision is sound.", "cora"), "cole", null, null);
         assertEquals("APPROVED", w.stateOf(item));
@@ -193,5 +192,62 @@ class LifecycleTest {
         w.sweep.sweep(w.lease());
         assertEquals(item, w.itemOf(e[0]), "nothing new before its keep-until day");
         assertEquals("ACTIVE", w.keys.state(w.keyOf(e[0])).orElseThrow());
+    }
+
+    /** B4: a matter opened after a destruction says in its own audit line that Editions it covers were already gone (how many, never which). */
+    @Test
+    void aMatterOpenedAfterAShredSaysSo() throws SQLException {
+        CallNumber volume = w.volume("Gone Policy");
+        UUID gone = w.edition(volume, 1, 3);
+        String key = w.keyOf(gone);
+        w.keys.destroy(key, "kim", w.approvedShred(key));
+        UUID matter = w.matters.open("M-LATE", "Late v Bank", List.of(new MatterScope.Volume(volume)), List.of(), "cora");
+        assertEquals(List.of("already-destroyed|1"), w.strings("SELECT (detail ->> 'kind') || '|' || (detail ->> 'destroyed') FROM audit_log WHERE action = '"
+                + RecordsVocabulary.AUDIT_MATTER_OPEN + "' AND target = '" + matter + "' AND outcome = 'ALLOWED'"));
+        UUID quiet = w.matters.open("M-QUIET", "Quiet v Bank", List.of(new MatterScope.Volume(LifecycleWorld.PROCEDURE)), List.of(), "cora");
+        assertEquals(List.of("-"), w.strings("SELECT coalesce(detail ->> 'kind', '-') FROM audit_log WHERE action = '" + RecordsVocabulary.AUDIT_MATTER_OPEN
+                + "' AND target = '" + quiet + "'"), "nothing to say when nothing was gone");
+        w.changes.approve(w.matters.proposeRelease(quiet, "Opened only for the test.", "cora"), "cole", null, null);
+        w.changes.approve(w.matters.proposeRelease(matter, "Opened only for the test.", "cora"), "cole", null, null);
+    }
+
+    /** B3: a hold stops the Librarian's expiry of an answer that used a held Edition; released, it expires. */
+    @Test
+    void aHoldStopsTheLibrariansExpiry() throws SQLException {
+        CallNumber volume = w.volume("Asked Policy");
+        UUID card = w.edition(volume, 1, 2);
+        String shelf = w.one("INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT gen_random_uuid(), 'SHELF', node_id, 'desk', 'desk' "
+                + "FROM library_nodes WHERE call_number = '" + LifecycleWorld.MARKET + "' RETURNING shelf_id");
+        String answer = w.one("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, "
+                + "question_key_id, question_enc, key_enc, search_request, result, at) VALUES (gen_random_uuid(), 'old-question', 'desk', '" + shelf + "', 1, "
+                + "now() - interval '300 days', now() - interval '300 days', repeat('a', 64), 'r/librarian-question/1', '\\x01', '\\x02', '{}', 'NO_SUPPORT', "
+                + "now() - interval '300 days') RETURNING answer_id");
+        w.exec("INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + answer + "', 1, '" + card
+                + "', 0, repeat('b', 64), true)");
+        UUID matter = w.matters.open("M-ASKED", "Asked v Bank", List.of(new MatterScope.Volume(volume)), List.of(), "cora");
+        w.one("SELECT librarian_expire(now() - interval '200 days', 1000)");
+        assertNull(w.one("SELECT purged FROM librarian_answers WHERE answer_id = '" + answer + "'"), "held: the sealed text stays");
+        w.changes.approve(w.matters.proposeRelease(matter, "The case settled.", "cora"), "cole", null, null);
+        w.one("SELECT librarian_expire(now() - interval '200 days', 1000)");
+        assertEquals("EXPIRED", w.one("SELECT purged FROM librarian_answers WHERE answer_id = '" + answer + "'"), "released: it expires");
+    }
+
+    /** B5: moving a Volume out from under a held node is refused while the matter is open, and takes the hold lock; released, it moves. */
+    @Test
+    void aVolumeCannotBeMovedOutOfAHeldNode() throws SQLException {
+        CallNumber desk = CallNumber.parse("ou=Desk A,ou=Risk,o=Bank"), volume = CallNumber.parse("cn=Move Policy," + desk);
+        com.ash.suci.persistence.PgDirectory dir = new com.ash.suci.persistence.PgDirectory(w.ds);
+        dir.add(desk, com.ash.suci.core.directory.NodeType.STACK, "Desk A");
+        dir.add(volume, com.ash.suci.core.directory.NodeType.VOLUME, "Move Policy");
+        UUID matter = w.matters.open("M-MOVE", "Move v Bank", List.of(new MatterScope.Node(desk)), List.of(), "cora");
+        CallNumber away = CallNumber.parse("cn=Move Policy,ou=Credit,ou=Risk,o=Bank");
+        com.ash.suci.persistence.PgStacks stacks = new com.ash.suci.persistence.PgStacks(w.ds);
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> stacks.move(volume, away, "cora"));
+        assertTrue(String.valueOf(refused.getMessage()).toLowerCase(java.util.Locale.ROOT).contains("legal hold")
+                || (refused.getCause() != null && String.valueOf(refused.getCause().getMessage()).contains("legal hold")), String.valueOf(refused.getMessage()));
+        assertEquals(1, w.count("SELECT count(*) FROM library_nodes WHERE call_number = '" + volume + "'"), "it stays under the held node");
+        w.changes.approve(w.matters.proposeRelease(matter, "The case settled.", "cora"), "cole", null, null);
+        stacks.move(volume, away, "cora");
+        assertEquals(1, w.count("SELECT count(*) FROM library_nodes WHERE call_number = '" + away + "'"));
     }
 }

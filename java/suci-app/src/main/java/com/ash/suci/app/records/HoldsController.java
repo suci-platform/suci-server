@@ -70,14 +70,13 @@ public class HoldsController {
     @PostMapping("/api/v1/holds")
     public Map<String, Object> open(@RequestBody(required = false) Open b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        if (b == null) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A matter needs a code, a title and what it holds.");
-        }
+        // the store checks the right before the value (B2): a missing or malformed body reaches it, so a caller without the right hears 404
+        Open body = b == null ? new Open(null, null, null, null) : b;
         List<MatterScope> scopes = new ArrayList<>();
-        for (Scope s : b.scopes() == null ? List.<Scope>of() : b.scopes()) {
+        for (Scope s : body.scopes() == null ? List.<Scope>of() : body.scopes()) {
             scopes.add(parse(s));
         }
-        UUID id = call(() -> matters.open(b.code(), b.title(), scopes, b.custodians() == null ? List.of() : b.custodians(), who));
+        UUID id = call(() -> matters.open(body.code(), body.title(), scopes, body.custodians() == null ? List.of() : body.custodians(), who));
         return matter(call(() -> matters.matter(id, who)).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, PgMatters.NO_MATTER)));
     }
 
@@ -176,21 +175,19 @@ public class HoldsController {
         return o;
     }
 
+    /** A scope as the store takes it; null for one that names no kind (the store refuses it after checking the right, B2). */
     static MatterScope parse(Scope s) {
         if (s == null || s.kind() == null) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A scope is NODE, VOLUME, CARD or CUSTODIAN, with what it names.");
+            return null;
         }
         return switch (s.kind().strip().toUpperCase(Locale.ROOT)) {
             case "NODE" -> new MatterScope.Node(RecordsHttp.node(s.node(), PgMatters.NO_NODE));
             case "VOLUME" -> new MatterScope.Volume(RecordsHttp.node(s.node(), PgMatters.NO_NODE));
             case "CARD" -> new MatterScope.Card(id(s.card(), "There is no such Edition."));
             case "CUSTODIAN" -> {
-                if (s.person() == null || s.person().isBlank()) {
-                    throw new SuciException(ErrorCode.BAD_REQUEST, "A custodian scope names a person.");
-                }
-                yield new MatterScope.Custodian(s.person().strip());
+                yield s.person() == null || s.person().isBlank() ? null : new MatterScope.Custodian(s.person().strip());
             }
-            default -> throw new SuciException(ErrorCode.BAD_REQUEST, "A scope is NODE, VOLUME, CARD or CUSTODIAN, with what it names.");
+            default -> null;
         };
     }
 }

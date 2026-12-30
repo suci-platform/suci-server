@@ -16,14 +16,8 @@ final class HoldEvents {
     private HoldEvents() {
     }
 
-    /** The Editions any current scope of the matter covers, by the rule of card_holds (whether the matter is open or not). */
-    static final String COVERED = "SELECT c.card_id FROM catalog_cards c JOIN library_nodes v ON v.node_id = c.volume_node_id "
-            + "WHERE EXISTS (SELECT 1 FROM matter_scopes s WHERE s.matter_id = ? AND s.tx_to IS NULL AND ("
-            + "(s.kind = 'CARD' AND s.card_id = c.card_id) "
-            + "OR (s.kind IN ('NODE','VOLUME') AND EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = s.node_id AND h.ltree_path @> v.ltree_path)) "
-            + "OR (s.kind = 'CUSTODIAN' AND (EXISTS (SELECT 1 FROM acquisitions a WHERE a.card_id = c.card_id AND a.acquired_by = s.principal_id) "
-            + "OR EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = c.volume_node_id AND o.principal_id = s.principal_id "
-            + "AND (o.tx_to IS NULL OR o.tx_to > s.tx_from))))))";
+    /** The Editions any current scope of the matter covers, open or not: the schema's matter_cards, the rule of card_holds (L7r). */
+    static final String COVERED = "SELECT m AS card_id FROM matter_cards(?) m";
 
     /** Writes HELD or UNHELD for each Edition the matter covers whose last such event no longer says what card_holds says now; how many. */
     static int sync(Connection c, UUID matter, String actor) throws SQLException {
