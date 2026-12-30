@@ -326,4 +326,25 @@ class ModelSwitchTest {
         assertEquals(true, list.stream().filter(m -> m.get("modelId").equals(E5)).findFirst().orElseThrow().get("inUse"));
         assertEquals(0.0, list.stream().filter(m -> m.get("modelId").equals(M128)).findFirst().orElseThrow().get("coveragePercent"));
     }
+
+    @Test
+    @Order(8)
+    void theReindexSweepQueuesNoVectorsForAnEditionKeptInsideAndNeverTwice() throws Exception {
+        // review B2: an embedder of bank-cloud in use; with no policy both Editions are kept inside, so neither is queued, sweep after sweep
+        assertEquals(0, com.ash.suci.persistence.PgReindex.sweep(db.ds, "1", true, 500, 1));
+        assertEquals(0, com.ash.suci.persistence.PgReindex.sweep(db.ds, "1", true, 500, 1));
+        assertEquals("0", one("SELECT count(*) FROM work_queue WHERE kind = 'embed'"));
+        set(OPS, "bank-cloud", false);                                 // B may go now; A stays inside
+        assertEquals(1, com.ash.suci.persistence.PgReindex.sweep(db.ds, "1", true, 500, 1));
+        assertEquals(0, com.ash.suci.persistence.PgReindex.sweep(db.ds, "1", true, 500, 1), "one job at most");
+        assertEquals(volB.toString(), one("SELECT cc.volume_node_id FROM work_queue q JOIN catalog_cards cc ON cc.card_id::text = q.partition_key "
+                + "WHERE q.kind = 'embed'"));
+        try (Connection c = db.ds.getConnection()) {
+            SearchDb.run(c, "DELETE FROM work_queue WHERE kind = 'embed'");
+        }
+        assertEquals(2, com.ash.suci.persistence.PgReindex.sweep(db.ds, "1", true, 500, 0), "a local embedder may be sent everything");
+        try (Connection c = db.ds.getConnection()) {
+            SearchDb.run(c, "DELETE FROM work_queue WHERE kind = 'embed'");
+        }
+    }
 }

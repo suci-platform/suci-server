@@ -42,8 +42,10 @@ import org.springframework.web.bind.annotation.RestController;
  * <li>{@code POST /api/v1/search/models}: proposes {@code search.model.add} (202 with the change). A hosted model is given by its identity; its
  * canary is taken from this node's endpoint, after the caller's right was checked, so nothing is sent for someone who may not propose.</li>
  * <li>{@code POST /api/v1/search/models/{id}/use}: proposes {@code search.model.set} (202); refused under 99% coverage.</li>
- * <li>{@code POST /api/v1/search/reindex}: the re-embed alongside, {@code {"model": id, "under": DN}}; without {@code under}, every Library the
- * caller manages. A node the caller cannot see is 404, as a missing one.</li>
+ * <li>{@code POST /api/v1/search/models/{id}/reindex}: the re-embed alongside, {@code {"under": DN}}; without {@code under}, every Library the
+ * caller manages. A node the caller cannot see is 404, as a missing one; how many were queued is said to installation managers only.</li>
+ * <li>{@code GET /api/v1/search/status}: the embedder's status; with {@code llm.manage} over the whole installation, what administrators see
+ * ({@link EmbedStatus#administrators()}: host, model, last failure, backlog).</li>
  * <li>{@code POST /api/v1/search/models/{id}/drop-vectors}: deletes a model's old vectors for up to 20 seconds; {@code more} says to ask again.</li>
  * </ul>
  */
@@ -56,14 +58,32 @@ public class SearchModelsController {
     private final PgAudit audit;
     private final PgStacks stacks;
     private final DataSource ds;
+    private final EmbedStatus status;
+    private final ChunkIndexSweeper sweeper;
 
-    public SearchModelsController(SearchModels models, Authority authority, Entitlements entitlements, PgAudit audit, PgStacks stacks, DataSource ds) {
+    public SearchModelsController(SearchModels models, Authority authority, Entitlements entitlements, PgAudit audit, PgStacks stacks, DataSource ds,
+            EmbedStatus status, ChunkIndexSweeper sweeper) {
+        this.status = status;
+        this.sweeper = sweeper;
         this.models = models;
         this.authority = authority;
         this.entitlements = entitlements;
         this.audit = audit;
         this.stacks = stacks;
         this.ds = ds;
+    }
+
+    /**
+     * The embedder's status (S15 §6, review B3): what the health answer says for anyone signed in; for {@code llm.manage} over the whole
+     * installation, also the hosted endpoint's host, model and last failure, the backlog and the Editions kept inside. Counts are
+     * installation-wide only, never per node; {@code meaningPartial} is the one installation-wide fact every reader gets too.
+     */
+    @GetMapping("/api/v1/search/status")
+    public Map<String, Object> status(@RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        Map<String, Object> out = new LinkedHashMap<>(authority.holds(who, LlmGateway.MANAGE, null) ? status.administrators() : status.report());
+        out.put("meaningPartial", sweeper.partial());
+        return out;
     }
 
     @GetMapping("/api/v1/search/models")
@@ -80,6 +100,9 @@ public class SearchModelsController {
         String who = manager(p, SearchModelChange.ADD, "Proposing an embedding model");
         String id = text(body, "modelId"), kind = text(body, "kind"), licence = text(body, "licence"), reason = text(body, "reason");
         UUID change = refusals(() -> {
+            if (!"hosted".equals(kind) && !"file".equals(kind)) {
+                throw new IllegalArgumentException("An embedding model's kind is file or hosted.");
+            }
             if ("hosted".equals(kind)) {
                 if (!body.path("identity").isObject()) {
                     throw new IllegalArgumentException("A hosted model is given by its identity, a JSON object.");
@@ -98,16 +121,14 @@ public class SearchModelsController {
     public ResponseEntity<Map<String, Object>> use(@PathVariable("id") String id, @RequestBody(required = false) JsonNode body,
             @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = manager(p, SearchModelChange.SET, "Switching the embedding model");
+        known(id);
         return proposed(refusals(() -> models.proposeUse(id, body == null ? null : text(body, "reason"), who)), SearchModelChange.SET);
     }
 
-    @PostMapping("/api/v1/search/reindex")
-    public Map<String, Object> reindex(@RequestBody JsonNode body, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    @PostMapping("/api/v1/search/models/{id}/reindex")
+    public Map<String, Object> reindex(@PathVariable("id") String model, @RequestBody(required = false) JsonNode body,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        String model = text(body, "model");
-        if (model == null || model.isBlank()) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "Name the model to embed with.");
-        }
         String under = text(body, "under");
         List<CallNumber> nodes = new ArrayList<>();
         if (under == null || under.isBlank()) {
@@ -136,17 +157,22 @@ public class SearchModelsController {
             }
             nodes.add(at);
         }
+        known(model);
         int queued = refusals(() -> models.reindex(model, nodes, who));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("model", model);
         out.put("under", nodes.stream().map(CallNumber::toString).toList());
-        out.put("queued", queued);
+        // review L10: some Editions counted may be ones the caller cannot see, so the count is for installation managers only (the audit keeps it)
+        if (authority.holds(who, LlmGateway.MANAGE, null)) {
+            out.put("queued", queued);
+        }
         return out;
     }
 
     @PostMapping("/api/v1/search/models/{id}/drop-vectors")
     public Map<String, Object> drop(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = manager(p, SearchModels.DROP, "Dropping a model's vectors");
+        known(id);
         SearchModels.Dropped d = refusals(() -> models.dropVectors(id, who));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("model", id);
@@ -163,6 +189,13 @@ public class SearchModelsController {
             throw new SuciException(ErrorCode.FORBIDDEN, what + " needs " + LlmGateway.MANAGE + " over the whole installation.");
         }
         return who;
+    }
+
+    /** A model that is not there is 404 (review L13). */
+    private void known(String id) {
+        if (!models.exists(id)) {
+            throw new SuciException(ErrorCode.NOT_FOUND, "There is no embedding model " + id + ".");
+        }
     }
 
     private static ResponseEntity<Map<String, Object>> proposed(UUID id, String kind) {
@@ -197,7 +230,7 @@ public class SearchModelsController {
                 out.add(CallNumber.parse(rs.getString(1)));
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("The Libraries could not be read: " + e.getMessage(), e);
+            throw new IllegalStateException("The Libraries could not be read.", e);
         }
         return out;
     }

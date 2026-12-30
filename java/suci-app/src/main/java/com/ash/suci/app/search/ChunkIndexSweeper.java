@@ -26,7 +26,7 @@ import org.springframework.stereotype.Component;
  *
  * <p>While documents are left, meaning search is partial ({@link #partial}): one fact for the whole installation, never for a scope, read by
  * every search from one volatile field, so it says nothing about any reader's documents and takes the same time for all. Thread-safety: the
- * two fields are volatile and written only by the scheduler's one thread.
+ * two fields are volatile and written only by the one refill thread, which an atomic flag keeps to one at a time.
  */
 @Component
 public class ChunkIndexSweeper {
@@ -38,6 +38,8 @@ public class ChunkIndexSweeper {
     private volatile String sweptFor;
     /** Whether documents were left to refill at this node's last sweep. */
     private volatile boolean partial;
+    /** A refill is running on this node (one at a time). */
+    private final java.util.concurrent.atomic.AtomicBoolean refilling = new java.util.concurrent.atomic.AtomicBoolean();
 
     public ChunkIndexSweeper(DataSource ds) {
         this.ds = ds;
@@ -53,10 +55,17 @@ public class ChunkIndexSweeper {
         } catch (SQLException e) {
             LOG.warn("Search: the window sweep failed: {}", e.getMessage());
         }
-        try {
-            refill();
-        } catch (RuntimeException e) {
-            LOG.warn("Search: refilling readers' copy after a model switch failed and will be tried again: {}", e.getMessage());
+        // the refill on a thread of its own (review L2): a long one must not hold back the window sweep, which shows and hides on time
+        if (refilling.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("suci-search-refill").start(() -> {
+                try {
+                    refill();
+                } catch (RuntimeException e) {
+                    LOG.warn("Search: refilling readers' copy after a model switch failed and will be tried again: {}", e.getMessage());
+                } finally {
+                    refilling.set(false);
+                }
+            });
         }
     }
 
@@ -65,7 +74,20 @@ public class ChunkIndexSweeper {
         return partial;
     }
 
-    /** Refills readers' copy for the model in use until no document is left or every one left is another node's. Returns how many it did. */
+    /**
+     * Whether meaning search with {@code inUse} is partial (review L4): also right after a switch, before this node's next sweep has looked, when
+     * the model in use is not the one this node last finished.
+     */
+    public boolean partial(String inUse) {
+        String done = sweptFor;
+        return partial || done != null && !done.equals(inUse);
+    }
+
+    /**
+     * Refills readers' copy for the model in use: one pass over the documents in key order (review L1), each checked by its own passages and
+     * refreshed only when it holds another model's vector or lacks an existing one of the model in use. A document another node holds, or whose
+     * refresh fails (logged; review L3), is left for the next pass. Returns how many it refreshed.
+     */
     int refill() {
         String inUse = Jdbc.tx(ds, c -> PgVectors.model(c).id());
         if (inUse.equals(sweptFor)) {
@@ -73,44 +95,72 @@ public class ChunkIndexSweeper {
             return 0;
         }
         int total = 0;
+        boolean left = false;
+        UUID after = null;
         while (true) {
-            List<UUID> due = Jdbc.tx(ds, ChunkIndexSweeper::due);
-            if (due.isEmpty()) {
-                partial = false;
-                sweptFor = inUse;
-                if (total > 0) {
-                    LOG.info("Search: readers' copy now holds the vectors of {} wherever they exist ({} documents refilled here)", inUse, total);
+            UUID from = after;
+            List<UUID> page = Jdbc.tx(ds, c -> page(c, from));
+            if (page.isEmpty()) {
+                break;
+            }
+            for (UUID volume : page) {
+                try {
+                    if (Jdbc.tx(ds, c -> due(c, volume))) {
+                        partial = true;
+                        if (Jdbc.tx(ds, c -> one(c, volume))) {
+                            total++;
+                        } else {
+                            left = true;                               // another node holds it
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    left = true;
+                    LOG.warn("Search: the document {} was not refilled and will be tried again: {}", volume, e.getMessage());
                 }
-                return total;
             }
-            partial = true;
-            int did = 0;
-            for (UUID volume : due) {
-                if (Jdbc.tx(ds, c -> one(c, volume))) {
-                    did++;
-                }
-            }
-            total += did;
-            if (did == 0) {
-                return total;                                          // every one is held by another node: the next sweep looks again
-            }
+            after = page.getLast();
             if (!inUse.equals(Jdbc.tx(ds, c -> PgVectors.model(c).id()))) {
                 return total;                                          // switched again meanwhile: the next sweep starts over
             }
         }
+        if (!left) {
+            partial = false;
+            sweptFor = inUse;
+            if (total > 0) {
+                LOG.info("Search: readers' copy now holds the vectors of {} wherever they exist ({} documents refilled here)", inUse, total);
+            }
+        }
+        return total;
     }
 
-    /** Documents whose readers' copy holds another model's vector, or lacks one of the model in use that exists. */
-    static List<UUID> due(Connection c) throws SQLException {
+    /** The next documents after {@code after}, in key order. */
+    static List<UUID> page(Connection c, UUID after) throws SQLException {
         List<UUID> out = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT i.volume_node_id FROM chunk_index i WHERE (i.model_id IS NOT NULL AND i.model_id <> "
-                + "(SELECT embed_model_used())) OR (i.model_id IS NULL AND EXISTS (SELECT 1 FROM chunk_vectors v WHERE v.chunk_id = i.chunk_id "
-                + "AND v.model_id = (SELECT embed_model_used()))) LIMIT " + BATCH); ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                out.add(rs.getObject(1, UUID.class));
+        try (PreparedStatement ps = c.prepareStatement("SELECT volume_node_id FROM chunk_index_documents" + (after == null ? "" : " WHERE volume_node_id > ?")
+                + " ORDER BY volume_node_id LIMIT " + BATCH)) {
+            if (after != null) {
+                ps.setObject(1, after);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getObject(1, UUID.class));
+                }
             }
         }
         return out;
+    }
+
+    /** Whether the document's passages in readers' copy hold another model's vector, or lack an existing one of the model in use. */
+    static boolean due(Connection c, UUID volume) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM chunk_index i WHERE i.volume_node_id = ? AND ((i.model_id IS NOT NULL "
+                + "AND i.model_id <> (SELECT embed_model_used())) OR (i.model_id IS NULL AND EXISTS (SELECT 1 FROM chunk_vectors v WHERE v.chunk_id = i.chunk_id "
+                + "AND v.model_id = (SELECT embed_model_used())))))")) {
+            ps.setObject(1, volume);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
     }
 
     /** One document, under its lock (skipped when another node holds it): refreshed, then any other model's vectors and bits taken away. */

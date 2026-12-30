@@ -3,6 +3,7 @@ package com.ash.suci.app.search;
 
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.hosted.Residencies;
+import com.ash.suci.persistence.PgEmbedPolicies;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -40,17 +41,10 @@ public final class EmbedPolicies {
     }
 
     /** A policy row is in force now. */
-    static final String CURRENT = "p.tx_to IS NULL AND p.valid_from <= now() AND (p.valid_to IS NULL OR p.valid_to > now())";
+    static final String CURRENT = PgEmbedPolicies.CURRENT;
 
-    /** A residency's rank in SQL: local 0, bank-cloud 1, external 2. */
-    private static final String RANK = "CASE p.max_residency WHEN 'local' THEN 0 WHEN 'bank-cloud' THEN 1 ELSE 2 END";
-
-    /**
-     * The rank of how far the passages at the node with path {@code %s} may travel: the nearest policy's, capped by every locked policy on the path
-     * (the locked one's own residency included), and 0 ({@code local}) with no policy (LEAST skips a null, so the empty case is its own). A scalar sub-select; {@code %s} is a column or {@code ?::ltree}.
-     */
-    static final String FURTHEST = "(SELECT CASE WHEN count(*) = 0 THEN 0 ELSE LEAST((array_agg(" + RANK + " ORDER BY nlevel(p.scope_path) DESC))[1], "
-            + "COALESCE(min(" + RANK + ") FILTER (WHERE p.locked), 2)) END FROM embed_policies p WHERE p.scope_path @> %s AND " + CURRENT + ")";
+    /** See {@link PgEmbedPolicies#furthest}: {@code %s} is a column or {@code ?::ltree}. */
+    static final String FURTHEST = PgEmbedPolicies.furthest("%s");
 
     private EmbedPolicies() {
     }
@@ -81,6 +75,22 @@ public final class EmbedPolicies {
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return Residencies.ALL.get(rs.getInt(1));
+            }
+        }
+    }
+
+    /** The policies in force strictly below a node: how many, and the furthest residency among them ({@code local} with none). */
+    public record Below(int count, String furthest) {
+    }
+
+    public static Below below(Connection c, CallNumber node) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT count(*), COALESCE(max(CASE p.max_residency WHEN 'local' THEN 0 WHEN 'bank-cloud' THEN 1 ELSE 2 END), 0) "
+                + "FROM embed_policies p WHERE p.scope_path <@ ?::ltree AND p.scope_path <> ?::ltree AND " + CURRENT)) {
+            ps.setString(1, node.ltree());
+            ps.setString(2, node.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return new Below(rs.getInt(1), Residencies.ALL.get(rs.getInt(2)));
             }
         }
     }
@@ -138,8 +148,7 @@ public final class EmbedPolicies {
         String sql = "SELECT count(*), COALESCE(sum(length(COALESCE(k.content, ''))), 0), "
                 + (model == null ? "0" : "count(*) FILTER (WHERE EXISTS (SELECT 1 FROM chunk_vectors v WHERE v.chunk_id = k.chunk_id AND v.model_id = ?))")
                 + " FROM catalog_chunks k JOIN catalog_cards cc ON cc.card_id = k.card_id"
-                + (rank == 0 ? "" : " JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE cc.protection = '" + EmbedPolicy.CLEAR + "' AND "
-                        + FURTHEST.formatted("n.ltree_path") + " >= " + rank);
+                + (rank == 0 ? "" : " JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE TRUE" + PgEmbedPolicies.allowed(rank));
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             if (model != null) {
                 ps.setString(1, model);
