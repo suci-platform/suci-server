@@ -66,6 +66,18 @@ final class MeaningLane {
         return nearest(c, s, vector, model, route(s), RERANK, efSearch);
     }
 
+    /**
+     * The search's own call (S15, review L5): the statement casts to the model's size, never one counted from the vector, and a query vector of
+     * another size (made for a model switched away from between two reads) finds nothing rather than failing on every row.
+     */
+    static List<Long> nearest(Connection c, KeywordSearch.Scope scope, String vector, com.ash.suci.persistence.PgVectors.Model model, int efSearch)
+            throws SQLException {
+        if (dimensions(vector) != model.dimensions()) {
+            return List.of();
+        }
+        return nearest(c, scope, vector, model.id(), efSearch);
+    }
+
     /** The nearest passages by the route the scope takes; plans the scope first if the search has not. */
     static Near search(Connection c, KeywordSearch.Scope scope, String vector, String model) throws SQLException {
         KeywordSearch.Scope s = planned(c, scope);
@@ -134,7 +146,7 @@ final class MeaningLane {
     static Sql statement(Connection c, KeywordSearch.Scope scope, String vector, String model, Route route, int rerank) throws SQLException {
         String m = literal(model);
         // S15: vectors have no size in the table; each model's index is on the vector cast to its size, so the unfiltered route writes that
-        // cast on both sides for the planner to match it (the query vector's size is the model's)
+        // cast on both sides for the planner to match it (the query vector's size is the model's: the search's call checks it, review L5)
         String sized = "::halfvec(" + dimensions(vector) + ")";
         if ((route == Route.AS_OF) != !scope.now() || route == Route.UNFILTERED && !scope.everything()) {
             throw new IllegalArgumentException("route " + route + " does not fit this scope");

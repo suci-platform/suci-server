@@ -65,6 +65,38 @@ public final class QueryVectors implements AutoCloseable {
         return embedders != null && embedders.on();
     }
 
+    /**
+     * Whether a query embedded for {@code model} leaves this host (S15 ruling 2; Fable's review B4): its embedder's {@link Embedder.Info#leavesHost}
+     * (a hosted endpoint off this host, and a worker on another host too: the contract's literal rule), or an embedder declared other than
+     * {@code local}; failing closed, true when this node has no embedder for the model. Nothing is sent to find out.
+     */
+    public boolean leavesHost(PgVectors.Model model) {
+        if (model == null) {
+            return false;
+        }
+        if (embedders == null) {
+            return true;
+        }
+        try {
+            Embedder.Info i = embedders.forQueries(model).info();
+            return i.leavesHost() || !com.ash.suci.hosted.Residencies.LOCAL.equals(i.residency());
+        } catch (Embedder.Unavailable e) {
+            return true;
+        }
+    }
+
+    /** Where a query for {@code model} goes (its path and residency, for the audit line); empty when this node cannot embed one. */
+    public Optional<Embedder.Info> info(PgVectors.Model model) {
+        if (embedders == null || model == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(embedders.forQueries(model).info());
+        } catch (Embedder.Unavailable e) {
+            return Optional.empty();
+        }
+    }
+
     /** The query's vector as PostgreSQL reads it, or none when the embedder does not give one. */
     public Optional<String> of(String query, PgVectors.Model model) {
         Long until = pausedUntil;

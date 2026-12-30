@@ -99,9 +99,18 @@ public class EmbedJob implements DockJob {
 
     @Override
     public void run(Context ctx) {
+        run(ctx, Jdbc.tx(ds, PgVectors::model), true);
+    }
+
+    /**
+     * Embeds the Edition's passages that have no vector of {@code model}. With {@code readers}, the model in use: the vectors are then put where
+     * readers search ({@link PgVectors#finish}). Without, a model being moved to ({@link ReembedJob}, S15 §3.2): its rows are written beside the
+     * old ones in {@code chunk_vectors} and readers' copy is not touched, so nothing they see changes. The policy, the audit and the resumption
+     * are the same either way.
+     */
+    void run(Context ctx, PgVectors.Model model, boolean readers) {
         long t0 = System.nanoTime();
         PgEditions.Card card = ctx.card();
-        PgVectors.Model model = Jdbc.tx(ds, PgVectors::model);
         Embedder embedder = embedders.forModel(model);                 // Unavailable: tried again later
         Embedder.Info info = embedder.info();
         if (!policy.allows(card, info.residency())) {
@@ -118,7 +127,14 @@ public class EmbedJob implements DockJob {
         Embedder.Facts runtime = null;
         Sent sent = new Sent();
         Embedder.Pin pin = new Embedder.Pin(model.id(), model.sha256(), model.dimensions());
+        boolean narrowed = false;
         for (int from = 0; from < todo.size(); from += batch) {
+            if (from > 0 && !policy.allows(card, info.residency())) {
+                // review L5: a policy narrowed during a long run stops the rest of it; what was stored stays (narrowing deletes nothing)
+                status.keptInside();
+                narrowed = true;
+                break;
+            }
             List<PgVectors.Passage> some = todo.subList(from, Math.min(todo.size(), from + batch));
             List<Embedder.Text> texts = new ArrayList<>(some.size());
             for (PgVectors.Passage p : some) {
@@ -171,12 +187,20 @@ public class EmbedJob implements DockJob {
             detail.put("tokens", sent.tokens);
         }
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
+        if (!readers) {
+            detail.put("alongside", true);
+        }
+        if (narrowed) {
+            detail.put("keptInside", true);
+        }
         ctx.done(c -> {
-            PgVectors.Stored s = PgVectors.finish(c, card.cardId(), card.volumeId(), model);
-            detail.put("passages", s.passages());
-            detail.put("vectors", s.vectors());
-            if (s.sha256() != null) {
-                detail.put("vectorsSha256", s.sha256());
+            if (readers) {
+                PgVectors.Stored s = PgVectors.finish(c, card.cardId(), card.volumeId(), model);
+                detail.put("passages", s.passages());
+                detail.put("vectors", s.vectors());
+                if (s.sha256() != null) {
+                    detail.put("vectorsSha256", s.sha256());
+                }
             }
             PgVectors.detail(c, ctx.work().id(), json(detail));
             ModelRuns.record(c, card.cardId(), "EMBED", "EMBED", model.sha256(), null);

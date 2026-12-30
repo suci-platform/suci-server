@@ -289,7 +289,12 @@ public class Librarian {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> hits = (List<Map<String, Object>>) answer.get("hits");
         Map<String, Object> searchRequest = new LinkedHashMap<>();
-        searchRequest.put("modes", List.of("lexical", "vector", "graph"));
+        // S15 ruling 2: with a hosted embedder in use the Librarian searched without meaning, and its record says so
+        boolean meaningOff = Boolean.TRUE.equals(answer.get("meaningOff"));
+        searchRequest.put("modes", meaningOff ? List.of("lexical", "graph") : List.of("lexical", "vector", "graph"));
+        if (meaningOff) {
+            searchRequest.put("meaning", false);
+        }
         searchRequest.put("limit", settings.passages());
         searchRequest.put("perEdition", PER_EDITION);
         searchRequest.put("shelf", shelf.toString());

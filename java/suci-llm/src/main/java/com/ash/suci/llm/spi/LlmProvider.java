@@ -29,4 +29,13 @@ public interface LlmProvider {
     default boolean hosted() {
         return false;
     }
+
+    /**
+     * Whether the request's temperature (0) is sent and honoured. False for a provider that takes none (the Anthropic Messages API refuses
+     * {@code temperature} on its pinned version, so the model samples at its own default): the gateway then records {@code temperature: null},
+     * never a value that was not sent.
+     */
+    default boolean samples() {
+        return true;
+    }
 }
