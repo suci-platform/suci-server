@@ -7,7 +7,7 @@ public enum TaskKind {
     QUOTE("ripple.quote"),
     /** The document's graph cites the source Volume, or an entity the new Edition no longer states. */
     CITATION("ripple.citation"),
-    /** A Shelf pins the source's previous Edition; the task is the Shelf's owner's. */
+    /** A Shelf pins the source's previous Edition; the task has no assignee and is for the Shelf's editors, read through its shelf_id. */
     PIN("ripple.pin");
 
     private final String code;

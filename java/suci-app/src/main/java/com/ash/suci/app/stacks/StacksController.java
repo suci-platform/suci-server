@@ -238,6 +238,7 @@ public class StacksController {
 
     private Map<String, Object> view(String who, PgStacks.Node n) {
         Map<String, Object> m = new LinkedHashMap<>();
+        m.put("nodeId", n.id() == null ? null : n.id().toString());               // for links by id, such as a Volume's owner (S16)
         m.put("callNumber", n.callNumber().toString());
         m.put("name", n.name());
         m.put("type", n.type().name());

@@ -243,6 +243,69 @@ public class Authority {
     }
 
     /**
+     * The subtrees where the principal holds a named role permission now, such as {@code task.work}: the rule of {@link #holds} for a whole query
+     * at once. A role at a node covers its subtree, a role over the installation every Library; roles reach the principal directly or through
+     * their groups; an agent's is met with every person behind it, and an agent holding nothing holds it nowhere. Named permissions come from
+     * roles only (ACL lines carry the content ladder, {@link Permission}).
+     */
+    public SubtreeScope where(String principal, String permission) {
+        UserProfile profile = profile(principal);
+        if (profile.powers().contains("*")) {
+            return new SubtreeScope(libraries(), List.of());
+        }
+        SubtreeScope s = rolesWhere(principal, permission);
+        Behind behind = behind(principal);
+        if (!behind.agent()) {
+            return s;
+        }
+        if (behind.holdsNothing()) {
+            return new SubtreeScope(List.of(), List.of());
+        }
+        for (String person : behind.people()) {
+            s = SubtreeScope.intersect(s, rolesWhere(person, permission));
+        }
+        return s;
+    }
+
+    private SubtreeScope rolesWhere(String principal, String permission) {
+        Set<String> ids = access.scope(principal, Permission.READ, now()).identities();
+        Instant at = Instant.now();
+        List<CallNumber> out = new ArrayList<>();
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT DISTINCT n.call_number FROM role_assignments ra "
+                + "JOIN role_permissions rp ON rp.role_id = ra.role_id AND rp.permission = ? "
+                + "JOIN library_nodes n ON n.ltree_path = ra.scope_path OR (nlevel(ra.scope_path) = 0 AND n.node_type = 'LIBRARY') "
+                + "WHERE ra.principal_id = ANY (?) AND ra.valid_from <= ? AND (ra.valid_to IS NULL OR ra.valid_to > ?) "
+                + "AND ra.tx_from <= ? AND (ra.tx_to IS NULL OR ra.tx_to > ?)")) {
+            ps.setString(1, permission);
+            ps.setArray(2, c.createArrayOf("text", ids.toArray()));
+            for (int i = 3; i <= 6; i++) {
+                ps.setObject(i, at.atOffset(java.time.ZoneOffset.UTC));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(CallNumber.parse(rs.getString(1)));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("the principal's roles could not be read", e);
+        }
+        return new SubtreeScope(out, List.of());
+    }
+
+    private List<CallNumber> libraries() {
+        List<CallNumber> out = new ArrayList<>();
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT call_number FROM library_nodes WHERE node_type = 'LIBRARY'");
+                ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.add(CallNumber.parse(rs.getString(1)));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("the Libraries could not be read", e);
+        }
+        return out;
+    }
+
+    /**
      * Whether the principal is an agent, the people answerable for it, and whether every one of them is still active (a key issuer who is
      * no principal at all counts as inactive).
      */

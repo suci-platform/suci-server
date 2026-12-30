@@ -7,6 +7,11 @@
  * refers to ({@link com.ash.suci.ripple.Edge}, {@link com.ash.suci.ripple.TaskDetail}), who owns a document ({@link com.ash.suci.ripple.Owner})
  * and the three seams ({@link com.ash.suci.ripple.Dependents}, {@link com.ash.suci.ripple.Boundary}, {@link com.ash.suci.ripple.VolumeOwners}).
  *
+ * <p>The implementations: {@link com.ash.suci.ripple.RippleMatcher} (follows the log, runs the jobs), {@link com.ash.suci.ripple.PgDependents},
+ * {@link com.ash.suci.ripple.PgBoundary}, {@link com.ash.suci.ripple.PgVolumeOwners}, and the readers' side: {@link com.ash.suci.ripple.Tasks},
+ * {@link com.ash.suci.ripple.AnswerNotices}, {@link com.ash.suci.ripple.RippleRuns} (ripple.oversee only), each given a
+ * {@link com.ash.suci.ripple.Reader} built from the caller's Library Card now.
+ *
  * <p>The rules every implementation keeps: a ripple runs after the publish, never inside it; no task crosses a read boundary, and an edge that
  * does not count is not stored, only counted ({@code ripple_runs.withheld}, read by {@code ripple.oversee} alone); the publisher sees no count,
  * total or hint of the dependents they cannot read; a run's tasks are written in one transaction at its end.

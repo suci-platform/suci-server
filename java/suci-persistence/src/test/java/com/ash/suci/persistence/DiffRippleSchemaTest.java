@@ -352,9 +352,10 @@ class DiffRippleSchemaTest {
         assertEquals(List.of("0"), strings(vacuums + "'tasks'"), "a second erase changes nothing");
     }
 
-    /** S16 review L1: a job that read an Edition before its shred cannot write its diff or a task's references after it. */
+    /** S16 review L1: a job that read an Edition before its shred cannot write its diff, a task's references or a notice after it. */
     @Test
     void nothingIsWrittenAboutAShreddedEdition() throws SQLException {
+        String answer = answer("after-shred");
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + X1 + "', 'SHREDDED', 'custodian'), ('" + V1 + "', 'SHREDDED', 'custodian')");
@@ -365,7 +366,13 @@ class DiffRippleSchemaTest {
                     "no task referring to a shredded dependent");
             assertEquals("42501", state(c, task + nodeW + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + W1 + "', '" + detail(diffV) + "')"),
                     "nor to a run from a shredded Edition");
+            assertEquals("42501", state(c, "INSERT INTO answer_notices (answer_id, run_id) VALUES ('" + answer + "', '" + run + "')"),
+                    "no notice of a run from a shredded Edition");
             c.rollback();
+        }
+        exec("INSERT INTO answer_notices (answer_id, run_id) VALUES ('" + answer + "', '" + run + "')");      // the shred rolled back: allowed
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("DELETE FROM answer_notices WHERE answer_id = '" + answer + "'");
         }
     }
 

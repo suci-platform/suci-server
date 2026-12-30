@@ -8,7 +8,7 @@ menus:
       - {href: /stacks, icon: library, label: Stacks, note: "Browse the Directory, add nodes, upload", requires: content.read}
       - {href: /search, icon: search, label: Search, note: "Find passages by word and by meaning", requires: content.read}
       - {href: /feed, icon: time, label: Change feed, note: "What changed in what you may read", requires: content.read}
-      - {href: /tasks, icon: check, label: Tasks, note: "Your documents to check after a source changed, and answers to read again", requires: content.read, planned: S16}
+      - {href: /tasks, icon: check, label: Tasks, note: "Your documents to check after a source changed, and answers to read again", requires: content.read}
       - {href: /shelves, icon: shelf, label: Shelves, note: Focus groups across nodes and ontologies, requires: content.read}
       - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read}
       - "-"
