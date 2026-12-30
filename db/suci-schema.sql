@@ -2030,6 +2030,11 @@ CREATE TRIGGER shelf_shares_no_truncate BEFORE TRUNCATE ON shelf_shares FOR EACH
 -- subscription's key_enc is. Forgetting deletes all three and says why (purged): EXPIRED, by the librarian.expire work after retention
 -- (owner decision 5: 400 days by default, never under six months), or SHREDDED, when a card the answer's passages came from is shredded (a
 -- kept answer would quote shredded text). Every hash stays, as proof of what was asked and answered.
+-- question_mac is HMAC-SHA-256 of the question under a MAC key derived from a key ring's master key (label librarian-question), never a plain
+-- hash: a short or guessed question cannot be confirmed from it once its text is forgotten. question_key_id names that key (the ring and the
+-- label's version), so a MAC stays checkable after the ring rotates. The audit line carries the same MAC. response_sha256 and answer_sha256
+-- stay plain SHA-256: long text, compared by the determinism check.
+-- Only a person asks (owner decision 3): an answer is never recorded for an agent, a service or a group, whatever roles it holds.
 -- valid_at and known_at are the one fixed pair every step used: a missing knownAt is the server's clock when the ask began, never "now" later.
 -- search_request is the LibrarySearch request as made (modes, limit, statsVersion, embedModel, queryId). result: ANSWERED (at least one
 -- sentence kept), NO_SUPPORT (no hit, or no sentence with a verified quote: the fixed refusal), POLICY (no passage may go to a model, or no
@@ -2042,7 +2047,8 @@ CREATE TABLE librarian_answers (
   shelf_version    INT NOT NULL CHECK (shelf_version > 0),
   valid_at         TIMESTAMPTZ NOT NULL,
   known_at         TIMESTAMPTZ NOT NULL,
-  question_sha256  TEXT NOT NULL CHECK (question_sha256 ~ '^[0-9a-f]{64}$'),
+  question_mac     TEXT NOT NULL CHECK (question_mac ~ '^[0-9a-f]{64}$'),
+  question_key_id  TEXT NOT NULL CHECK (char_length(question_key_id) BETWEEN 1 AND 300),
   question_enc     BYTEA,
   key_enc          BYTEA,
   search_request   JSONB NOT NULL CHECK (jsonb_typeof(search_request) = 'object'),
@@ -2118,9 +2124,30 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER librarian_answers_only_forget BEFORE UPDATE OR DELETE ON librarian_answers FOR EACH ROW EXECUTE FUNCTION librarian_answers_only_forget();
+
+-- Only a person asks the Librarian: an agent holding reader somewhere would hold librarian.ask, so the store refuses it as well as the door.
+CREATE FUNCTION librarian_answers_people_only() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.principal AND p.kind = 'USER') THEN
+    RAISE EXCEPTION 'suci: only a person asks the Librarian' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER librarian_answers_people_only BEFORE INSERT ON librarian_answers FOR EACH ROW EXECUTE FUNCTION librarian_answers_people_only();
 CREATE TRIGGER librarian_answers_no_truncate BEFORE TRUNCATE ON librarian_answers FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER librarian_answer_passages_append_only BEFORE UPDATE OR DELETE ON librarian_answer_passages FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER librarian_answer_passages_no_truncate BEFORE TRUNCATE ON librarian_answer_passages FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The old row versions of forgotten answers still hold the text and the wrapped key until a vacuum: asks the shred-vacuum work for one
+-- (PgShredVacuum), once per transaction, when anything was forgotten.
+CREATE FUNCTION librarian_vacuum(forgotten INT) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF forgotten > 0 AND current_setting('suci.librarian_vacuum', true) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    INSERT INTO work_queue (kind, partition_key, payload)
+      VALUES ('shred-vacuum', 'librarian_answers', jsonb_build_object('table', 'librarian_answers', 'xid', pg_current_xact_id()::text));
+    PERFORM set_config('suci.librarian_vacuum', pg_current_xact_id()::text, true);
+  END IF;
+END $$;
 
 -- The shred rule: forgets the sealed text of every answer given any passage of these cards; returns how many answers it forgot. Called by
 -- whatever erases what was read out of an Edition (PgEditionKeys.eraseDerived), in the shred's own transaction.
@@ -2131,6 +2158,7 @@ BEGIN
    WHERE a.answer_id IN (SELECT p.answer_id FROM librarian_answer_passages p WHERE p.card_id = ANY (cards))
      AND (a.question_enc IS NOT NULL OR a.response_enc IS NOT NULL OR a.key_enc IS NOT NULL);
   GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM librarian_vacuum(n);
   RETURN n;
 END $$;
 
@@ -2150,6 +2178,7 @@ BEGIN
                           WHERE x.at < cutoff AND (x.question_enc IS NOT NULL OR x.response_enc IS NOT NULL OR x.key_enc IS NOT NULL)
                           ORDER BY x.at, x.answer_id LIMIT batch FOR UPDATE SKIP LOCKED);
   GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM librarian_vacuum(n);
   RETURN n;
 END $$;
 

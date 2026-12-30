@@ -68,9 +68,9 @@ public final class LlmPolicies {
 
     /** The policy of {@code purpose} in force at a node; for ANSWER, a lock of either purpose on the path counts. */
     public static Effective effective(Connection c, CallNumber at, Purpose purpose) throws SQLException {
-        String rows = purpose == Purpose.EXTRACT ? "purpose = 'EXTRACT'" : "(purpose = 'ANSWER' OR locked)";
+        String which = purpose == Purpose.EXTRACT ? "purpose = 'EXTRACT'" : "(purpose = 'ANSWER' OR locked)";
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = p.scope_path), p.scope_path::text), "
-                + "enabled, max_residency, locked, queue_after_publish FROM llm_policies p WHERE scope_path @> ?::ltree AND " + rows + " AND tx_to IS NULL AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()) "
+                + "enabled, max_residency, locked, queue_after_publish FROM llm_policies p WHERE scope_path @> ?::ltree AND " + which + " AND tx_to IS NULL AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now()) "
                 + "ORDER BY nlevel(scope_path) DESC")) {
             ps.setString(1, at.ltree());
             try (ResultSet rs = ps.executeQuery()) {

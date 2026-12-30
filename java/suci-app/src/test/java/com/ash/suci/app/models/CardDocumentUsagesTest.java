@@ -35,6 +35,19 @@ class CardDocumentUsagesTest {
         assertFalse(JSON.readTree(d.canonical(1)).has("usages"), "absent, so a card written before S14 hashes as it did");
     }
 
+    /** The bytes of an LLM card with no usages, as the s13-batch code writes them (Fable L2): S14 does not change its hash. */
+    @Test
+    void aCardWithNoUsagesKeepsItsPreS14Bytes() throws Exception {
+        String canonical = CardDocument.parse(card("LLM", "llm", "m.gguf")).canonical(1);
+        assertEquals("{\"humanOversight\":\"A validator.\",\"intendedUse\":\"Testing.\",\"kind\":\"LLM\",\"languages\":[\"en\"],\"limits\":\"None known.\","
+                + "\"lockEntry\":{\"card\":{\"path\":\"m/card.md\",\"sha256\":\"" + "d".repeat(64) + "\"},\"files\":{\"m.gguf\":{\"sha256\":\""
+                + "a".repeat(64) + "\",\"size\":10}},\"licence\":\"MIT\",\"licence_evidence\":{\"line\":\"license: mit\",\"url\":"
+                + "\"https://example.invalid/licence\"},\"revision\":\"r1\",\"role\":\"llm\",\"source\":\"https://example.invalid/m\"},\"model\":\"m\","
+                + "\"monitoring\":\"Exams.\",\"outOfScopeUse\":\"Everything else.\",\"owner\":\"Model risk\",\"riskTier\":\"LOW\","
+                + "\"trainingData\":\"Synthetic.\",\"version\":1}", canonical);
+        assertEquals("cecdb6603566563e8c2579e8e20e53082c7d554e1beff0ead7f458ff71e9b05e", com.ash.suci.llm.Hashes.sha256(canonical));
+    }
+
     @Test
     void anLlmCardMayAnswerAndItsUsagesArePartOfItsHash() throws Exception {
         ObjectNode n = card("LLM", "llm", "m.gguf");

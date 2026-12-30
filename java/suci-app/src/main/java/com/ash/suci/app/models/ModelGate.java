@@ -46,15 +46,30 @@ public class ModelGate implements ModelCards {
         return enforcing;
     }
 
-    /** The APPROVED card of this kind for this hash, as of now. */
+    /** The APPROVED card of this kind for this hash, as of now; for an {@code LLM} card, one that may extract (Tier 3). */
     public Optional<UUID> card(String kind, String modelSha256) {
+        return card(kind, modelSha256, "LLM".equals(kind) ? EXTRACT : null);
+    }
+
+    /** What an LLM card's model may be used for (S14): Tier 3, and the Librarian. */
+    public static final String EXTRACT = "EXTRACT", ANSWER = "ANSWER";
+
+    /**
+     * The APPROVED card of this kind for this hash whose usages include {@code usage} (S14; a card that lists none is EXTRACT only), as of now.
+     * {@code usage} null: any card of the kind (the kinds that have no usages).
+     */
+    public Optional<UUID> card(String kind, String modelSha256, String usage) {
         if (modelSha256 == null || modelSha256.isBlank()) {
             return Optional.empty();
         }
+        if (usage != null && !EXTRACT.equals(usage) && !ANSWER.equals(usage)) {
+            throw new IllegalArgumentException("A model card's usage is EXTRACT or ANSWER.");
+        }
+        String uses = usage == null ? "" : EXTRACT.equals(usage) ? "AND (usages IS NULL OR 'EXTRACT' = ANY (usages)) " : "AND 'ANSWER' = ANY (usages) ";
         Reading r = now.read();
-        return approved.get(r, kind + " " + modelSha256, at -> new EpochCache.Computed<>(Tx.run(ds, c -> {
+        return approved.get(r, kind + " " + usage + " " + modelSha256, at -> new EpochCache.Computed<>(Tx.run(ds, c -> {
             try (PreparedStatement ps = c.prepareStatement("SELECT model_card_id FROM model_cards WHERE state = 'APPROVED' AND kind = ? "
-                    + "AND model_sha256 = ? ORDER BY version DESC LIMIT 1")) {
+                    + "AND model_sha256 = ? " + uses + "ORDER BY version DESC LIMIT 1")) {
                 ps.setString(1, kind);
                 ps.setString(2, modelSha256);
                 try (ResultSet rs = ps.executeQuery()) {

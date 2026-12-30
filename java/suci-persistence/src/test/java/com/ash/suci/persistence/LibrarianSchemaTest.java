@@ -32,6 +32,7 @@ class LibrarianSchemaTest {
     static final String CARD = "ca4d0000-0000-4000-8000-0000000000a1", OTHER = "ca4d0000-0000-4000-8000-0000000000a2",
             THIRD = "ca4d0000-0000-4000-8000-0000000000a3";
     static final String CALL = "ca110000-0000-4000-8000-0000000000a1";
+    static final byte[] MASTER = com.ash.suci.core.keys.Envelope.newKey();
     static final String H1 = "1".repeat(64), H2 = "2".repeat(64), H3 = "3".repeat(64), H4 = "4".repeat(64);
 
     @BeforeAll
@@ -44,7 +45,12 @@ class LibrarianSchemaTest {
         dir.add(CallNumber.parse("cn=V,ou=S,ou=Risk,o=Bank"), NodeType.VOLUME, "V");
         dir.add(CallNumber.parse("cn=W,ou=S,ou=Risk,o=Bank"), NodeType.VOLUME, "W");
         dir.add(CallNumber.parse("cn=X,ou=S,ou=Risk,o=Bank"), NodeType.VOLUME, "X");
-        exec("INSERT INTO principals (principal_id, kind, display_name) VALUES ('u1', 'USER', 'U1'), ('u2', 'USER', 'U2')");
+        exec("INSERT INTO principals (principal_id, kind, display_name) VALUES ('u1', 'USER', 'U1'), ('u2', 'USER', 'U2'), ('svc', 'SERVICE', 'Svc'), "
+                + "('team', 'GROUP', 'Team')");
+        exec("INSERT INTO principals (principal_id, kind, display_name, sponsor) VALUES ('bot', 'AGENT', 'Bot', 'u1')");
+        // an agent given the reader role at a node holds librarian.ask through it (Fable B3, L4)
+        exec("INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) SELECT 'bot', 'reader', ltree_path, now(), 'u1' "
+                + "FROM library_nodes WHERE call_number = 'ou=Risk,o=Bank'");
         exec("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL')");
         card(CARD, "cn=V,ou=S,ou=Risk,o=Bank");
         card(OTHER, "cn=W,ou=S,ou=Risk,o=Bank");
@@ -90,11 +96,27 @@ class LibrarianSchemaTest {
     }
 
     @Test
+    void onlyAPersonAsksEvenAnAgentHoldingReader() throws SQLException {
+        assertEquals(List.of("librarian.ask"), strings("SELECT DISTINCT rp.permission FROM role_assignments a JOIN role_permissions rp ON rp.role_id = "
+                + "a.role_id WHERE a.principal_id = 'bot' AND rp.permission = 'librarian.ask'"), "the agent holds the permission through reader");
+        for (String who : List.of("bot", "svc", "team")) {
+            String sql = "INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, "
+                    + "question_key_id, search_request, result) VALUES (gen_random_uuid(), 'agent-" + who + "', '" + who + "', '" + SHELF + "', 1, now(), "
+                    + "now(), '" + H1 + "', 'ring-1/librarian-question/1', '{}', 'NO_SUPPORT')";
+            assertEquals("42501", state(sql), who);
+            assertTrue(message(sql).contains("only a person asks the Librarian"), who);
+        }
+        inRollback("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, "
+                + "question_key_id, search_request, result) VALUES (gen_random_uuid(), 'agent-person', 'u2', '" + SHELF + "', 1, now(), now(), '" + H1
+                + "', 'ring-1/librarian-question/1', '{}', 'NO_SUPPORT')");
+    }
+
+    @Test
     void anAnswerIsAppendOnlyAndOnlyItsSealedTextIsForgottenOnceWithWhy() throws SQLException {
         String id = answer("append", "ANSWERED", true, List.of(THIRD));
         String where = " WHERE answer_id = '" + id + "'";
         assertEquals("42501", state("UPDATE librarian_answers SET result = 'FAILED'" + where), "never altered");
-        assertEquals("42501", state("UPDATE librarian_answers SET question_sha256 = '" + H4 + "'" + where), "nor its hashes");
+        assertEquals("42501", state("UPDATE librarian_answers SET question_mac = '" + H4 + "'" + where), "nor its hashes");
         assertEquals("42501", state("DELETE FROM librarian_answers" + where), "never deleted");
         assertEquals("42501", state("UPDATE librarian_answers SET question_enc = '\\x0102'" + where), "sealed text is only forgotten, never rewritten");
         assertEquals("42501", state("UPDATE librarian_answers SET question_enc = NULL, response_enc = NULL, key_enc = NULL" + where), "forgetting says why");
@@ -114,10 +136,10 @@ class LibrarianSchemaTest {
 
     @Test
     void anAnsweredResultNamesItsCallItsCardAndItsHashes() throws SQLException {
-        String insert = "INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_sha256, "
+        String insert = "INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, question_key_id, "
                 + "question_enc, key_enc, search_request, result, call_id, prompt_id, prompt_version, prompt_sha256, schema_sha256, model, "
                 + "request_sha256, response_sha256, answer_sha256, model_card_id) VALUES (gen_random_uuid(), ";
-        String ok = "'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', '\\x01', '\\x02', '{}', ";
+        String ok = "'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', 'ring-1/librarian-question/1', '\\x01', '\\x02', '{}', ";
         String called = ", '" + CALL + "', 'librarian', 1, '" + H1 + "', '" + H2 + "', 'librarian-m', '" + H3 + "', '" + H4 + "', '" + H1
                 + "', 'c0de0000-0000-4000-8000-0000000000a1')";
         inRollback(insert + "'k-ok', " + ok + "'ANSWERED'" + called);
@@ -126,21 +148,21 @@ class LibrarianSchemaTest {
         assertEquals("23514", state(insert + "'k-2', " + ok + "'ANSWERED'" + called.replace("'c0de0000-0000-4000-8000-0000000000a1')", "NULL)")),
                 "under a model card");
         assertEquals("23514", state(insert + "'k-3', " + ok + "'MAYBE'" + called), "a known result");
-        assertEquals("23514", state(insert + "'k-4', 'u1', '" + SHELF + "', 1, now(), now(), 'abc', NULL, NULL, '{}', 'NO_SUPPORT'"
+        assertEquals("23514", state(insert + "'k-4', 'u1', '" + SHELF + "', 1, now(), now(), 'abc', 'ring-1/librarian-question/1', NULL, NULL, '{}', 'NO_SUPPORT'"
                 + ", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"), "a question's hash is 64 hex digits");
-        assertEquals("23514", state(insert + "'k-5', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', '\\x01', NULL, '{}', 'NO_SUPPORT'"
+        assertEquals("23514", state(insert + "'k-5', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', 'ring-1/librarian-question/1', '\\x01', NULL, '{}', 'NO_SUPPORT'"
                 + ", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"), "sealed text comes with its wrapped key");
-        assertEquals("23514", state(insert + "'k-6', 'u1', '" + SHELF + "', 0, now(), now(), '" + H1 + "', NULL, NULL, '{}', 'NO_SUPPORT'"
+        assertEquals("23514", state(insert + "'k-6', 'u1', '" + SHELF + "', 0, now(), now(), '" + H1 + "', 'ring-1/librarian-question/1', NULL, NULL, '{}', 'NO_SUPPORT'"
                 + ", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"), "a Shelf version is counted from 1");
-        inRollback(insert + "'k-7', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', '\\x01', '\\x02', '{}', 'NO_SUPPORT'"
+        inRollback(insert + "'k-7', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1 + "', 'ring-1/librarian-question/1', '\\x01', '\\x02', '{}', 'NO_SUPPORT'"
                 + ", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
         String once = answer("once", "NO_SUPPORT", false, List.of());
         assertNotNull(once);
         assertEquals("23505", state("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, "
-                + "question_sha256, search_request, result) VALUES (gen_random_uuid(), 'once', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1
-                + "', '{}', 'NO_SUPPORT')"), "one answer per asker and ask key");
-        inRollback("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_sha256, "
-                + "search_request, result) VALUES (gen_random_uuid(), 'once', 'u2', '" + SHELF + "', 1, now(), now(), '" + H1 + "', '{}', 'NO_SUPPORT')");
+                + "question_mac, question_key_id, search_request, result) VALUES (gen_random_uuid(), 'once', 'u1', '" + SHELF + "', 1, now(), now(), '" + H1
+                + "', 'ring-1/librarian-question/1', '{}', 'NO_SUPPORT')"), "one answer per asker and ask key");
+        inRollback("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, question_key_id, "
+                + "search_request, result) VALUES (gen_random_uuid(), 'once', 'u2', '" + SHELF + "', 1, now(), now(), '" + H1 + "', 'ring-1/librarian-question/1', '{}', 'NO_SUPPORT')");
         String passage = "INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + once + "', ";
         assertEquals("23514", state(passage + "0, '" + THIRD + "', 0, '" + H1 + "', true)"), "passage 1 is the first");
         assertEquals("23514", state(passage + "1, '" + THIRD + "', 0, 'nope', true)"), "a passage's hash is 64 hex digits");
@@ -212,8 +234,10 @@ class LibrarianSchemaTest {
         String both = answer("shred-both", "ANSWERED", true, List.of(OTHER, CARD));
         String unused = answer("shred-unused", "POLICY", false, List.of(CARD));
         String other = answer("shred-other", "ANSWERED", true, List.of(OTHER));
-        String hashes = "SELECT question_sha256 || response_sha256 || answer_sha256 FROM librarian_answers WHERE answer_id = '";
+        String hashes = "SELECT question_mac || response_sha256 || answer_sha256 FROM librarian_answers WHERE answer_id = '";
         String before = strings(hashes + both + "'").getFirst();
+        String vacuums = "SELECT count(*) FROM work_queue WHERE kind = 'shred-vacuum' AND payload->>'table' = 'librarian_answers'";
+        long asked = Long.parseLong(strings(vacuums).getFirst());
         try (Connection c = db.ds.getConnection()) {
             c.setAutoCommit(false);
             PgEditionKeys.eraseDerived(c, List.of(UUID.fromString(CARD)));
@@ -225,6 +249,9 @@ class LibrarianSchemaTest {
                     + id + "'"), "an answer given a passage of the card, used or not, forgets its text: " + id);
         }
         assertEquals(List.of(before), strings(hashes + both + "'"), "every hash stays");
+        assertEquals(List.of(String.valueOf(asked + 1)), strings(vacuums), "one vacuum asked for the dead row versions that still hold the text (Fable L1)");
+        assertTrue(PgShredVacuum.run(db.ds) >= 1, "and the shred vacuum answers it");
+        assertEquals(List.of("0"), strings(vacuums + " AND state = 'READY'"), "vacuumed: the dead row versions are gone");
         assertEquals(List.of("2"), strings("SELECT count(*) FROM librarian_answer_passages WHERE answer_id = '" + both + "'"), "and the passages' ids and hashes");
         assertEquals(List.of("f|f|f"), strings("SELECT (question_enc IS NULL)::text::char || '|' || (response_enc IS NULL)::text::char || '|' "
                 + "|| (key_enc IS NULL)::text::char FROM librarian_answers WHERE answer_id = '" + other + "'"), "an answer that never saw the card keeps its text");
@@ -236,18 +263,44 @@ class LibrarianSchemaTest {
         assertEquals(List.of("SHREDDED"), strings("SELECT purged FROM librarian_answers WHERE answer_id = '" + both + "'"), "a second erase changes nothing");
     }
 
+    /**
+     * The shred itself (Fable L5, as far as the store goes): a key destroyed through PgEditionKeys, as the approved key.shred change does,
+     * forgets the sealed text of an answer given a passage of its Edition in the same transaction. Leakage v8 does it again through the API.
+     */
+    @Test
+    void destroyingAnEditionsKeyForgetsTheAnswersThatQuotedIt() throws SQLException {
+        PgEditionKeys keys = new PgEditionKeys(db.ds, (provider, ref) -> new com.ash.suci.core.keys.LocalMasterKey(ref, MASTER));
+        keys.addRing("lib-ring", "LOCAL", "lib-ring.key", CallNumber.parse("o=Bank"), "setup");
+        CallNumber volume = CallNumber.parse("cn=Sealed,ou=S,ou=Risk,o=Bank");
+        new PgDirectory(db.ds).add(volume, NodeType.VOLUME, "Sealed");
+        com.ash.suci.core.keys.EditionKey key = keys.newEditionKey(volume);
+        String sealed = strings("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, signature, signing_key_id, signed_manifest, "
+                + "protection, key_id, lake_format, lake_snapshot_ref, edition_graph_uri) SELECT node_id, 1, 'v=1," + volume + "', repeat('a', 64), '\\x00', "
+                + "'sk-test', '{}', 'ENVELOPE', '" + key.keyId() + "', 'delta', 's', 'urn:dn:sealed' FROM library_nodes WHERE call_number = '" + volume
+                + "' RETURNING card_id").getFirst();
+        String id = answer("shred-real", "ANSWERED", true, List.of(sealed));
+        keys.destroy(key.keyId(), "custodian", UUID.randomUUID());
+        assertEquals(List.of("SHREDDED|t"), strings("SELECT purged || '|' || (question_enc IS NULL AND response_enc IS NULL AND key_enc IS NULL)::text::char "
+                + "FROM librarian_answers WHERE answer_id = '" + id + "'"));
+        assertEquals(List.of(H2), strings("SELECT question_mac FROM librarian_answers WHERE answer_id = '" + id + "'"), "its MAC stays");
+    }
+
     @Test
     void retentionForgetsOnlyPastTheCutoffAndNeverUnderSixMonths() throws SQLException {
         String old = answer("expire-old", "NO_SUPPORT", false, List.of(THIRD));
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             // an answer recorded long ago (inserted afresh: an answer's time is never altered)
-            st.execute("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_sha256, "
+            st.execute("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, question_key_id, "
                     + "question_enc, key_enc, search_request, result, at) VALUES ('a0000000-0000-4000-8000-0000000000e1', 'expire-ancient', 'u2', '" + SHELF
-                    + "', 1, now() - interval '500 days', now() - interval '500 days', '" + H1 + "', '\\x01', '\\x02', '{}', 'NO_SUPPORT', "
+                    + "', 1, now() - interval '500 days', now() - interval '500 days', '" + H1 + "', 'ring-1/librarian-question/1', '\\x01', '\\x02', '{}', 'NO_SUPPORT', "
                     + "now() - interval '500 days')");
             assertEquals("22023", state(c, "SELECT librarian_expire(now() - interval '100 days', 10)"), "kept at least six months");
             assertEquals("22023", state(c, "SELECT librarian_expire(now() - interval '400 days', 0)"));
+            assertEquals("22023", state(c, "SELECT librarian_expire(now() - interval '182 days', 10)"), "the edge: 182 days is too short");
+            java.sql.Savepoint edge = c.setSavepoint();
+            assertEquals(List.of("1"), strings(c, "SELECT librarian_expire(now() - interval '184 days', 10)"), "184 days is allowed");
+            c.rollback(edge);
             assertEquals(List.of("1"), strings(c, "SELECT librarian_expire(now() - interval '400 days', 10)"));
             assertEquals(List.of("EXPIRED|t"), strings(c, "SELECT purged || '|' || (question_enc IS NULL AND key_enc IS NULL)::text::char "
                     + "FROM librarian_answers WHERE answer_id = 'a0000000-0000-4000-8000-0000000000e1'"));
@@ -281,10 +334,10 @@ class LibrarianSchemaTest {
                 + "', 'c0de0000-0000-4000-8000-0000000000a1'" : "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL";
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
-            st.execute("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_sha256, "
+            st.execute("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, question_key_id, "
                     + "question_enc, key_enc, search_request, result, call_id, prompt_id, prompt_version, prompt_sha256, schema_sha256, model, request_sha256, "
                     + "response_sha256, response_enc, answer_sha256, model_card_id) VALUES ('" + id + "', '" + askKey + "', 'u1', '" + SHELF + "', 1, now(), "
-                    + "now(), '" + H2 + "', '\\x01', '\\x02', '{\"modes\":[\"words\",\"meaning\",\"concepts\"],\"limit\":12}', '" + result + "', " + called + ")");
+                    + "now(), '" + H2 + "', 'ring-1/librarian-question/1', '\\x01', '\\x02', '{\"modes\":[\"words\",\"meaning\",\"concepts\"],\"limit\":12}', '" + result + "', " + called + ")");
             for (int i = 0; i < cards.size(); i++) {
                 st.execute("INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + id + "', " + (i + 1)
                         + ", '" + cards.get(i) + "', " + i + ", '" + H3 + "', " + !"POLICY".equals(result) + ")");

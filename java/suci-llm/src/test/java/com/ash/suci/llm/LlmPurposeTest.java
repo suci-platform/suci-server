@@ -176,6 +176,22 @@ class LlmPurposeTest {
         assertFalse(Payloads.budget("{\"node\":\"o=Bank\",\"period\":\"DAY\",\"maxTokens\":1000}").json().contains("purpose"));
     }
 
+    /**
+     * The bytes an EXTRACT payload had before S14 (Fable L2): canonical JSON and SHA-256 as the s13-batch code writes them (sorted keys, no
+     * spaces, nulls kept). A proposal made before the purpose existed must still read, and approve, against the same hash.
+     */
+    @Test
+    void anExtractPayloadKeepsItsPreS14Bytes() {
+        String policy = "{\"enabled\":true,\"locked\":false,\"maxResidency\":\"bank-cloud\",\"node\":\"ou=Risk,o=Bank\",\"queueAfterPublish\":false}";
+        String json = Payloads.policy("{\"node\":\"ou=Risk,o=Bank\",\"enabled\":true,\"maxResidency\":\"bank-cloud\"}").json();
+        assertEquals(policy, json);
+        assertEquals("b1adadfff9940921e9d3f2b82ebc3fe676778b5fb15ef3be3526d9fc68a45133", Hashes.sha256(json));
+        String budget = "{\"currency\":null,\"maxCost\":null,\"maxTokens\":1000,\"node\":\"o=Bank\",\"period\":\"DAY\",\"remove\":false}";
+        String b = Payloads.budget("{\"node\":\"o=Bank\",\"period\":\"DAY\",\"maxTokens\":1000}").json();
+        assertEquals(budget, b);
+        assertEquals("a07d3c1310567b16520f9be6fa372337c0aac3fb3531dcc1b5266826a449682f", Hashes.sha256(b));
+    }
+
     @Test
     void anAnswerRequestNumbersItsPassagesAndNeverPrintsThem() {
         CallNumber at = CallNumber.parse("o=Bank");
