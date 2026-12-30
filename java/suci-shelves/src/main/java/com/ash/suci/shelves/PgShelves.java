@@ -231,6 +231,11 @@ public final class PgShelves {
     /** Makes a Shelf or a Study Table, owned by the caller. A rule writes a PENDING version and its backfill in the same transaction. */
     public ShelfView create(Viewer v, Draft d) {
         return write(v, "shelf.create", null, c -> {
+            if (d.rule() != null) {
+                // first, before the shelves row's key-share lock on its home: a node move holds the roots' lock exclusive and then waits
+                // for that row, so taking the lock after the insert would deadlock against a moving Wing
+                rootsShared(c);
+            }
             if (v.holdsNothing()) {
                 throw ShelfException.forbidden("This agent has nobody answerable for it, so it may make nothing.");
             }
@@ -501,10 +506,11 @@ public final class PgShelves {
     /**
      * Shares a Shelf. Applied at once only for its owner's VIEW share of a Study Table, to a person who reads its home Wing; otherwise nothing is
      * written and the reason is returned, for the caller to file as the maker-checker kind {@code shelf.share} and apply with
-     * {@link #applyShare} when it is approved. Agents never share.
+     * {@link #applyShare} when it is approved; that call is audited {@code shelf.share.propose}. Agents never share.
      */
     public ShareOutcome share(Viewer v, UUID id, Grantee grantee, String role) {
-        return write(v, "shelf.share", id.toString(), c -> {
+        // a share left for maker-checker writes nothing: its line is the proposal's own action, never a share ALLOWED
+        return write(v, "shelf.share", (ShareOutcome out) -> out.direct() ? "shelf.share" : "shelf.share.propose", id.toString(), c -> {
             if (v.agent()) {
                 throw ShelfException.forbidden("An agent may not share a Shelf.");
             }
@@ -577,6 +583,7 @@ public final class PgShelves {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
+                ShelfVersions.lockShelf(c, id);       // the Shelf before its versions, as every writer
                 boolean due;
                 try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM shelf_versions v JOIN shelves s USING (shelf_id) WHERE v.shelf_id = ? "
                         + "AND s.kind = 'STUDY_TABLE' AND v.tx_to IS NULL AND v.state IN ('ACTIVE', 'PENDING') AND v.expires_at <= now() FOR UPDATE OF v")) {
@@ -706,10 +713,17 @@ public final class PgShelves {
      */
     public UUID applyMove(Connection c, UUID id, CallNumber home, String proposer, UUID changeId) throws SQLException {
         Shelf s = shelf(c, id);
+        if (s != null) {
+            ShelfVersions.lockShelf(c, id);
+        }
         if (s == null || !live(c, id)) {
             throw new IllegalStateException("There is no shelf " + id + ".");
         }
         Version cur = current(c, id);
+        if (cur.rule() != null) {
+            // before the shelves and shelf_members inserts take key-share locks on the home and the member nodes (see create)
+            rootsShared(c);
+        }
         UUID homeId;
         try (PreparedStatement ps = c.prepareStatement("SELECT node_id FROM library_nodes WHERE ltree_path = ?::ltree AND node_type IN ('LIBRARY', 'WING')")) {
             ps.setString(1, home.ltree());
@@ -781,7 +795,11 @@ public final class PgShelves {
      * it do. An expired or retired Shelf is seen by nobody now.
      */
     private boolean visibleNow(Connection c, Viewer v, Shelf s) throws SQLException {
-        if (v.holdsNothing() || !live(c, s.id())) {
+        if (v.holdsNothing()) {
+            return false;
+        }
+        if (!live(c, s.id())) {
+            share(c, s.id(), v.principal());       // the reads of a live hidden Shelf and of a missing id: "was once a Shelf" takes no fewer steps
             return false;
         }
         if (s.kind().equals("SHELF") && s.home() != null && v.read().covers(s.home())) {
@@ -801,7 +819,15 @@ public final class PgShelves {
      */
     private Shelf visibleAt(Connection c, Viewer v, UUID id, Instant knownAt) throws SQLException {
         Shelf s = shelf(c, id);
-        if (s == null || v.holdsNothing()) {
+        if (v.holdsNothing()) {
+            throw ShelfException.noShelf(id);
+        }
+        if (s == null) {
+            // the same reads as for a live Shelf the viewer cannot see (live, then visibleNow's live and share), so a missing id answers
+            // members, resolve and every shelf= door in the same steps as a hidden one
+            live(c, id);
+            live(c, id);
+            share(c, id, v.principal());
             throw ShelfException.noShelf(id);
         }
         if (live(c, id)) {
@@ -812,6 +838,9 @@ public final class PgShelves {
         }
         boolean keeps = (!v.agent() && s.owner().equals(v.principal())) || (v.auditor() && !v.agent());
         if (!keeps || !knownAt.isBefore(Instant.now())) {
+            // the remaining reads of a missing id (live, share), so a retired or expired Shelf answers in the same steps
+            live(c, id);
+            share(c, id, v.principal());
             throw ShelfException.noShelf(id);
         }
         return s;
@@ -1133,6 +1162,9 @@ public final class PgShelves {
             ps.setString(9, by);
             ps.executeUpdate();
         }
+        // shared with every other rule, exclusive against a node move (PgStacks.move): the paths read below are the ones a move running now
+        // leaves, or the move sees these rows and moves them
+        rootsShared(c);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_rule_roots (shelf_id, version, root_node_id, root_path) "
                 + "SELECT ?, ?, node_id, ltree_path FROM library_nodes WHERE node_id = ANY (?::uuid[])")) {
             ps.setObject(1, id);
@@ -1156,6 +1188,16 @@ public final class PgShelves {
         }
     }
 
+    /**
+     * The rule roots' lock, shared (PgStacks.move takes it exclusive before it changes a path). Taken before the transaction takes any
+     * key-share lock on a library_nodes row; taking it again later in the same transaction is harmless.
+     */
+    private static void rootsShared(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock_shared(hashtext('suci.shelf-roots'))")) {
+            ps.execute();
+        }
+    }
+
     static int nextVersion(Connection c, UUID id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(max(version), 0) + 1 FROM shelf_versions WHERE shelf_id = ?")) {
             ps.setObject(1, id);
@@ -1168,6 +1210,7 @@ public final class PgShelves {
 
     /** Closes every open version (abandoning a backfill) and every share. */
     private static void close(Connection c, UUID id) throws SQLException {
+        ShelfVersions.lockShelf(c, id);
         ShelfVersions.abandon(c, id);
         try (PreparedStatement ps = c.prepareStatement("UPDATE shelf_versions SET tx_to = now() WHERE shelf_id = ? AND tx_to IS NULL AND state IN ('ACTIVE', 'PENDING')")) {
             ps.setObject(1, id);
@@ -1226,6 +1269,7 @@ public final class PgShelves {
     }
 
     private static void etag(Connection c, UUID id, String ifMatch) throws SQLException {
+        ShelfVersions.lockShelf(c, id);
         try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM shelf_versions WHERE shelf_id = ? AND tx_to IS NULL FOR UPDATE")) {
             ps.setObject(1, id);
             ps.executeQuery().close();
@@ -1277,12 +1321,12 @@ public final class PgShelves {
     // ---- transactions and the audit line -----------------------------------------------------------------------------------------------
 
     @FunctionalInterface
-    private interface Work<T> {
+    interface Work<T> {
         T run(Connection c) throws SQLException;
     }
 
     @FunctionalInterface
-    private interface After<T, R> {
+    interface After<T, R> {
         R run(Connection c, T done) throws SQLException;
     }
 
@@ -1317,9 +1361,19 @@ public final class PgShelves {
     }
 
     /** A change and its ALLOWED audit line in one transaction; {@code then} builds the answer after it commits. */
-    private <T, R> R write(Viewer v, String action, String target, Work<T> w, After<T, R> then) {
+    <T, R> R write(Viewer v, String action, String target, Work<T> w, After<T, R> then) {
+        return write(v, action, done -> action, target, w, then);
+    }
+
+    /**
+     * As above, the ALLOWED line's action chosen from what the change returned ({@code refusedAction} for a refusal, when nothing was
+     * returned). Once the change has committed with its ALLOWED line, a failure building the answer writes no second line: the change
+     * happened, and its one line says so.
+     */
+    <T, R> R write(Viewer v, String refusedAction, java.util.function.Function<T, String> action, String target, Work<T> w, After<T, R> then) {
         T done;
         String t = target;
+        boolean committed = false;
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -1327,8 +1381,9 @@ public final class PgShelves {
                 if (t == null && done instanceof UUID u) {
                     t = u.toString();
                 }
-                audit(c, v.principal(), v.onBehalfOf(), action, t, "ALLOWED", null);
+                audit(c, v.principal(), v.onBehalfOf(), action.apply(done), t, "ALLOWED", null);
                 c.commit();
+                committed = true;
             } catch (SQLException e) {
                 c.rollback();
                 throw translate(e);
@@ -1340,20 +1395,27 @@ public final class PgShelves {
             }
             return then.run(c, done);
         } catch (ShelfException e) {
-            refused(v, action, t, e);
+            if (!committed) {
+                refused(v, refusedAction, t, e);
+            }
             throw e;
         } catch (SQLException | RuntimeException e) {
-            failed(v, action, t);
+            if (!committed) {
+                failed(v, refusedAction, t);
+            }
             throw e instanceof RuntimeException r ? r : new IllegalStateException("the shelf could not be written", e);
         }
     }
 
     /** A schema refusal (a CHECK or a trigger) as one sentence. */
-    private static RuntimeException translate(SQLException e) {
+    static RuntimeException translate(SQLException e) {
         String state = e.getSQLState();
         String msg = Objects.toString(e.getMessage(), "");
         if (("23514".equals(state) || "23505".equals(state)) && msg.contains("suci: ")) {
-            String s = msg.substring(msg.indexOf("suci: ") + 6).lines().findFirst().orElse("");
+            String s = msg.substring(msg.indexOf("suci: ") + 6).lines().findFirst().orElse("").strip();
+            if (s.isEmpty()) {
+                return ShelfException.invalid("The shelf breaks a rule of the schema.");
+            }
             return ShelfException.invalid(Character.toUpperCase(s.charAt(0)) + s.substring(1) + (s.endsWith(".") ? "" : "."));
         }
         if ("23505".equals(state)) {

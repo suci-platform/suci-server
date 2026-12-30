@@ -21,6 +21,8 @@ import javax.sql.DataSource;
  * on only while both are still this claim's. A node whose claim ran out and was taken over writes nothing more.</li>
  * <li><b>Resumable.</b> Each batch is one transaction that records the matches of {@code card_no} in (cursor, cursor + {@value #BATCH}] and
  * advances the cursor; a crash resumes from the cursor, and a batch run twice records nothing twice.</li>
+ * <li><b>One lock order.</b> A batch locks its work row, then the Shelf ({@link ShelfVersions#lockShelf}), then its backfill row, the order
+ * every writer of a Shelf's versions keeps, so a rule change or a rename never deadlocks with a batch.</li>
  * <li><b>Switched once.</b> The last batch closes the old version and makes the new one ACTIVE in its own transaction ({@link
  * ShelfVersions#activate}), so readers see the old rule until then and never a half-built one. A version no longer PENDING (the rule changed
  * again, the Shelf was retired) ends the work with nothing switched.</li>
@@ -36,7 +38,7 @@ public final class ShelfBackfill {
     public static final int BATCH = 5_000;
     /** Backfills running at once in the installation (S13 §2 caps). */
     public static final int MAX_RUNNING = 2;
-    /** Claims of one piece of work before it is given up as FAILED. */
+    /** Claims in a row that committed no batch before the work is given up as FAILED. */
     static final int MAX_ATTEMPTS = 10;
 
     /** A claimed backfill. */
@@ -174,6 +176,9 @@ public final class ShelfBackfill {
                     }
                 }
             }
+            // the Shelf before its backfill row, as every writer of its versions takes them (ShelfVersions): a rule change or a rename running at
+            // the same time waits for this batch, or this batch for it, and neither holds what the other wants
+            ShelfVersions.lockShelf(c, claim.shelf());
             long cursor, upper;
             try (PreparedStatement ps = c.prepareStatement("SELECT cursor_card_no, upper_card_no, state, fencing FROM shelf_backfills WHERE shelf_id = ? "
                     + "AND version = ? FOR UPDATE")) {
@@ -208,7 +213,8 @@ public final class ShelfBackfill {
                 }
             }
             if (to < upper) {
-                try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET claim_expires = now() + make_interval(secs => ?) WHERE work_id = ?")) {
+                // progress: the attempts count claims that got nowhere, so a long backfill survives any number of node restarts
+                try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET claim_expires = now() + make_interval(secs => ?), attempts = 0 WHERE work_id = ?")) {
                     ps.setDouble(1, ttl.toMillis() / 1000.0);
                     ps.setLong(2, claim.workId());
                     ps.executeUpdate();

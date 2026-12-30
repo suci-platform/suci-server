@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * variables to its working folder (the node's run folder) for the tests, and never prints a request.
  *
  * <p>{@code --fake-mode}: {@code ok}; {@code never-healthy} (503 for ever); {@code exit-on-load} (ends at once); {@code bad-warmup} (answers
- * text that is not JSON); {@code die-after-N} (ends at the N+1st completion, before answering it).
+ * text that is not JSON); {@code die-after-N} (ends at the N+1st completion, before answering it); {@code exit-after-warmup} (answers the
+ * warm-up, then ends).
  */
 public final class FakeLlamaServer {
 
@@ -78,6 +79,9 @@ public final class FakeLlamaServer {
             String json = "{\"choices\":[{\"message\":{\"content\":" + quote(content) + "},\"finish_reason\":\"stop\"}],"
                     + "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5},\"system_fingerprint\":\"b13368-fake\"}";
             reply(x, 200, json);
+            if (m.equals("exit-after-warmup") && body.contains("\"warmup\"")) {
+                Runtime.getRuntime().halt(4);                       // a good warm-up answer, then gone
+            }
         });
         s.start();
     }

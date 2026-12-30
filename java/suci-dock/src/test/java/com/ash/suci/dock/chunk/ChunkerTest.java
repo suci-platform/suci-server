@@ -34,6 +34,19 @@ class ChunkerTest {
     }
 
     @Test
+    void aThreeLetterCodeIsTheTwoLetterOneWhenThereIsOne() {
+        assertEquals("en", Chunker.language("---\nlang: eng\n---\nText.\n"), "ISO 639-2 eng is en, so the English language check applies");
+        assertEquals("fr", Chunker.language("---\nlang: fra\n---\n"));
+        assertEquals("fr", Chunker.language("---\nlang: fre\n---\n"), "the bibliographic code too");
+        assertEquals("de", Chunker.language("---\nlanguage: GER-DE\n---\n"));
+        assertEquals("fil", Chunker.language("---\nlang: fil\n---\n"), "no two-letter code: kept as it is");
+        assertEquals("und", Chunker.language("---\nlang: und\n---\n"));
+        assertEquals("yi", Chunker.language("---\nlang: yid\n---\n"), "the current code, never the old ji");
+        assertEquals("he", Chunker.language("---\nlang: heb\n---\n"));
+        assertEquals("id", Chunker.language("---\nlang: ind\n---\n"));
+    }
+
+    @Test
     void paragraphsArePackedToTheTarget() {
         List<Chunk> c = check((words(60) + "\n\n").repeat(7));
         assertEquals(List.of(180, 180, 60), c.stream().map(Chunk::words).toList());

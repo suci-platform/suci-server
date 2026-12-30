@@ -327,6 +327,107 @@ class PgShelvesTest {
         assertEquals(ShelfException.Kind.NOT_FOUND, refused(() -> shelves.list(rita(), null, SECRET, null, 10)).kind());
     }
 
+    /** Counts the statements prepared on its connections: the steps a call takes, without timing it. */
+    static final class Counting {
+        final java.util.concurrent.atomic.AtomicInteger statements = new java.util.concurrent.atomic.AtomicInteger();
+
+        javax.sql.DataSource wrap(javax.sql.DataSource ds) {
+            ClassLoader loader = PgShelvesTest.class.getClassLoader();
+            return (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] {javax.sql.DataSource.class}, (p, m, a) -> {
+                Object out = call(m, ds, a);
+                if (!m.getName().equals("getConnection")) {
+                    return out;
+                }
+                Connection c = (Connection) out;
+                return java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] {Connection.class}, (p2, m2, a2) -> {
+                    if (m2.getName().equals("prepareStatement")) {
+                        statements.incrementAndGet();
+                    }
+                    return call(m2, c, a2);
+                });
+            });
+        }
+
+        static Object call(java.lang.reflect.Method m, Object target, Object[] args) throws Throwable {
+            try {
+                return m.invoke(target, args);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }
+
+        int steps(Runnable r) {
+            int before = statements.get();
+            assertThrows(ShelfException.class, r::run);
+            return statements.get() - before;
+        }
+    }
+
+    @Test
+    void aMissingIdTakesTheStepsOfAHiddenOneOnMembersAndResolve() {
+        UUID hidden = shelf(cara(), "SHELF", RISK, "STATIC", null), missing = UUID.randomUUID();
+        Counting n = new Counting();
+        PgShelves counted = new PgShelves(n.wrap(db.ds), "test", TypeExpander.NONE);
+        Instant now = Instant.now();
+        assertEquals(n.steps(() -> counted.members(olga(), hidden, null, null, null, 10)), n.steps(() -> counted.members(olga(), missing, null, null, null, 10)),
+                "members: the same reads for a hidden Shelf and a missing one");
+        assertEquals(n.steps(() -> counted.resolve(olga(), hidden, now, now)), n.steps(() -> counted.resolve(olga(), missing, now, now)),
+                "resolve (Tier C, facts, graph and search shelf=): the same reads");
+        assertEquals(n.steps(() -> counted.get(olga(), hidden)), n.steps(() -> counted.get(olga(), missing)), "get, as before");
+        assertEquals(refused(() -> shelves.resolve(olga(), hidden, now, now)).getMessage().replace(hidden.toString(), "X"),
+                refused(() -> shelves.resolve(olga(), missing, now, now)).getMessage().replace(missing.toString(), "X"));
+        // a retired Shelf the reader may not see: "was once a Shelf" takes the steps of "never was"
+        UUID retired = shelf(cara(), "SHELF", RISK, "STATIC", null);
+        shelves.retire(cara(), retired);
+        assertEquals(n.steps(() -> counted.members(olga(), retired, null, null, null, 10)), n.steps(() -> counted.members(olga(), missing, null, null, null, 10)),
+                "members: the same reads for a retired hidden Shelf and a missing one");
+        assertEquals(n.steps(() -> counted.resolve(olga(), retired, now, now)), n.steps(() -> counted.resolve(olga(), missing, now, now)),
+                "resolve: the same reads for a retired hidden Shelf");
+        assertEquals(n.steps(() -> counted.get(olga(), retired)), n.steps(() -> counted.get(olga(), missing)), "get: the same reads for a retired hidden Shelf");
+    }
+
+    @Test
+    void aPastValidAtAnswersOnAShelfMadeNowAndAPastKnownAtDoesNot() throws SQLException {
+        UUID id = shelf(cara(), "SHELF", RISK, "STATIC", null);
+        shelves.addMembers(cara(), id, List.of(new PgShelves.MemberSpec(B, "INCLUDE", null)));
+        assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND valid_from = '-infinity'"), "transaction time only");
+        assertEquals(1, w.count("SELECT count(*) FROM shelf_members WHERE shelf_id = '" + id + "' AND valid_from = '-infinity'"));
+        Instant past = Instant.now().minusSeconds(86_400), now = Instant.now();
+        assertNotNull(shelves.members(rita(), id, past, now, null, 10), "a past valid time, known now: the Shelf answers");
+        assertEquals(id, shelves.resolve(rita(), id, past, now).shelfId());
+        assertEquals(ShelfException.Kind.NOT_FOUND, refused(() -> shelves.members(rita(), id, now, past, null, 10)).kind(), "as known before it was made");
+        assertEquals(ShelfException.Kind.NOT_FOUND, refused(() -> shelves.resolve(rita(), id, now, past)).kind());
+    }
+
+    @Test
+    void aShareLeftForApprovalIsAuditedAsAProposal() throws SQLException {
+        PgShelves.ShelfView t = shelves.create(rita(), new PgShelves.Draft("STUDY_TABLE", RISK, "proposed", null, null, null, null));
+        assertFalse(shelves.share(rita(), t.id(), new PgShelves.Grantee("cara", "USER", cara().read()), "EDIT").direct());
+        String target = "' AND target = '" + t.id() + "'";
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.share.propose' AND outcome = 'ALLOWED" + target));
+        assertEquals(0, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.share" + target), "nothing was shared");
+        assertTrue(shelves.share(rita(), t.id(), new PgShelves.Grantee("cara", "USER", cara().read()), "VIEW").direct());
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.share' AND outcome = 'ALLOWED" + target));
+    }
+
+    @Test
+    void aSchemaRefusalWithNoSentenceIsStillOneSentence() {
+        RuntimeException e = PgShelves.translate(new SQLException("ERROR: suci: ", "23514"));
+        assertEquals("The shelf breaks a rule of the schema.", e.getMessage());
+        assertEquals("A Shelf's home is a Library or a Wing.",
+                PgShelves.translate(new SQLException("ERROR: suci: a Shelf's home is a Library or a Wing\n  Where: PL/pgSQL", "23514")).getMessage());
+    }
+
+    @Test
+    void aFailureAfterTheCommitWritesNoSecondAuditLine() throws SQLException {
+        String target = "t-" + UUID.randomUUID();
+        assertThrows(IllegalStateException.class, () -> shelves.<String, String>write(cara(), "shelf.test", target, c -> target, (c, done) -> {
+            throw new IllegalStateException("the answer could not be built");
+        }));
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.test' AND target = '" + target + "'"), "the change happened: one line");
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.test' AND target = '" + target + "' AND outcome = 'ALLOWED'"));
+    }
+
     @Test
     void everyCallIsAudited() throws SQLException {
         UUID id = shelf(cara(), "SHELF", RISK, "STATIC", null);

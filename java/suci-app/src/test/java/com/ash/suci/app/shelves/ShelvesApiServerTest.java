@@ -88,7 +88,7 @@ class ShelvesApiServerTest {
             dir.add(CREDIT.child("cn", "A"), NodeType.VOLUME, "A");
             PgAccessControl ac = new PgAccessControl(ds);
             Instant before = Instant.now().minusSeconds(60);
-            for (String[] p : List.of(new String[] {"cara", "curator"}, new String[] {"cleo", "curator"}, new String[] {"rita", "reader"},
+            for (String[] p : List.of(new String[] {"cara", "curator"}, new String[] {"cleo", "curator"}, new String[] {"kurt", "curator"}, new String[] {"rita", "reader"},
                     new String[] {"rolf", "reader"})) {
                 ac.addPrincipal(p[0], PrincipalKind.USER, p[0]);
                 ac.assignRole(p[0], p[1], BANK, before, "setup");
@@ -103,6 +103,9 @@ class ShelvesApiServerTest {
                 ac.grant(new AclEntry(null, BANK, who, who.startsWith("c") ? Permission.CURATE : Permission.READ, Effect.ALLOW, before, null, "setup",
                         "test"));
             }
+            // kurt holds shelf.share and shelf.create across the Bank but curates Risk only
+            ac.grant(new AclEntry(null, BANK, "kurt", Permission.READ, Effect.ALLOW, before, null, "setup", "test"));
+            ac.grant(new AclEntry(null, RISK, "kurt", Permission.CURATE, Effect.ALLOW, before, null, "setup", "test"));
         }
         testHome = Files.createTempDirectory("suci-shelfapi-home");
         registry.add("suci.node.id", () -> "shelfapi-1");
@@ -230,6 +233,24 @@ class ShelvesApiServerTest {
         assertEquals(404, call("rita", get(t), null).status());
         assertEquals("0", sql("SELECT count(*) FROM audit_log WHERE action LIKE 'shelf.%' AND outcome NOT IN ('ALLOWED','DENIED','FAILED')"));
         assertTrue(!"0".equals(sql("SELECT count(*) FROM audit_log WHERE action = 'shelf.publish' AND outcome = 'ALLOWED'")));
+    }
+
+    @Test
+    void anApproverWhoCouldNotMakeTheShelfAtItsNewHomeIsRefusedAtApply() throws Exception {
+        Answer made = call("cara", post("/api/v1/shelves"), "{\"home\":\"ou=Risk,o=Bank\",\"name\":\"Stays\"}");
+        assertEquals(201, made.status(), made.body().toString());
+        String id = made.body().get("id").asText();
+        Answer move = call("cara", post("/api/v1/shelves/" + id + "/proposals"), "{\"action\":\"rehome\",\"home\":\"ou=Ops,o=Bank\",\"reason\":\"it belongs to Ops\"}");
+        assertEquals(202, move.status(), move.body().toString());
+        String change = move.body().get("changeId").asText();
+        // kurt may decide it (shelf.share over Ops) but holds no content.curate at Ops: ShelfMoveChange.apply refuses with its sentence
+        String sentence = "Approving this needs shelf.create and content.curate at ou=Ops,o=Bank.";
+        String answer = approve("kurt", change);
+        assertTrue(answer.startsWith("409 "), answer);
+        assertEquals("FAILED", sql("SELECT state FROM admin_changes WHERE change_id = '" + change + "'"));
+        assertEquals(sentence, sql("SELECT failure FROM admin_changes WHERE change_id = '" + change + "'"));
+        assertEquals("ou=Risk,o=Bank", call("cara", get("/api/v1/shelves/" + id), null).body().get("home").asText(), "the Shelf keeps its home");
+        assertEquals("0", sql("SELECT count(*) FROM shelves WHERE replaces = '" + id + "'"), "nothing was moved");
     }
 
     /** MCP is a servlet of its own, so it is called on the real port. */

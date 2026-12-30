@@ -205,6 +205,106 @@ class ShelfBackfillTest {
     }
 
     @Test
+    void aRenameCommittedWhileTheLastBatchWaitsStillSwitches() throws Exception {
+        UUID id = dynamic(POLICY);
+        ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "n1");
+        ShelfBackfill.Claim k = b.claim(TTL).orElseThrow();
+        assertEquals(id, k.shelf());
+        RuleSql.Compiled rule = b.compile(k);
+        java.util.concurrent.CompletableFuture<?> renamed;
+        java.util.concurrent.CompletableFuture<ShelfBackfill.Outcome> last;
+        try (java.sql.Connection gate = db.ds.getConnection()) {
+            gate.setAutoCommit(false);
+            // the Shelf's lock held here: PgShelves.update and the last batch must both queue behind it (update first), or this never sees two waiting
+            ShelfVersions.lockShelf(gate, id);
+            renamed = java.util.concurrent.CompletableFuture.runAsync(() -> shelves.update(cara(), id, "Renamed", null, null, null));
+            untilWaiting(1, "PgShelves.update never waited for the Shelf's lock");
+            last = java.util.concurrent.CompletableFuture.supplyAsync(() -> b.batch(k, rule, TTL));
+            untilWaiting(2, "the last batch never waited for the Shelf's lock");
+            gate.commit();
+        }
+        renamed.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(ShelfBackfill.Outcome.ACTIVE, last.get(30, java.util.concurrent.TimeUnit.SECONDS), "the batch reads the renamed rows, not none");
+        assertEquals("ACTIVE", state(id));
+        assertEquals("Renamed", shelves.get(cara(), id).name());
+        assertEquals(0, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL"), "nothing stranded");
+        assertEquals(1, w.count("SELECT count(*) FROM shelf_backfills WHERE shelf_id = '" + id + "' AND state = 'DONE'"));
+    }
+
+    @Test
+    void aRuleChangedWhileTheLastBatchRunsNeverDeadlocksNorStrands() throws Exception {
+        for (int i = 0; i < 50; i++) {
+            drain();
+            boolean ruleFirst = i % 2 == 0;
+            UUID id = dynamic(POLICY);
+            ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "n1");
+            ShelfBackfill.Claim k = b.claim(TTL).orElseThrow();
+            assertEquals(id, k.shelf());
+            RuleSql.Compiled rule = b.compile(k);
+            java.util.concurrent.CompletableFuture<?> changed;
+            java.util.concurrent.CompletableFuture<ShelfBackfill.Outcome> last;
+            try (java.sql.Connection gate = db.ds.getConnection()) {
+                gate.setAutoCommit(false);
+                ShelfVersions.lockShelf(gate, id);
+                if (ruleFirst) {
+                    changed = java.util.concurrent.CompletableFuture.runAsync(() -> shelves.changeRule(cara(), id, "DYNAMIC", MEMO, null));
+                    untilWaiting(1, "changeRule never waited for the Shelf's lock");
+                    last = java.util.concurrent.CompletableFuture.supplyAsync(() -> b.batch(k, rule, TTL));
+                } else {
+                    last = java.util.concurrent.CompletableFuture.supplyAsync(() -> b.batch(k, rule, TTL));
+                    untilWaiting(1, "the last batch never waited for the Shelf's lock");
+                    changed = java.util.concurrent.CompletableFuture.runAsync(() -> shelves.changeRule(cara(), id, "DYNAMIC", MEMO, null));
+                }
+                untilWaiting(2, "the rule change and the batch never both waited for the Shelf's lock");
+                gate.commit();
+            }
+            String order = (ruleFirst ? "rule change first" : "batch first") + ", run " + i;
+            ShelfBackfill.Outcome out;
+            try {
+                changed.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                out = last.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw new AssertionError("the rule change or the batch failed (" + sqlState(e) + "): " + order, e);
+            }
+            String v1 = "' AND version = " + k.version();
+            if (out == ShelfBackfill.Outcome.ACTIVE) {
+                assertEquals(1, w.count("SELECT count(*) FROM shelf_backfills WHERE shelf_id = '" + id + v1 + " AND state = 'DONE'"), "switched: " + order);
+                assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + v1 + " AND state = 'ACTIVE' AND tx_to IS NULL"),
+                        "the old rule answers until the new one switches: " + order);
+            } else {
+                assertEquals(ShelfBackfill.Outcome.ABANDONED, out, order);
+                assertEquals(1, w.count("SELECT count(*) FROM shelf_backfills WHERE shelf_id = '" + id + v1 + " AND state = 'ABANDONED'"), "abandoned: " + order);
+                assertEquals(0, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + v1 + " AND state IN ('ACTIVE', 'PENDING') AND tx_to IS NULL"),
+                        "the abandoned version is open nowhere: " + order);
+            }
+            assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND version > " + k.version()
+                    + " AND state = 'PENDING' AND tx_to IS NULL"), "the new rule waits for its own backfill: " + order);
+            assertEquals(0, w.count("SELECT count(*) FROM shelf_backfills WHERE shelf_id = '" + id + v1 + " AND state = 'RUNNING'"), "nothing stranded: " + order);
+        }
+    }
+
+    /** Waits until {@code n} backends of this database wait for a lock. */
+    static void untilWaiting(int n, String never) throws Exception {
+        for (int i = 0; i < 400; i++) {
+            if (w.count("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") >= n) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError(never);
+    }
+
+    /** The SQLState under a failure, or "no SQLState". */
+    static String sqlState(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException q && q.getSQLState() != null) {
+                return q.getSQLState();
+            }
+        }
+        return "no SQLState";
+    }
+
+    @Test
     void theDockIsSeenWaiting() throws SQLException {
         ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "n1");
         assertEquals(false, b.dockWaiting());

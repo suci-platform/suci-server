@@ -74,6 +74,16 @@ public record BundledSettings(Path modelsDir, Path home, String nodeId, String r
         return home.resolve("run");
     }
 
+    /** This node's child's process id and command, under {@code run/}: the node id in its name, as {@link #keyFile()}. */
+    Path pidFile() {
+        return runDir().resolve(Child.fileName(nodeId, "pid"));
+    }
+
+    /** This node's child's key, under {@code run/}. */
+    Path keyFile() {
+        return runDir().resolve(Child.fileName(nodeId, "key"));
+    }
+
     Path logFile() {
         return home.resolve("logs").resolve("llm-bundled.log");
     }

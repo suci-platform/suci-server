@@ -79,6 +79,8 @@ public final class EmbedLanes implements AutoCloseable {
             throw new Embedder.Unavailable("the query was interrupted while it waited for the embedder", e);
         } catch (ExecutionException e) {
             throw unwrap(e);
+        } catch (java.util.concurrent.CancellationException e) {
+            throw new Embedder.Unavailable("the embedder is closed", e);
         }
     }
 
@@ -99,7 +101,7 @@ public final class EmbedLanes implements AutoCloseable {
             throw new Embedder.Unavailable("the passages were interrupted while they waited for the embedder", e);
         } catch (ExecutionException e) {
             throw unwrap(e);
-        } catch (java.util.concurrent.RejectedExecutionException e) {
+        } catch (java.util.concurrent.RejectedExecutionException | java.util.concurrent.CancellationException e) {
             throw new Embedder.Unavailable("the embedder is closed", e);
         } finally {
             for (Future<T> f : fs) {
@@ -124,9 +126,36 @@ public final class EmbedLanes implements AutoCloseable {
         };
     }
 
+    /** {@link #close(Duration)} with 30 s to wait. */
     @Override
     public void close() {
-        queries.shutdownNow();
-        passages.shutdownNow();
+        close(Duration.ofSeconds(30));
+    }
+
+    /**
+     * Stops both lanes: no new work, the work still queued cancelled (its waiters get Unavailable), then waits, at most {@code wait} for both
+     * together, for the work already running to end. True when both lanes have ended, so no thread is inside the model any more; false when
+     * one is still running (a model call cannot be interrupted, only waited for).
+     */
+    public boolean close(Duration wait) {
+        long deadline = System.nanoTime() + wait.toNanos();
+        for (ExecutorService pool : List.of(queries, passages)) {
+            for (Runnable dropped : pool.shutdownNow()) {
+                if (dropped instanceof Future<?> f) {
+                    f.cancel(false);
+                }
+            }
+        }
+        try {
+            for (ExecutorService pool : List.of(queries, passages)) {
+                if (!pool.awaitTermination(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return queries.isTerminated() && passages.isTerminated();
+        }
     }
 }

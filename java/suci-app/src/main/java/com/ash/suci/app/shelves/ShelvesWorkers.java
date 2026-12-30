@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
  * holds up no other scheduled work; it pauses between batches while the Dock has steps waiting, so it runs below the Dock. The installation
  * runs at most {@link ShelfBackfill#MAX_RUNNING} at once.</li>
  * <li><b>Study Table expiry</b>: the queued {@code shelf.expire} rows that are due, and a sweep beside them.</li>
+ * <li><b>Recompiles tried again</b>: the {@code shelf.recompile} rows a failed ontology recompile left.</li>
  * </ul>
  *
  * Nothing here logs a match count or a backfill's progress.
@@ -111,6 +112,15 @@ public class ShelvesWorkers implements DisposableBean {
             expiry.runDue(100, EXPIRE_CLAIM);
         } catch (RuntimeException e) {
             LOG.warn("Shelves: the Study Table expiry failed and will run again: {}", e.getMessage());
+        }
+    }
+
+    @Scheduled(initialDelayString = "${suci.shelves.recompile-seconds:30}000", fixedDelayString = "${suci.shelves.recompile-seconds:30}000")
+    public void retryRecompiles() {
+        try {
+            matcher.retryRecompiles(100);
+        } catch (RuntimeException e) {
+            LOG.warn("Shelves: trying the failed recompiles again failed and will run again: {}", e.getMessage());
         }
     }
 

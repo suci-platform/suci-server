@@ -60,7 +60,8 @@ public final class OnnxEmbedder implements Embedder {
 
     private final EmbedLanes lanes;
     private final Duration patience;
-    private volatile Loaded loaded;
+    /** Set once by the load, taken once by {@link #close}: whichever of the two sees the other closes the session, never both. */
+    private final java.util.concurrent.atomic.AtomicReference<Loaded> loaded = new java.util.concurrent.atomic.AtomicReference<>();
     private volatile String failure;
     private volatile boolean closed;
 
@@ -131,7 +132,14 @@ public final class OnnxEmbedder implements Embedder {
                 session.close();
                 return;
             }
-            loaded = new Loaded(session, tok, dims, facts);
+            Loaded mine = new Loaded(session, tok, dims, facts);
+            loaded.set(mine);
+            // close() may have run between the check above and the set: it found nothing to close, so the load closes what it made, once
+            // the lanes have ended (a call may have picked the model up in between)
+            if (closed && loaded.compareAndSet(mine, null)) {
+                closeAfter(lanes, CLOSE_WAIT, session);
+                return;
+            }
             outcome.loaded(facts, ready, (System.nanoTime() - t0) / 1_000_000);
         } catch (ModelPieces.Failure e) {
             fail(outcome, pin, e.getMessage(), e);
@@ -161,7 +169,7 @@ public final class OnnxEmbedder implements Embedder {
     }
 
     public boolean ready() {
-        return loaded != null;
+        return loaded.get() != null;
     }
 
     public EmbedLanes lanes() {
@@ -175,7 +183,7 @@ public final class OnnxEmbedder implements Embedder {
 
     @Override
     public Answer embed(List<Text> texts, Kind kind, String modelSha256, int dimensions) {
-        Loaded l = loaded;
+        Loaded l = loaded.get();
         if (l == null) {
             throw new Unavailable(failure != null ? failure : closed ? "The in-server embedder is closed." : "The embedding model is still loading.");
         }
@@ -212,7 +220,7 @@ public final class OnnxEmbedder implements Embedder {
 
     /** Token ids of a text that already has its prefix (for the parity test). */
     public E5Tokenizer.Encoding tokens(String prefixed) {
-        Loaded l = loaded;
+        Loaded l = loaded.get();
         if (l == null) {
             throw new Unavailable(failure != null ? failure : "The embedding model is still loading.");
         }
@@ -297,18 +305,38 @@ public final class OnnxEmbedder implements Embedder {
         return "";
     }
 
+    /**
+     * Stops the lanes and closes the session only once both have ended, at most {@link #CLOSE_WAIT} later: closing an {@link OrtSession} while a
+     * worker is inside {@code run} frees native memory under it and ends the JVM with SIGSEGV. Calls made meanwhile are Unavailable.
+     */
     @Override
     public void close() {
         closed = true;
-        lanes.close();
-        Loaded l = loaded;
-        loaded = null;
-        if (l != null) {
+        Loaded l = loaded.getAndSet(null);
+        closeAfter(lanes, CLOSE_WAIT, l == null ? null : l.session());
+    }
+
+    /** How long {@link #close} waits for the model calls already running. */
+    static final Duration CLOSE_WAIT = Duration.ofSeconds(30);
+    private static final System.Logger LOG = System.getLogger(OnnxEmbedder.class.getName());
+
+    /**
+     * Ends {@code lanes}, waiting at most {@code wait}, then closes {@code session} (null: none). When a lane is still running after the wait,
+     * the session is left open, for the process's exit to reclaim, and one sentence is logged; false then.
+     */
+    static boolean closeAfter(EmbedLanes lanes, Duration wait, AutoCloseable session) {
+        if (!lanes.close(wait)) {
+            LOG.log(System.Logger.Level.WARNING, "The embedding model was left open: a call into it was still running " + wait.toSeconds()
+                    + " s after the embedder was closed.");
+            return false;
+        }
+        if (session != null) {
             try {
-                l.session().close();
-            } catch (OrtException ignored) {
+                session.close();
+            } catch (Exception ignored) {
                 // closing at shutdown
             }
         }
+        return true;
     }
 }

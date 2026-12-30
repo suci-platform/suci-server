@@ -284,19 +284,21 @@ keeps them. "Default" means the provider exists: `llm_policies` and an APPROVED 
 
 These are launch settings; an Admin override row cannot set them. The provider is always `local` (fixed in code) and answers one request at a time.
 
-**What happens at the first call.** The pieces are joined into `<suci.home>/cache/models/<model>/<sha256>/model.gguf` (pinned `pieces.json`
-checked first, every piece checked, the joined file hashed; reused afterwards after hashing it again; 2.5 GB of free disk). The runtime zip is
-checked and unpacked into `<suci.home>/cache/runtime/<sha256>/` (`rwx------`), every file checked against `runtime.json`. Memory is checked: the
-start is refused, with one sentence in the log, the status and the audit, when total memory is under `min-ram-gb` or available memory is under the
-model's size × 1.3 + 1 GB (about 4.2 GB). A fresh 256-bit key is written to `<suci.home>/run/llm-bundled.key` (owner-only), the child is started in
-a clean environment (no `LLAMA_ARG_*`, no proxies), its process id and command go to `<suci.home>/run/llm-bundled.pid`, and its output to
-`<suci.home>/logs/llm-bundled.log` (rotated at 16 MB, three kept; prompts are never logged). The provider is ready once `/health` answers and one
-fixed warm-up completion returns the JSON asked for. A child that dies is started again on a later call after 1, 2 and 4 s; after a fourth failure
+**What happens at the first call.** Memory is checked first, against the pinned model size: the start is refused, with one sentence in the log,
+the status and the audit, when total memory is under `min-ram-gb` or available memory is under the model's size × 1.3 + 1 GB (about 4.2 GB), before
+any piece is read. The pieces are joined into `<suci.home>/cache/models/<model>/<sha256>/model.gguf` (pinned `pieces.json` checked first, every
+piece checked, the joined file hashed; reused afterwards after hashing it again; 2.5 GB of free disk). The runtime zip is checked and unpacked into
+`<suci.home>/cache/runtime/<sha256>/` (`rwx------`), every file checked against `runtime.json`. A fresh 256-bit key is written to
+`<suci.home>/run/llm-bundled-<node id>.key` (owner-only), the child is started in a clean environment (no `LLAMA_ARG_*`, no proxies), its process id
+and command go to `<suci.home>/run/llm-bundled-<node id>.pid` (the node id in both names, so nodes that share a home never touch each other's
+child), and its output to `<suci.home>/logs/llm-bundled.log` (rotated at 16 MB, three kept; prompts are never logged). The provider is ready once
+`/health` answers, one fixed warm-up completion returns the JSON asked for, and the child is still running a moment later. A refused start is not
+tried again for 60 s; calls meanwhile get the same sentence and when to try again. A child that dies is started again on a later call after 1, 2 and 4 s; after a fourth failure
 in 10 minutes the model is unavailable until the server restarts. A child left by a killed JVM is ended at the next start, only if its process is
 still running the command written in the pid file. Each start, stop and failure writes one `llm.model.load` audit record (actor `node:<id>`).
 
 **The child's flags** (each checked against llama-server v1.2.0's `--help`): `--model <joined file> --alias <model> --host 127.0.0.1 --port <free
-port> --api-key-file <run/llm-bundled.key> --parallel 1 --threads N --threads-batch N --ctx-size N --no-webui --no-slots --no-cache-prompt
+port> --api-key-file <run/llm-bundled-<node id>.key> --parallel 1 --threads N --threads-batch N --ctx-size N --no-webui --no-slots --no-cache-prompt
 --offline --log-colors off`. Metrics and `POST /props` are off by default in that version.
 
 `/api/v1/health/ready` reports it under `llm`: `off`, `idle`, `starting`, `ready`, or `unavailable` with the sentence. It never makes the node DOWN.
@@ -338,6 +340,7 @@ then switched on in one step; new Editions are matched after publication by the 
 | `suci.shelves.backfill-millis` | `2000` | How often a node looks for a backfill to run |
 | `suci.shelves.expire-seconds` | `30` | How often a node runs the Study Table expiries that are due |
 | `suci.shelves.expire-sweep-seconds` | `300` | How often a node expires every due Study Table, queued or not |
+| `suci.shelves.recompile-seconds` | `30` | How often a node tries again the rule recompiles that failed when an ontology Edition was matched (`shelf.recompile` rows; 10 attempts, a minute apart) |
 
 ## The Shelves API (Sprint 13)
 

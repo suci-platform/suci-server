@@ -1853,7 +1853,8 @@ CREATE TRIGGER shelves_no_truncate BEFORE TRUNCATE ON shelves FOR EACH STATEMENT
 -- shelf.backfill work) in one transaction; the backfill's last transaction closes the ACTIVE row and makes the PENDING one ACTIVE. A state
 -- change is a closed row and a new one, never an update. At most one ACTIVE and one PENDING version per Shelf. A Study Table is static and
 -- expires (30 days by default, at most 90 from when its version is written); at expiry its version closes and its shares end, nothing is
--- deleted. A retired Shelf is one with no open version.
+-- deleted. A retired Shelf is one with no open version. valid_from here and in shelf_members is '-infinity' unless an editor gives a valid
+-- time: a Shelf answers in transaction time only, so a past validAt on a Shelf made now still answers, and a past knownAt does not.
 CREATE TABLE shelf_versions (
   shelf_id      UUID NOT NULL REFERENCES shelves(shelf_id),
   version       INT NOT NULL CHECK (version > 0),
@@ -1867,7 +1868,7 @@ CREATE TABLE shelf_versions (
   state         TEXT NOT NULL CHECK (state IN ('PENDING','ACTIVE','SUPERSEDED','ABANDONED')),
   active_from   TIMESTAMPTZ,
   created_by    TEXT NOT NULL REFERENCES principals(principal_id),
-  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT '-infinity', valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   PRIMARY KEY (shelf_id, version, tx_from),
   CONSTRAINT shelf_versions_rule CHECK ((mode = 'STATIC') = (rule IS NULL) AND (rule IS NULL) = (rule_sha256 IS NULL)),
@@ -1903,7 +1904,7 @@ CREATE TABLE shelf_members (
   effect        TEXT NOT NULL CHECK (effect IN ('INCLUDE','EXCLUDE')),
   pinned_card   UUID REFERENCES catalog_cards(card_id),
   added_by      TEXT NOT NULL REFERENCES principals(principal_id),
-  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT '-infinity', valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   CONSTRAINT shelf_members_pin CHECK (pinned_card IS NULL OR effect = 'INCLUDE'),
   CHECK (valid_to IS NULL OR valid_to > valid_from),
@@ -2145,7 +2146,7 @@ CREATE TABLE cluster_leases (
 CREATE TABLE work_queue (
   work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep; S13: shelf.backfill,
-                                                     -- shelf.expire, tier3.reextract
+                                                     -- shelf.expire, shelf.recompile, tier3.reextract
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),

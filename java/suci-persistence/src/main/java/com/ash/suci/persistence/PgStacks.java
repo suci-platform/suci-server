@@ -272,6 +272,12 @@ public final class PgStacks {
                     bind(lock, new CallNumber(List.of(node.rdns().getLast())).toString());
                     lock.execute();
                 }
+                // the Shelf rule roots' lock, alone, before any path changes: a rule written at the same time (which takes it shared before it
+                // reads its roots' paths) either commits first, and its roots follow the move below, or waits and reads the new paths. Taken
+                // before the library_nodes rows, so it never waits on a rule that is itself waiting on those rows.
+                try (PreparedStatement roots = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtext('suci.shelf-roots'))")) {
+                    roots.execute();
+                }
                 Row me = row(c, node).orElseThrow(() -> new Refused("there is no node " + node));
                 Row parent = row(c, to.parent()).orElseThrow(() -> new Refused("there is no node " + to.parent()));
                 if (!me.type.mayBeUnder(parent.type)) {
@@ -326,6 +332,13 @@ public final class PgStacks {
                         bind(ps, node.depth(), to.ltree(), to.ltree(), node.depth(), node.ltree());
                         ps.executeUpdate();
                     }
+                }
+                // a rule's under reads where a document is: the Shelf matcher matches the moved documents again. Always written: a rule made
+                // while this move runs is not seen here, and the matcher returns at once when no version touches the node.
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO work_queue (kind, partition_key, payload) VALUES ('shelf.rematch', 'shelf.rematch', "
+                        + "jsonb_build_object('nodeId', ?::text))")) {
+                    bind(ps, me.id.toString());
+                    ps.executeUpdate();
                 }
                 UUID moveId;
                 try (PreparedStatement ps = c.prepareStatement("INSERT INTO node_moves (node_id, from_call_number, to_call_number, from_path, to_path, "
