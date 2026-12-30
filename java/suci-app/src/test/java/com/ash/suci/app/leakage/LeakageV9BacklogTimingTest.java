@@ -123,10 +123,11 @@ class LeakageV9BacklogTimingTest {
         heavy = new V9World("test-token-secret-0123456789abcdef-leakv9-heavy", "suci_leakv9bh_", "leakv9-heavy-1", DIMS, seed(HEAVY_EDITIONS), settings());
         light = new V9World("test-token-secret-0123456789abcdef-leakv9-light", "suci_leakv9bl_", "leakv9-light-1", DIMS, seed(1), settings());
         for (V9World w : List.of(heavy, light)) {
+            // one at a time, each embedded before the next: the same order of passages in both worlds, so equal scores rank alike
             for (int d = 0; d < VISIBLE_EDITIONS; d++) {
                 w.upload("bcur", PUB.child("cn", "P" + d).toString(), visibleDoc(d));
+                awaitEmbedded(w, PUB.child("cn", "P" + d), 180);
             }
-            awaitEmbedded(w, PUB, 180);
         }
     }
 

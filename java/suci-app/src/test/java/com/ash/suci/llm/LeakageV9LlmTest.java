@@ -223,14 +223,23 @@ class LeakageV9LlmTest {
 
     @Test
     void aProviderErrorThatEchoesItsInputIsStoredNowhere(CapturedOutput output) throws Exception {
-        String canary = "ECHOLLM" + RUN;
+        String canary = "ECHOLLM" + RUN, echoed = "ECHOBODY" + RUN;
         try (FakeMessagesServer fake = FakeMessagesServer.scripted(FakeMessagesServer.status(500, "{\"type\":\"error\",\"error\":{\"type\":\"api_error\","
-                + "\"message\":\"could not read: " + passage(canary) + "\"}}", null))) {
+                + "\"message\":\"could not read: " + echoed + " " + passage(canary) + "\"}}", null))) {
             UUID card = db.card(wing);
             Result r = gateway(fake.url()).extract(request(card, passage(canary), null));
             assertNotEquals(Status.OK, r.status());
             assertFalse(fake.requests.isEmpty(), "the request reached the endpoint");
-            assertEquals(List.of(), V9Wire.findInPlaces(places(r, output), V9Wire.of("the input the provider's error echoed", canary)));
+            // what only the error body held is stored nowhere, the whole llm_calls row included
+            List<String> findings = new ArrayList<>(V9Wire.findInPlaces(places(r, output), V9Wire.of("what the provider's error body held", echoed)));
+            // the input itself is kept where an unsealed call keeps its prompt (prompt_text, by design) and nowhere else
+            Map<String, String> outsideThePrompt = new LinkedHashMap<>();
+            outsideThePrompt.put("the gateway's result", r.toString() + " " + r.reason() + " " + r.outputJson());
+            outsideThePrompt.put("the logs", output.getAll());
+            outsideThePrompt.put("the table llm_calls outside the prompt", String.join("\n", db.all("SELECT (to_jsonb(t) - 'prompt_text' - 'prompt_enc')::text FROM llm_calls t")));
+            findings.addAll(V9Wire.findInPlaces(outsideThePrompt, V9Wire.of("the input the provider's error echoed", canary)));
+            assertEquals(List.of(), findings);
+            assertEquals(List.of("PROVIDER_ERROR"), db.all("SELECT status FROM llm_calls WHERE card_id = '" + card + "'"), "the call is recorded as the provider's error");
         }
     }
 

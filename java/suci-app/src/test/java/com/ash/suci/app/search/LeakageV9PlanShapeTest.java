@@ -152,7 +152,7 @@ class LeakageV9PlanShapeTest {
             assertEquals(MeaningLane.Route.UNFILTERED, MeaningLane.route(all));
             MeaningLane.Sql sql = MeaningLane.statement(c, all, w.query(), w.model(), MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
             assertTrue(sql.text().contains("::halfvec(" + w.dims() + ")"), "the statement casts to the model's size: " + sql.text());
-            SearchDb.run(c, "SET LOCAL enable_seqscan = off");
+            SearchDb.run(c, "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL enable_sort = off");
             String plan = explain(c, "", sql);
             Matcher m = MODEL_INDEX.matcher(plan);
             assertTrue(m.find(), w.dims() + ": the unfiltered route reads an HNSW index on the cast vector: " + plan);
