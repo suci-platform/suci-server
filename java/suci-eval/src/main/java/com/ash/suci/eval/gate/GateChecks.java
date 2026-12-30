@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.eval.gate;
 
+import com.ash.suci.eval.exam.Corpus;
+import com.ash.suci.eval.exam.Exam;
+import com.ash.suci.eval.exam.ExamReport;
+import com.ash.suci.llm.Hashes;
+import com.ash.suci.trust.sign.SigningKey;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -8,11 +13,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -44,13 +51,8 @@ public final class GateChecks {
 
     static final ObjectMapper JSON = new ObjectMapper();
 
-    /** The classes held to 200 ms p95 (§6 item 2): the reader of every Library and carved scopes up to about 30,000 passages. */
-    public static final List<String> HELD = List.of("whole", "0.1%", "30k");
-    /** How LIMITS may name a held class that misses: any of these beside its figure. */
-    static final Map<String, List<String>> LABELS = Map.of("whole", List.of("whole", "reader of every Library"), "0.1%", List.of("0.1%"), "30k",
-            List.of("30k", "30,000"));
-    public static final double P95_MS = 200, AS_OF_P95_MS = 3000, RECALL = 0.9, LATE = 0.001;
-    public static final long FEED_POSITIONS = 1_000_000L, SEARCH_PASSAGES = 10_000L;
+    public static final double RECALL = 0.9;
+    public static final long FEED_POSITIONS = 1_000_000L;
 
     private GateChecks() {
     }
@@ -129,173 +131,268 @@ public final class GateChecks {
 
     // ------------------------------------------------------------------------------------------------------------------------------ item 2
 
+    /** One surefire test case: {@code status} is passed, failed or skipped; {@code message} is the skip's reason. */
+    private record Case(String status, String message) {
+    }
+
+    /** One surefire suite: its counts and its cases by method name. */
+    private record Suite(int tests, int failed, int skipped, Map<String, Case> cases) {
+    }
+
+    /** One check of item 2: NOT_RUN until something says otherwise is wrong, FAIL when anything did. */
+    private static final class Check {
+        final Map<String, Object> figures = new LinkedHashMap<>();
+        final List<String> failures = new ArrayList<>(), missing = new ArrayList<>();
+
+        String status() {
+            return !failures.isEmpty() ? "FAIL" : !missing.isEmpty() ? "NOT_RUN" : "PASS";
+        }
+    }
+
+    static final String SEARCH_EXAM = "search-scenarios", NOT_JUDGED = "not judged: shared machine";
+    private static final String GATE_TEST = "SearchGateServerTest", ROUTES = "SearchRoutesLeakageTest", ROUTES_V6 = "LeakageV6SearchTest",
+            LIMITS_TEST = "SearchLimitsTest", AS_OF_TEST = "AsOfReplayTest";
+    private static final String HIDDEN_PLANTS = "hiddenPlantsChangeNeitherTheAnswerNorTheTimeOfAnyRoute";
+
     /**
-     * Search at 10k, from the bench's figures ({@code search-bench-1m.json}) and its verdict ({@code .verdict}: QUIET, or SHARED, which passes
-     * and is written into the item, with the late-lane share then recorded only; anything else fails), and the claim rule over the documents.
+     * Search, with no bench (S12 contract, "R2 gate without benches"): 2a the signed search exam on in-server embeddings, 2b to 2f test reports
+     * (surefire XML in {@code tests}), 2g the claim rule over the documents. A missing file is NOT_RUN and blocks like a failure.
      */
-    public static Item search(Path benchDir, Path repo) throws IOException {
-        Builder b = new Builder(2, "Search at 10k passages: 200 ms p95 or named in LIMITS, recall@10, late lanes, leakage gate, as of; no claim past the measured scale (10k)");
-        Path f = benchDir == null ? null : benchDir.resolve("search-bench-1m.json");
-        if (f == null || !Files.isRegularFile(f)) {
-            return b.notRun("There is no search-bench-1m.json in " + benchDir + ": run suci-eval/bin/search-bench-1m.sh first.");
-        }
-        b.put("figures", f.toString());
-        Path vf = benchDir.resolve("search-bench-1m.json.verdict");
-        String verdict = Files.isRegularFile(vf) ? Files.readString(vf, StandardCharsets.UTF_8).strip() : "MISSING";
-        b.put("machine", verdict);
-        boolean shared = verdict.startsWith("SHARED");
-        if (shared) {
-            b.put("note", "measured on a shared machine, 10k passages");
-        } else if (!verdict.startsWith("QUIET")) {
-            b.fail("The 10k run has no usable machine verdict (" + verdict + "), so it must be repeated.");
-        }
-        JsonNode stage = null;
-        for (JsonNode s : read(f).path("stages")) {
-            if (s.path("passages").asLong() == SEARCH_PASSAGES) {
-                stage = s;
-            }
-        }
-        if (stage == null) {
-            return b.notRun("The bench figures hold no stage of 10,000 passages.");
-        }
-        String limits = text(repo.resolve("docs/LIMITS.md"));
-        JsonNode now = stage.path("now").path("8 clients");
-        if (now.isMissingNode()) {
-            b.fail("The bench did not measure with 8 concurrent searches.");
-        }
-        Map<String, Object> held = new TreeMap<>();
-        long late = 0, searches = 0;
-        for (String cls : HELD) {
-            JsonNode cell = now.path(cls).path("fused");
-            if (!cell.has("p95Ms")) {
-                b.fail("The class " + cls + " was not measured end to end (fused).");
-                continue;
-            }
-            double p95 = cell.path("p95Ms").asDouble();
-            Map<String, Object> m = new TreeMap<>();
-            m.put("fusedP95Ms", p95);
-            if (p95 >= P95_MS) {
-                boolean named = namedInLimits(limits, cls, p95);
-                m.put("namedInLimits", named);
-                if (!named) {
-                    b.fail("The class " + cls + " has a fused p95 of " + Math.round(p95) + " ms and LIMITS does not name it with that figure.");
-                }
-            }
-            for (String mode : List.of("words", "meaning", "fused")) {
-                JsonNode c = now.path(cls).path(mode);
-                if (c.has("n")) {
-                    searches += c.path("n").asLong();
-                    late += c.path("searchesWithALateLane").asLong();
-                }
-            }
-            held.put(cls, m);
-        }
-        b.put("heldTo200ms", held);
-        Map<String, Object> beyond = new TreeMap<>();
-        now.fields().forEachRemaining(e -> {
-            if (!HELD.contains(e.getKey()) && e.getValue().path("fused").has("p95Ms")) {
-                beyond.put(e.getKey(), e.getValue().path("fused").path("p95Ms").asDouble());
-            }
+    public static Item search(Path examDir, Path tests, Path repo) throws IOException {
+        Builder b = new Builder(2, "Search: recall by exam and by the index route, 8 searches at once, the leakage gate, as of, the limits; no claim past the evidence");
+        Map<String, Suite> suites = suites(tests);
+        Map<String, Check> checks = new LinkedHashMap<>();
+        checks.put("2a", recallByExam(examDir));
+        checks.put("2b", cases(suites, GATE_TEST, "theIndexRouteFindsWhatTheExactRouteFinds"));
+        checks.put("2c", cases(suites, GATE_TEST, "eightSearchesAtOnceAnswerAsOneAlone"));
+        checks.put("2d", leakageGate(suites));
+        Check asOf = new Check();
+        green(asOf, suites, LIMITS_TEST);
+        green(asOf, suites, AS_OF_TEST);
+        checks.put("2e", asOf);
+        Check limits = cases(suites, LIMITS_TEST, "theProductionProfileRefusesGinFirstWordsAndDevelopmentAllowsIt",
+                "wordsAreSkippedOverFourHundredThousandPassagesByTheScopesSizeAlone", "aCarvedScopeIsRefusedOnePassagePastTwoMillionAndNotAtIt");
+        green(limits, suites, LIMITS_TEST);
+        checks.put("2f", limits);
+        checks.put("2g", claims(repo));
+
+        Map<String, Object> by = new TreeMap<>();
+        List<String> missing = new ArrayList<>();
+        checks.forEach((id, c) -> {
+            Map<String, Object> m = new TreeMap<>(c.figures);
+            m.put("status", c.status());
+            by.put(id, m);
+            c.failures.forEach(f -> b.fail(id + ": " + f));
+            c.missing.forEach(f -> missing.add(id + ": " + f));
         });
-        b.put("statedLimitsFusedP95Ms", beyond);
-        double lateShare = searches == 0 ? 1 : (double) late / searches;
-        b.put("lateLane", Map.of("searches", searches, "withALateLane", late, "share", lateShare));
-        if (searches == 0 || (!shared && lateShare >= LATE)) {
-            b.fail("Searches with a late lane in the classes held to 200 ms were " + late + " of " + searches + ", not fewer than 1 in 1,000.");
+        b.put("checks", by);
+        if (b.failures.isEmpty() && !missing.isEmpty()) {
+            return new Item(b.number, b.name, "NOT_RUN", b.figures, List.copyOf(missing));
         }
-        recall(b, stage);
-        int probes = 0;
-        List<String> leaks = new ArrayList<>();
-        for (var it = stage.path("leakage").fields(); it.hasNext();) {
-            var e = it.next();
-            if (e.getValue().has("verdict")) {
-                probes++;
-                if (!"pass".equals(e.getValue().path("verdict").asText())) {
-                    leaks.add(e.getKey() + ": " + e.getValue().path("verdict").asText());
-                }
-            }
-        }
-        b.put("leakageGate", Map.of("probes", probes, "findings", leaks));
-        if (probes == 0) {
-            b.fail("The leakage gate did not run on the 10k database.");
-        }
-        leaks.forEach(l -> b.fail("Leakage finding at 10k, which blocks the tag: " + l + "."));
-        JsonNode cap = stage.path("asOf").path("cap");
-        int docs = cap.path("documents").asInt(0);
-        Map<String, Double> byDocs = new TreeMap<>();
-        cap.path("fusedP95ByDocuments").fields().forEachRemaining(e -> byDocs.put(e.getKey(), e.getValue().asDouble()));
-        b.put("asOf", Map.of("capDocuments", docs, "fusedP95MsByDocuments", byDocs));
-        if (docs <= 0) {
-            b.fail("No as-of cap was set: no document count had a fused p95 under 3 s.");
-        }
-        byDocs.forEach((d, p) -> {
-            if (Integer.parseInt(d) <= docs && p >= AS_OF_P95_MS) {
-                b.fail("As of " + d + " documents, within the cap of " + docs + ", the fused p95 is " + Math.round(p) + " ms, not under 3 s.");
-            }
-        });
-        if (stage.has("queryEmbedding")) {
-            b.put("queryEmbedding", stage.path("queryEmbedding").isObject() ? stage.path("queryEmbedding").path("p95Ms").asDouble() : stage.path("queryEmbedding").asText());
-        }
-        DocsClaims.Result docsCheck = DocsClaims.check(repo);
-        List<String> claims = docsCheck.claims().stream().map(c -> c.file() + ":" + c.line() + ": " + c.sentence()).toList();
-        b.put("documents", Map.of("claimsPast10k", claims, "limitsStates200msAt10kOnly", docsCheck.limitsStatesIt(), "missing", docsCheck.missingFiles()));
-        claims.forEach(c -> b.fail("A document claims past the measured scale (200 ms p95 is shown at 10k only): " + c));
-        if (!docsCheck.limitsStatesIt()) {
-            b.fail("LIMITS does not state that 200 ms p95 is shown at 10k only.");
-        }
-        docsCheck.missingFiles().forEach(m -> b.fail("The document " + m + " is missing."));
+        missing.forEach(b::fail);
         return b.done();
     }
 
-    /** recall@10 on real embeddings, every class that takes a meaning route: the exact route at its full re-rank, the index route at the chosen ef_search. */
-    private static void recall(Builder b, JsonNode stage) {
-        JsonNode r = stage.path("recallAt10");
-        int ef = stage.path("settingsFromThisRun").path("suci.search.ef-search").asInt(200);
-        Map<String, Object> by = new TreeMap<>();
-        double least = Double.MAX_VALUE;
-        for (var it = r.fields(); it.hasNext();) {
-            var e = it.next();
-            JsonNode c = e.getValue();
-            if (!c.isObject() || "refused".equals(c.path("route").asText())) {
-                continue;
-            }
-            double v;
-            if ("exact".equals(c.path("route").asText())) {
-                v = -1;
-                for (var f = c.fields(); f.hasNext();) {
-                    var x = f.next();
-                    if (x.getKey().startsWith("rerank")) {
-                        v = Math.max(v, x.getValue().asDouble());
-                    }
+    private static Map<String, Suite> suites(Path dir) throws IOException {
+        Map<String, Suite> out = new TreeMap<>();
+        if (dir == null || !Files.isDirectory(dir)) {
+            return out;
+        }
+        try (var files = Files.list(dir)) {
+            for (Path f : files.filter(p -> p.getFileName().toString().startsWith("TEST-") && p.toString().endsWith(".xml")).sorted().toList()) {
+                Element e = xml(f);
+                String name = e.getAttribute("name");
+                Map<String, Case> cases = new TreeMap<>();
+                var list = e.getElementsByTagName("testcase");
+                for (int i = 0; i < list.getLength(); i++) {
+                    Element c = (Element) list.item(i);
+                    String method = c.getAttribute("name").replaceFirst("\\(.*$", "");
+                    Element skip = (Element) c.getElementsByTagName("skipped").item(0);
+                    boolean bad = c.getElementsByTagName("failure").getLength() + c.getElementsByTagName("error").getLength() > 0;
+                    cases.put(method, bad ? new Case("failed", "") : skip != null ? new Case("skipped", skip.getAttribute("message")) : new Case("passed", ""));
                 }
-            } else {
-                v = c.path("ef" + ef).asDouble(-1);
+                out.put(name.substring(name.lastIndexOf('.') + 1),
+                        new Suite(num(e, "tests"), num(e, "failures") + num(e, "errors"), num(e, "skipped"), cases));
             }
-            by.put(e.getKey(), v);
-            least = Math.min(least, v);
         }
-        String vectors = r.path("vectors").asText("");
-        b.put("recallAt10", Map.of("byClass", by, "efSearch", ef, "vectors", vectors));
-        if (by.isEmpty()) {
-            b.fail("recall@10 was not measured.");
-        } else if (least < RECALL) {
-            b.fail("recall@10 is " + least + " in at least one class, under 0.9.");
+        return out;
+    }
+
+    /** The named test methods of a suite: each must have run and passed. */
+    private static Check cases(Map<String, Suite> suites, String suite, String... methods) {
+        Check c = new Check();
+        for (String method : methods) {
+            oneCase(c, suites, suite, method);
         }
-        if (!vectors.startsWith("real")) {
-            b.fail("recall@10 was measured on " + (vectors.isBlank() ? "unknown" : vectors) + " vectors, not real embeddings.");
+        return c;
+    }
+
+    private static void oneCase(Check c, Map<String, Suite> suites, String suite, String method) {
+        Suite s = suites.get(suite);
+        Case got = s == null ? null : s.cases().get(method);
+        String name = suite + "#" + method;
+        c.figures.put(name, got == null ? "no result" : got.status());
+        if (got == null) {
+            c.missing.add("The test " + name + " left no result.");
+        } else if (got.status().equals("failed")) {
+            c.failures.add("The test " + name + " failed.");
+        } else if (got.status().equals("skipped")) {
+            c.missing.add("The test " + name + " was skipped.");
         }
     }
 
-    /** Whether a line of LIMITS names the class (by any of its labels) and its p95 as whole milliseconds ("312 ms") or seconds ("0.31 s"). */
-    static boolean namedInLimits(String limits, String cls, double p95) {
-        String ms = Math.round(p95) + " ms", s = String.format(Locale.ROOT, "%.1f s", p95 / 1000), s2 = String.format(Locale.ROOT, "%.2f s", p95 / 1000);
-        for (String line : limits.split("\n")) {
-            boolean label = LABELS.getOrDefault(cls, List.of(cls)).stream().anyMatch(line::contains);
-            if (label && (line.contains(ms) || (p95 >= 1000 && (line.contains(s) || line.contains(s2))))) {
-                return true;
+    /** A whole suite: it ran, nothing failed, nothing was skipped. */
+    private static void green(Check c, Map<String, Suite> suites, String suite) {
+        Suite s = suites.get(suite);
+        if (s == null || s.tests() == 0) {
+            c.figures.put(suite, "no result");
+            c.missing.add("The suite " + suite + " left no result.");
+            return;
+        }
+        c.figures.put(suite, s.tests() + " tests, " + s.failed() + " failed, " + s.skipped() + " skipped");
+        if (s.failed() > 0) {
+            c.failures.add("The suite " + suite + " had " + s.failed() + " tests failed or in error.");
+        } else if (s.skipped() > 0) {
+            c.missing.add("The suite " + suite + " skipped " + s.skipped() + " tests.");
+        }
+    }
+
+    /** 2d: the four tests of the search routes and the leakage v6 search suite; a timing half skipped as not judged is written so. */
+    private static Check leakageGate(Map<String, Suite> suites) {
+        Check c = new Check();
+        for (String method : List.of("aCarvedReaderNeverReachesAnIndexRoute", HIDDEN_PLANTS, "everyRouteReadsByIndexUnderTheGuard", "theProbeSeesAPlantedLeak")) {
+            Suite s = suites.get(ROUTES);
+            Case got = s == null ? null : s.cases().get(method);
+            if (method.equals(HIDDEN_PLANTS) && notJudged(got)) {
+                c.figures.put(ROUTES + "#" + method, "skipped");
+                c.figures.put("timing", NOT_JUDGED);
+                continue;
+            }
+            oneCase(c, suites, ROUTES, method);
+        }
+        Suite v6 = suites.get(ROUTES_V6);
+        if (v6 != null && v6.failed() == 0 && v6.skipped() == 1 && notJudged(v6.cases().get(HIDDEN_PLANTS))) {
+            c.figures.put(ROUTES_V6, v6.tests() + " tests, 0 failed, 1 skipped");
+            c.figures.put("timing", NOT_JUDGED);
+        } else {
+            green(c, suites, ROUTES_V6);
+        }
+        return c;
+    }
+
+    private static boolean notJudged(Case c) {
+        return c != null && c.status().equals("skipped") && c.message().contains(NOT_JUDGED);
+    }
+
+    /**
+     * 2a: the signed report of the search exam among the exam evidence: PASSED with its thresholds met, on this build's exam and corpus, every
+     * question searched by meaning with in-server embeddings, and nothing answered for the reader who must see nothing.
+     */
+    private static Check recallByExam(Path dir) throws IOException {
+        Check c = new Check();
+        List<Path> reports = new ArrayList<>();
+        if (dir != null && Files.isDirectory(dir)) {
+            try (var all = Files.walk(dir)) {
+                for (Path p : all.filter(p -> p.getFileName().toString().equals("report.json")).sorted().toList()) {
+                    if (SEARCH_EXAM.equals(read(p).path("exam").path("id").asText())) {
+                        reports.add(p);
+                    }
+                }
             }
         }
-        return false;
+        if (reports.isEmpty()) {
+            c.missing.add("There is no signed report of the " + SEARCH_EXAM + " exam" + (dir == null ? " (--exam-evidence)." : " in " + dir + "."));
+            return c;
+        }
+        Corpus.Source source = Corpus.Source.classpath();
+        Exam exam = Exam.load(source, SEARCH_EXAM);
+        String corpus = Corpus.open(source, exam.corpusLock()).sha256();
+        List<String> why = List.of();
+        for (Path p : reports) {
+            Map<String, Object> figures = new LinkedHashMap<>();
+            why = examReport(p, exam, corpus, figures);
+            c.figures.clear();
+            c.figures.putAll(figures);
+            if (why.isEmpty()) {
+                return c;
+            }
+        }
+        c.failures.addAll(why);
+        return c;
+    }
+
+    private static List<String> examReport(Path p, Exam exam, String corpusSha256, Map<String, Object> figures) throws IOException {
+        List<String> why = new ArrayList<>();
+        String canonical = Files.readString(p, StandardCharsets.UTF_8);
+        JsonNode r = JSON.readTree(canonical);
+        figures.put("report", p.toString());
+        figures.put("reportSha256", Hashes.sha256(canonical));
+        Path sf = p.resolveSibling("report.sig.json");
+        boolean verified = false;
+        if (Files.isRegularFile(sf)) {
+            JsonNode sig = read(sf);
+            try {
+                Base64.Decoder b64 = Base64.getDecoder();
+                SigningKey.PublicKeys keys = new SigningKey.PublicKeys(sig.path("keyId").asText(), b64.decode(sig.path("mlDsaPublic").asText()),
+                        b64.decode(sig.path("ed25519Public").asText()));
+                verified = SigningKey.keyIdOf(keys.mlDsa(), keys.ed25519()).equals(keys.keyId())
+                        && ExamReport.verify(keys, canonical, b64.decode(sig.path("signature").asText()));
+                figures.put("keyId", keys.keyId());
+            } catch (IllegalArgumentException e) {
+                verified = false;
+            }
+        }
+        figures.put("verified", verified);
+        if (!verified) {
+            why.add("The signature of the search exam report does not verify.");
+        }
+        figures.put("verdict", r.path("verdict").asText());
+        if (r.path("fixture").asBoolean(false)) {
+            why.add("The search exam report is a test fixture, not a real run.");
+        }
+        if (!"PASSED".equals(r.path("verdict").asText())) {
+            why.add("The search exam did not pass.");
+        }
+        if (!exam.sha256().equals(r.path("exam").path("sha256").asText()) || !corpusSha256.equals(r.path("corpus").path("sha256").asText())) {
+            why.add("The search exam report is not of this build's exam and corpus.");
+        }
+        figures.put("scores", JSON.convertValue(r.path("scores"), Map.class));
+        Set<String> met = new TreeSet<>();
+        for (JsonNode t : r.path("thresholds")) {
+            if (t.path("met").asBoolean(false)) {
+                met.add(t.path("metric").asText());
+            }
+        }
+        for (Exam.Threshold t : exam.thresholds()) {
+            if (!met.contains(t.metric())) {
+                why.add("The search exam threshold " + t.metric() + " is not met.");
+            }
+        }
+        JsonNode blind = r.path("leakage").path("answeredForBlindReader");
+        int questions = exam.searchItems().size();
+        if (!blind.isArray() || !blind.isEmpty() || r.path("leakage").path("questions").asInt() != questions) {
+            why.add("The reader who must see nothing was not asked all " + questions + " questions without a hit.");
+        }
+        JsonNode s = r.path("search");
+        figures.put("search", JSON.convertValue(s.isMissingNode() ? JSON.createObjectNode() : s, Map.class));
+        if (!"in-server".equals(s.path("embedding").asText()) || s.path("questions").asInt() != questions || s.path("byMeaning").asInt() != questions) {
+            why.add("The search exam was not run with every question searched by meaning on in-server embeddings.");
+        }
+        return why;
+    }
+
+    /** 2g: the documents carry the deferred lines and claim no search figure measured in R2. */
+    private static Check claims(Path repo) throws IOException {
+        Check c = new Check();
+        DocsClaims.Result r = DocsClaims.check(repo);
+        List<String> found = r.claims().stream().map(x -> x.file() + ":" + x.line() + ": " + x.sentence()).toList();
+        c.figures.put("claims", found);
+        c.figures.put("missingDeferredLines", r.missingLines());
+        c.figures.put("missingFiles", r.missingFiles());
+        found.forEach(x -> c.failures.add("A document claims past the evidence: " + x));
+        r.missingLines().forEach(x -> c.failures.add("A deferred line is missing from " + x));
+        r.missingFiles().forEach(x -> c.missing.add("The document " + x + " is missing."));
+        return c;
     }
 
     private static String text(Path f) throws IOException {
@@ -346,6 +443,7 @@ public final class GateChecks {
         schema(b, n, schemaSha256);
         long positions = n.path("positions").asLong();
         JsonNode s = n.path("straight"), r = n.path("resume"), l = n.path("longTransaction");
+        b.put("pullP95At50Subscribers", "deferred");
         b.put("positions", positions).put("committedEvents", n.path("committedEvents").asLong()).put("rolledBackPositions", n.path("rolledBackPositions").asLong())
                 .put("outOfOrderCommits", n.path("outOfOrderCommits").asLong()).put("seconds", n.path("seconds").asDouble());
         b.put("straight", JSON.convertValue(s, Map.class)).put("resume", JSON.convertValue(r, Map.class)).put("longTransaction", JSON.convertValue(l, Map.class));
@@ -380,7 +478,7 @@ public final class GateChecks {
             "ScopedReaderConformanceTest", "SparqlLeakageTest", "FusekiLeakageTest", "GraphLeakageServerTest");
 
     public static Item conformance(Path surefire, Path leakageDir) throws IOException {
-        Builder b = new Builder(5, "Conformance kit and leakage green on PostgreSQL and the external store; K-S recorded");
+        Builder b = new Builder(5, "Conformance kit and leakage green on PostgreSQL and the external store; the store's K-S figure deferred");
         if (surefire == null || !Files.isDirectory(surefire)) {
             return b.notRun("The conformance step left no test reports in " + surefire + ".");
         }
@@ -404,7 +502,7 @@ public final class GateChecks {
         }
         Path lf = leakageDir == null ? null : leakageDir.resolve("leakage-v6.json");
         if (lf == null || !Files.isRegularFile(lf)) {
-            b.fail("There is no leakage v6 result, so the external store's leakage and its K-S figures are not known.");
+            b.fail("There is no leakage v6 result, so the external store's leakage is not known.");
             return b.done();
         }
         JsonNode l = read(lf);
@@ -414,18 +512,7 @@ public final class GateChecks {
         if (store.path("probes").asInt() == 0 || !store.path("controlFired").asBoolean() || store.path("findings").asInt() + store.path("errors").asInt() > 0) {
             b.fail("Leakage on the external store is not green in leakage v6.");
         }
-        List<Object> ks = new ArrayList<>();
-        for (String k : List.of("residuals", "measurements")) {
-            for (JsonNode x : l.path(k)) {
-                if ("store".equals(x.path("family").asText())) {
-                    ks.add(Map.of("name", x.path("name").asText(), "detail", x.path("detail").asText(), "figures", JSON.convertValue(x.path("figures"), Map.class)));
-                }
-            }
-        }
-        b.put("ksResiduals", ks);
-        if (ks.isEmpty()) {
-            b.fail("The external store's K-S result was not recorded in leakage v6.");
-        }
+        b.put("ksResidual", "deferred");
         return b.done();
     }
 

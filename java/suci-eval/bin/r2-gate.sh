@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 # The R2 gate (S12 contract section 6), in one command: runs the checks and writes the gate report as a signed Library Exam report.
 #
-#   suci-eval/bin/r2-gate.sh --bench-dir ~/suci-bench-scratch/s12-bench [options]
+#   suci-eval/bin/r2-gate.sh --exam-evidence DIR [options]
 #
 # Steps (--steps, comma-separated; default all, in this order). Each step runs on fresh test databases built from the full schema file
 # (SchemaFile, which is db/suci-schema.sql; every part records its SHA-256 and the report checks it against the file):
@@ -15,12 +15,15 @@
 #   tests        item 7, only with --run-tests: full Maven verify, then pytest in suci-ui, suci-ml and suci-testdata (exit codes and JUnit XML
 #                into <out>/builds); without it, give the results with --maven-verify, --console-pytest, --ml-pytest, --testdata-pytest
 #                (each an exit code, a file holding one, or a JUnit XML report)
-#   report       all items: reads what the steps left and the 10k bench figures (--bench-dir: search-bench-1m.json and its .verdict, written
-#                by search-bench-1m.sh, which this script never runs), checks LIMITS, SIZING and CHANGELOG, lists what tests left behind
+#   search       item 2, by test: SearchGateServerTest (the real embedding model: recall of the index route, 8 searches at once), the search
+#                routes' leakage tests, SearchLimitsTest and AsOfReplayTest; their reports go to <out>/search. No bench is run or read.
+#   report       all items: reads what the steps left and the signed search exam report (in --exam-evidence), checks LIMITS, SIZING and
+#                CHANGELOG, lists what tests left behind
 #                (databases on both test servers, test buckets, Docker volumes), and writes <out>/report.json, report.md, report.sig.json
 #
 # Options: --out DIR (default java/suci-eval/target/r2-gate)  --tier2-endpoint HOST:PORT (suci-ml; without it item 3 fails)
-#   --tier2-labels person,organisation  --tier2-model-sha256 HEX  --exam-evidence DIR  --models-lock FILE (default <platform>/suci-ml/models/models.lock)
+#   --tier2-labels person,organisation  --tier2-model-sha256 HEX  --exam-evidence DIR (exam reports and report.sig.json, the
+#   search-scenarios one among them)  --models-lock FILE (default <platform>/suci-ml/models/models.lock)
 #   --feed-hold-ms 10000  --min-feed-positions N (what the report requires; default 1,000,000)  --key-file FILE (default <out>/gate-signing.key)
 #   --leakage-dir DIR  --run-tests  --steps LIST
 # The report verifies with: bin/suci-eval exam verify --report <out>/report.json --signature <out>/report.sig.json
@@ -35,9 +38,9 @@ PLATFORM="${SUCI_PLATFORM_DIR:-}"
 if [ -z "$PLATFORM" ]; then
   for p in "$REPO/.." "$HOME/IdeaProjects/suchi-platform"; do [ -d "$p/suci-ml" ] && PLATFORM="$(cd "$p" && pwd)" && break; done
 fi
-OUT="$JAVA_DIR/suci-eval/target/r2-gate"; BENCH=""; LEAKAGE_DIR=""; FEED_POSITIONS=1000000; FEED_HOLD_MS=10000; MIN_FEED=1000000
+OUT="$JAVA_DIR/suci-eval/target/r2-gate"; LEAKAGE_DIR=""; FEED_POSITIONS=1000000; FEED_HOLD_MS=10000; MIN_FEED=1000000
 TIER2=""; TIER2_LABELS="person,organisation"; TIER2_SHA=""; EVIDENCE=""; MODELS_LOCK=""; KEY_FILE=""; RUN_TESTS=0
-STEPS="leakage,fresh,feed,conformance,tests,report"
+STEPS="leakage,fresh,feed,conformance,search,tests,report"
 declare -A BUILD=( [maven-verify]="" [console-pytest]="" [ml-pytest]="" [testdata-pytest]="" )
 [ -n "$PLATFORM" ] && [ -f "$PLATFORM/suci-ml/models/models.lock" ] && MODELS_LOCK="$PLATFORM/suci-ml/models/models.lock"
 while [ $# -gt 0 ]; do
@@ -46,7 +49,7 @@ while [ $# -gt 0 ]; do
   esac
   [ $# -ge 2 ] || { echo "r2-gate: the option $1 needs a value." >&2; exit 2; }
   case "$1" in
-    --out) OUT="$2" ;; --bench-dir) BENCH="$2" ;; --leakage-dir) LEAKAGE_DIR="$2" ;; --feed-positions) FEED_POSITIONS="$2" ;;
+    --out) OUT="$2" ;; --leakage-dir) LEAKAGE_DIR="$2" ;; --feed-positions) FEED_POSITIONS="$2" ;;
     --feed-hold-ms) FEED_HOLD_MS="$2" ;; --min-feed-positions) MIN_FEED="$2" ;; --tier2-endpoint) TIER2="$2" ;; --tier2-labels) TIER2_LABELS="$2" ;;
     --tier2-model-sha256) TIER2_SHA="$2" ;; --exam-evidence) EVIDENCE="$2" ;; --models-lock) MODELS_LOCK="$2" ;; --key-file) KEY_FILE="$2" ;;
     --steps) STEPS="$2" ;;
@@ -105,6 +108,14 @@ if has conformance; then
   rm -rf "$OUT/conformance" && mkdir -p "$OUT/conformance"
   for m in $MODS; do cp "$JAVA_DIR/$m/target/surefire-reports"/TEST-*.xml "$OUT/conformance/" 2>/dev/null; done
 fi
+if has search; then
+  say "item 2: search by test"
+  MODS="suci-persistence suci-app"
+  for m in $MODS; do rm -rf "$JAVA_DIR/$m/target/surefire-reports"; done
+  SUCI_TEST_EMBED_MODEL=1 mvn_test suci-persistence,suci-app 'SearchGateServerTest,SearchRoutesLeakageTest,LeakageV6SearchTest,SearchLimitsTest,AsOfReplayTest' || true
+  rm -rf "$OUT/search" && mkdir -p "$OUT/search"
+  for m in $MODS; do cp "$JAVA_DIR/$m/target/surefire-reports"/TEST-*.xml "$OUT/search/" 2>/dev/null; done
+fi
 if has tests && [ "$RUN_TESTS" = 1 ]; then
   say "item 7: full Maven verify and the three pytest suites"
   mkdir -p "$TMP"
@@ -128,7 +139,8 @@ if has report; then
   {
     printf '%s\n' --out "$OUT" --repo "$REPO" --leakage-dir "$LEAK" --parts "$OUT/parts" --conformance "$OUT/conformance"
     printf '%s\n' --min-feed-positions "$MIN_FEED" --commit "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-    [ -n "$BENCH" ] && printf '%s\n' --bench-dir "$BENCH"
+    printf '%s\n' --search-tests "$OUT/search"
+    [ -n "$EVIDENCE" ] && printf '%s\n' --exam-evidence "$EVIDENCE"
     [ -n "$KEY_FILE" ] && printf '%s\n' --key-file "$KEY_FILE"
     for k in "${!BUILD[@]}"; do [ -n "${BUILD[$k]}" ] && printf '%s\n' "--$k" "${BUILD[$k]}"; done
     printf '%s\n' --db-urls "$SUCI_TEST_DB_URL,$SUCI_TEST_RELAY_DB_URL" --db-user "$SUCI_TEST_DB_USER" --db-password "$SUCI_TEST_DB_PASSWORD"

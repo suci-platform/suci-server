@@ -2,7 +2,7 @@
 rem Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 rem The R2 gate on Windows: the same steps and options as r2-gate.sh (read it for what each step runs and needs), through mvnw.cmd,
 rem without heavy.sh. Docker volumes are listed when docker is on the PATH.
-rem   suci-eval\bin\r2-gate.cmd --bench-dir C:\suci-bench-scratch\s12-bench [--out DIR] [--steps leakage,fresh,feed,conformance,tests,report] ...
+rem   suci-eval\bin\r2-gate.cmd --exam-evidence DIR [--out DIR] [--steps leakage,fresh,feed,conformance,search,tests,report] ...
 rem Exit status: 0 every item passed, 1 an item failed or did not run, 2 the gate could not run.
 setlocal EnableDelayedExpansion
 cd /d "%~dp0..\.."
@@ -11,9 +11,9 @@ for %%I in ("%JAVA_DIR%\..") do set "REPO=%%~fI"
 set "PLATFORM=%SUCI_PLATFORM_DIR%"
 if "%PLATFORM%"=="" if exist "%REPO%\..\suci-ml" for %%I in ("%REPO%\..") do set "PLATFORM=%%~fI"
 set "OUT=%JAVA_DIR%\suci-eval\target\r2-gate"
-set "BENCH=" & set "LEAKAGE_DIR=" & set "FEED_POSITIONS=1000000" & set "FEED_HOLD_MS=10000" & set "MIN_FEED=1000000"
+set "LEAKAGE_DIR=" & set "FEED_POSITIONS=1000000" & set "FEED_HOLD_MS=10000" & set "MIN_FEED=1000000"
 set "TIER2=" & set "TIER2_LABELS=person,organisation" & set "TIER2_SHA=" & set "EVIDENCE=" & set "MODELS_LOCK=" & set "KEY_FILE="
-set "RUN_TESTS=0" & set "STEPS=leakage,fresh,feed,conformance,tests,report"
+set "RUN_TESTS=0" & set "STEPS=leakage,fresh,feed,conformance,search,tests,report"
 set "B_maven-verify=" & set "B_console-pytest=" & set "B_ml-pytest=" & set "B_testdata-pytest="
 if not "%PLATFORM%"=="" if exist "%PLATFORM%\suci-ml\models\models.lock" set "MODELS_LOCK=%PLATFORM%\suci-ml\models\models.lock"
 
@@ -22,7 +22,7 @@ if "%~1"=="" goto parsed
 if "%~1"=="--run-tests" (set "RUN_TESTS=1" & shift & goto args)
 if "%~2"=="" (echo r2-gate: the option %~1 needs a value. 1>&2 & exit /b 2)
 set "known=0"
-for %%O in (out:OUT bench-dir:BENCH leakage-dir:LEAKAGE_DIR feed-positions:FEED_POSITIONS feed-hold-ms:FEED_HOLD_MS min-feed-positions:MIN_FEED
+for %%O in (out:OUT leakage-dir:LEAKAGE_DIR feed-positions:FEED_POSITIONS feed-hold-ms:FEED_HOLD_MS min-feed-positions:MIN_FEED
   tier2-endpoint:TIER2 tier2-labels:TIER2_LABELS tier2-model-sha256:TIER2_SHA exam-evidence:EVIDENCE models-lock:MODELS_LOCK key-file:KEY_FILE
   steps:STEPS maven-verify:B_maven-verify console-pytest:B_console-pytest ml-pytest:B_ml-pytest testdata-pytest:B_testdata-pytest) do (
   for /f "tokens=1,2 delims=:" %%a in ("%%O") do if "%~1"=="--%%a" (set "%%b=%~2" & set "known=1")
@@ -73,6 +73,17 @@ call :has conformance && (
   mkdir "%OUT%\conformance"
   for %%M in (suci-graph-kit suci-graph-pg suci-graph-sparql suci-app) do copy /y "%JAVA_DIR%\%%M\target\surefire-reports\TEST-*.xml" "%OUT%\conformance\" >nul 2>nul
 )
+call :has search && (
+  echo r2-gate: item 2: search by test
+  for %%M in (suci-persistence suci-app) do rmdir /s /q "%JAVA_DIR%\%%M\target\surefire-reports" 2>nul
+  setlocal
+  set "SUCI_TEST_EMBED_MODEL=1"
+  call :mvn "suci-persistence,suci-app" "SearchGateServerTest,SearchRoutesLeakageTest,LeakageV6SearchTest,SearchLimitsTest,AsOfReplayTest"
+  endlocal
+  rmdir /s /q "%OUT%\search" 2>nul
+  mkdir "%OUT%\search"
+  for %%M in (suci-persistence suci-app) do copy /y "%JAVA_DIR%\%%M\target\surefire-reports\TEST-*.xml" "%OUT%\search\" >nul 2>nul
+)
 if "%RUN_TESTS%"=="1" call :has tests && (
   echo r2-gate: item 7: full Maven verify and the three pytest suites
   if not exist "%TMPD%" mkdir "%TMPD%"
@@ -101,7 +112,8 @@ for /f %%C in ('git -C "%REPO%" rev-parse HEAD 2^>nul') do set "COMMIT=%%C"
 (
   echo --out& echo %OUT%& echo --repo& echo %REPO%& echo --leakage-dir& echo %LEAK%& echo --parts& echo %OUT%\parts
   echo --conformance& echo %OUT%\conformance& echo --min-feed-positions& echo %MIN_FEED%& echo --commit& echo %COMMIT%
-  if not "%BENCH%"=="" (echo --bench-dir& echo %BENCH%)
+  echo --search-tests& echo %OUT%\search
+  if not "%EVIDENCE%"=="" (echo --exam-evidence& echo %EVIDENCE%)
   if not "%KEY_FILE%"=="" (echo --key-file& echo %KEY_FILE%)
   for %%K in (maven-verify console-pytest ml-pytest testdata-pytest) do if not "!B_%%K!"=="" (echo --%%K& echo !B_%%K!)
   echo --db-urls& echo %SUCI_TEST_DB_URL%,%SUCI_TEST_RELAY_DB_URL%& echo --db-user& echo %SUCI_TEST_DB_USER%& echo --db-password& echo %SUCI_TEST_DB_PASSWORD%
