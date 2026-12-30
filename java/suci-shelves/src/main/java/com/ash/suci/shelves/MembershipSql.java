@@ -98,16 +98,19 @@ public final class MembershipSql {
                     + " AND " + read.sql("svi.path_ord") + " AND " + read.sql("vol.ltree_path") + after);
         }
         if (t.includes()) {
-            // the Shelf's INCLUDE rows, open ones through shelf_members_shelf and those closed after knownAt through shelf_members_shelf_closed
-            // (both keyed by Shelf), each behind OFFSET 0 so the statistics of other Shelves' rows cannot turn the read into a scan of every
-            // member row. Assumes the index is used; if the plan probe fails, drop the index and restore the old text.
+            // the Shelf's INCLUDE rows, open ones through shelf_members_shelf and those closed after knownAt through shelf_members_shelf_closed_at
+            // (shelf_id, tx_to): both keyed by Shelf, and a row closed before knownAt is passed over in the index, never read. Each behind OFFSET 0
+            // so the statistics of other Shelves' rows cannot turn the read into a scan of every member row. The member rows drive: the node and
+            // the Volumes under it are LATERAL steps behind OFFSET 0, so the planner cannot put the member rows on the inner side of a loop and
+            // read them again for every Volume the reader reaches (leakage v7, search with shelf=: 500 closed hidden rows read 164 times, 8 ms)
             String inForce = "sm.shelf_id = " + s + " AND sm.effect = 'INCLUDE' AND sm.valid_from <= " + va + " AND (sm.valid_to IS NULL OR sm.valid_to > "
                     + va + ") AND sm.tx_from <= " + ka;
             branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM ((SELECT sm.node_id FROM shelf_members sm WHERE "
                     + inForce + " AND sm.tx_to IS NULL OFFSET 0) UNION ALL (SELECT sm.node_id FROM shelf_members sm WHERE " + inForce
                     + " AND sm.tx_to IS NOT NULL AND sm.tx_to > " + ka + " OFFSET 0)) m "
-                    + "JOIN library_nodes mn ON mn.node_id = m.node_id JOIN library_nodes vol ON vol.ltree_path <@ mn.ltree_path AND vol.node_type = 'VOLUME' "
-                    + "WHERE " + read.reaches("mn.ltree_path") + " AND " + read.sql("vol.ltree_path") + after);
+                    + "CROSS JOIN LATERAL (SELECT mn.ltree_path FROM library_nodes mn WHERE mn.node_id = m.node_id AND " + read.reaches("mn.ltree_path")
+                    + " OFFSET 0) mn CROSS JOIN LATERAL (SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM library_nodes vol "
+                    + "WHERE vol.ltree_path <@ mn.ltree_path AND vol.node_type = 'VOLUME' AND " + read.sql("vol.ltree_path") + after + " OFFSET 0) vol");
         }
         String pin = t.includes()
                 ? "(SELECT m.pinned_card FROM shelf_members m WHERE m.shelf_id = " + s + " AND m.effect = 'INCLUDE' AND m.node_id = cand.node_id "
@@ -146,10 +149,9 @@ public final class MembershipSql {
      * <p>Each step is a LATERAL subquery behind OFFSET 0, so the planner can neither reorder them nor lift the filters out: as plain joins, a
      * Shelf with two more member rows (hidden ones) made PostgreSQL scan every library node and hash them against the member rows (leakage v7,
      * {@code facts?shelf=} timed 0.4 to 1.4 ms slower). The rows still open are found through {@code shelf_members_shelf (shelf_id, node_id)},
-     * and rows closed after knownAt (an as-of read) through {@code shelf_members_shelf_closed (shelf_id, node_id)}: both by this Shelf, so such a
-     * read never passes the closed rows other Shelves hold at the node. Assumes the index is used; if the plan probe
-     * ({@code LeakageV7TimingTest.theMembersQueryHasOnePlanInBothWorldsAndReadsNoTableWhole}) fails, drop the index and restore the old text (the
-     * closed rows found through {@code shelf_members_node}, and the LIMITS residual).
+     * and rows closed after knownAt (an as-of read) through {@code shelf_members_shelf_closed (shelf_id, node_id, tx_to)}: both by this Shelf, so
+     * such a read never passes the closed rows other Shelves hold at the node, and the node's rows of this Shelf closed before knownAt are passed
+     * over in the index.
      */
     private static String onPath(String path, String m, String shelf, String where, String va, String ka) {
         String row = "sm.shelf_id = " + shelf + " AND sm.node_id = " + m + "_n.node_id AND " + where + " AND sm.valid_from <= " + va

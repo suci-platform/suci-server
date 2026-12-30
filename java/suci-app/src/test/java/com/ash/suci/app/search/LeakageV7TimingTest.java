@@ -72,7 +72,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
  * word), a graph and facts; and a held @2 of a visible Volume. The plants, in the second world only, are what its Shelves hold of it: DYN's matches
  * of every hidden Edition (50,000 in Den), Den and the Vault's Wing as STAT members, and so the stated residual (§3), a visible Volume whose only
  * match is a held Edition; and closed member rows (20,000 of the hidden Shelves at Pub, one of STAT at each Den Volume), closed before the
- * read, so that the as-of branch of the member read faces the shape {@code shelf_members_shelf_closed} is there for.
+ * read, so that the as-of branch of the member read faces the shape {@code shelf_members_shelf_closed} and {@code shelf_members_shelf_closed_at}
+ * are there for.
  */
 @ExtendWith(LeakageV7Recorder.class)
 @V7(family = "timing", timing = true)
@@ -344,8 +345,8 @@ class LeakageV7TimingTest {
             }
             // closed rows, as added and removed before the read: every hidden Shelf held Pub twenty times (20,000 rows of other Shelves at a node Rita
             // reads), and STAT held each Den Volume once. No read returns them (all closed before now), but the member read's as-of branch must
-            // find STAT's own closed rows by Shelf (shelf_members_shelf_closed), never pass the other Shelves' rows at the node nor scan them all.
-            // Assumes the index is used; if the plan probe fails, drop the index and restore the old text (the residual in LIMITS and MembershipSql).
+            // find STAT's own closed rows by Shelf (shelf_members_shelf_closed, shelf_members_shelf_closed_at), never pass the other Shelves' rows at
+            // the node nor scan them all, and pass over in the index those closed before knownAt.
             SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from, tx_to) SELECT s.id, n.node_id, 'INCLUDE', 'wes', "
                     + "now() - interval '3 hours', now() - interval '3 hours' + g * interval '1 second', now() - interval '2 hours' + g * interval '1 second' "
                     + "FROM unnest(ARRAY[" + String.join(",", hiddenShelves.stream().map(x -> "'" + x + "'::uuid").toList()) + "]) s(id), library_nodes n, "
@@ -544,9 +545,8 @@ class LeakageV7TimingTest {
     /**
      * What a plan may not do to the tables whose size follows hidden content: scan one whole (a Seq Scan), or hash one into a subplan (a hashed
      * subplan reads every row of its key range, all of a Shelf's matches say, to answer one candidate). No allowance: rows closed after knownAt
-     * are read by Shelf through {@code shelf_members_shelf_closed}, so a Seq Scan of shelf_members for them is a finding like any other.
-     * Assumes the index is used; if the plan probe fails, drop the index and restore the old text (the allowance, the residual in LIMITS and
-     * in MembershipSql).
+     * are read by Shelf through {@code shelf_members_shelf_closed} and {@code shelf_members_shelf_closed_at}, so a Seq Scan of shelf_members for
+     * them is a finding like any other.
      */
     static List<String> wholeReads(List<String> plan) {
         List<String> out = new ArrayList<>();
