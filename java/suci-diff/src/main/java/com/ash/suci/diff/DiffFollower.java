@@ -21,8 +21,8 @@ import javax.sql.DataSource;
  * as the Shelves matcher does, under the {@value #LEASE} lease, so one node does it at a time and a row that commits late is never skipped.
  *
  * <ul>
- * <li>A PUBLISHED or RELEASED row of an Edition that has an earlier one asks for (earlier, new) with {@link DiffJob#request}: one row and
- * one job, however often asked. The earlier one is the newest lower version that was ever published or released and is not shredded.</li>
+ * <li>A PUBLISHED or RELEASED row asks for the pairs {@link DiffPairs#forRow} names, with {@link DiffJob#request}: one row and one job a
+ * pair, however often asked (a stored pair whose readings changed since is asked for again).</li>
  * <li>A first Edition asks for nothing. Nothing about a shredded Edition is asked for (the schema refuses, and the request is dropped).</li>
  * <li>Its position, the gap it waits out and the lease token that last moved it are the payload of the one {@value #STATE_KIND} row in
  * {@code work_queue} (a kind no worker claims), written in the same transaction as the requests, so a crash repeats a batch and the
@@ -120,8 +120,8 @@ public final class DiffFollower {
                     return 0;
                 }
                 for (OutboxCursor.Entry<Row> e : step.rows()) {
-                    if (e.row().card() != null && ("PUBLISHED".equals(e.row().kind()) || "RELEASED".equals(e.row().kind()))) {
-                        ask(c, e.row().card());
+                    for (DiffPairs.Pair pair : DiffPairs.forRow(c, e.row().kind(), e.row().card())) {
+                        DiffJob.request(c, pair.volume(), pair.earlier(), pair.later());
                     }
                 }
                 long position = step.rows().isEmpty() ? from.position() : step.rows().getLast().position();
@@ -133,38 +133,6 @@ public final class DiffFollower {
                 throw e;
             } finally {
                 c.setAutoCommit(true);
-            }
-        }
-    }
-
-    /** The diff of the Edition against the one before it ({@link #previous}), asked for in the caller's transaction. */
-    static void ask(Connection c, UUID card) throws SQLException {
-        UUID previous = previous(c, card);
-        if (previous == null) {
-            return;                                                        // a first Edition: nothing to compare with
-        }
-        try (PreparedStatement ps = c.prepareStatement("SELECT volume_node_id FROM catalog_cards WHERE card_id = ?")) {
-            ps.setObject(1, card);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    DiffJob.request(c, rs.getObject(1, UUID.class), previous, card);
-                }
-            }
-        }
-    }
-
-    /**
-     * The one pair rule of S16, shared by the diff follower and the ripple: the Edition before {@code card} is the newest earlier Edition of its
-     * Volume that was ever published or released and is not shredded; null for a first Edition.
-     */
-    public static UUID previous(Connection c, UUID card) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT (SELECT p.card_id FROM catalog_cards p WHERE p.volume_node_id = n.volume_node_id "
-                + "AND p.version_num < n.version_num AND EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = p.card_id AND e.kind IN ('PUBLISHED', 'RELEASED')) "
-                + "AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = p.card_id AND e.kind = 'SHREDDED') ORDER BY p.version_num DESC LIMIT 1) "
-                + "FROM catalog_cards n WHERE n.card_id = ?")) {
-            ps.setObject(1, card);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getObject(1, UUID.class) : null;
             }
         }
     }

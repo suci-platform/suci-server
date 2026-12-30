@@ -60,10 +60,11 @@ public final class DiffJob {
 
     /**
      * The stored pair (earlier, later) with a job to make it, in the caller's transaction; what a publish follower calls for (previous, new).
-     * Idempotent: a pair asked for twice is one row and one job. Empty when a card is shredded: nothing is written about it.
+     * Idempotent: a pair asked for twice is one row and one job; a stored pair whose readings changed since is worked out again. Empty when a
+     * card is shredded: nothing is written about it.
      */
     public static Optional<DiffStore.Row> request(Connection c, UUID volume, UUID earlier, UUID later) throws SQLException {
-        return DiffStore.pending(c, volume, earlier, later, true);
+        return DiffStore.current(c, volume, earlier, later, true);
     }
 
     /** Claims the oldest ready job (or one whose claim ran out) for {@code ttl}. */
@@ -83,21 +84,29 @@ public final class DiffJob {
         });
     }
 
+    /** A worked-out diff and the readings of both sides it was worked out from. */
+    public record Computed(DiffResult result, DiffStore.Readings readings) {
+    }
+
     /** Works out the claimed diff and stores it. A failure is thrown; the caller then calls {@link #failed}. */
     public Outcome run(Claim claim) {
         Optional<DiffStore.Row> row = tx(c -> DiffStore.byId(c, claim.diffId()));
-        if (row.isEmpty() || row.get().state() == DiffState.DONE || row.get().state() == DiffState.TOO_LARGE) {
+        if (row.isEmpty() || row.get().usable()) {
             return finishIfMine(claim) ? Outcome.NOTHING : Outcome.FENCED;
         }
-        Optional<DiffResult> result = compute(row.get().cardA(), row.get().cardB());
+        Optional<Computed> result = compute(row.get().cardA(), row.get().cardB());
         if (result.isEmpty()) {
             return finishIfMine(claim) ? Outcome.NOTHING : Outcome.FENCED;
         }
+        DiffStore.Row was = row.get();
         Boolean stored = tx(c -> {
             if (!mine(c, claim)) {
                 return null;
             }
-            DiffStore.Written w = DiffStore.write(c, claim.diffId(), result.get());
+            // a stale finished row is replaced by a new one for the pair; this job writes into it
+            Optional<DiffStore.Row> target = was.stale() ? DiffStore.current(c, was.volume(), was.cardA(), was.cardB(), false) : Optional.of(was);
+            DiffStore.Written w = target.isEmpty() ? DiffStore.Written.SHREDDED : DiffStore.write(c, target.get().diffId(), result.get().result(),
+                    result.get().readings());
             if (w == DiffStore.Written.SHREDDED) {
                 c.rollback();
                 if (mine(c, claim)) {
@@ -112,35 +121,46 @@ public final class DiffJob {
     }
 
     /**
-     * The diff of (cardA, cardB) worked out from one snapshot of both Editions, or empty when either is shredded or cannot be opened whole.
-     * TOO_LARGE is decided from the passage counts before any text is read.
+     * The diff of (cardA, cardB) worked out from one snapshot of both Editions, with both sides' readings from that snapshot, or empty when
+     * either is shredded or gone. A sealed passage that does not open is a shred only if a fresh look says the card is shredded; otherwise
+     * it is thrown, so the job tries again and in the end FAILS, and the read door answers FAILED. TOO_LARGE is decided from the passage
+     * counts before any text is read.
      */
-    public Optional<DiffResult> compute(UUID cardA, UUID cardB) {
-        Read read = tx(c -> {
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            if (shredded(c, cardA, cardB)) {
-                return null;
+    public Optional<Computed> compute(UUID cardA, UUID cardB) {
+        Read read;
+        try {
+            read = tx(c -> {
+                c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                if (shredded(c, cardA, cardB)) {
+                    return null;
+                }
+                DiffStore.Readings readings = DiffStore.readings(c, cardA, cardB);
+                if (SideReader.passageCount(c, cardA) > Caps.MAX_PASSAGES || SideReader.passageCount(c, cardB) > Caps.MAX_PASSAGES) {
+                    return new Read(null, null, null, readings);
+                }
+                try {
+                    Side a = sides.read(c, cardA), b = sides.read(c, cardB);
+                    return new Read(a, b, sides.terms(c, a, b), readings);
+                } catch (SideReader.Gone e) {
+                    return null;
+                }
+            });
+        } catch (SideReader.Unopened e) {
+            if (tx(c -> shredded(c, cardA, cardB))) {
+                return Optional.empty();
             }
-            if (SideReader.passageCount(c, cardA) > Caps.MAX_PASSAGES || SideReader.passageCount(c, cardB) > Caps.MAX_PASSAGES) {
-                return new Read(null, null, null);
-            }
-            try {
-                Side a = sides.read(c, cardA), b = sides.read(c, cardB);
-                return new Read(a, b, sides.terms(c, a, b));
-            } catch (SideReader.Gone e) {
-                return null;
-            }
-        });
+            throw e;
+        }
         if (read == null) {
             return Optional.empty();
         }
         if (read.a() == null) {
-            return Optional.of(DiffResult.tooLarge());
+            return Optional.of(new Computed(DiffResult.tooLarge(), read.readings()));
         }
-        return Optional.of(algo.diff(read.a(), read.b(), read.terms()));
+        return Optional.of(new Computed(algo.diff(read.a(), read.b(), read.terms()), read.readings()));
     }
 
-    private record Read(Side a, Side b, Terms terms) {
+    private record Read(Side a, Side b, Terms terms, DiffStore.Readings readings) {
     }
 
     /** Whether either card is shredded: its key destroyed or a SHREDDED event. */

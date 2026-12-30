@@ -225,16 +225,18 @@ final class RippleWorld {
         }
     }
 
-    /** A finished diff from a to b with these items, as the diff lane stores one. */
+    /** A finished diff from a to b with these items, as the diff lane stores one, true to both sides' readings now (so not stale). */
     UUID diff(CallNumber vol, UUID a, UUID b, List<DiffItem> items) throws SQLException {
         try (Connection c = ds.getConnection()) {
             UUID diff;
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, state, diff_sha256, counts, computed_at) "
-                    + "VALUES (?, ?, ?, 'DONE', repeat('d', 64), ?::jsonb, now()) RETURNING diff_id")) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, state, diff_sha256, counts, computed_at, "
+                    + "readings_a, readings_b) VALUES (?, ?, ?, 'DONE', repeat('d', 64), ?::jsonb, now(), diff_readings(?), diff_readings(?)) RETURNING diff_id")) {
                 ps.setObject(1, node(vol));
                 ps.setObject(2, a);
                 ps.setObject(3, b);
                 ps.setString(4, Counts.of(items).toJson());
+                ps.setObject(5, a);
+                ps.setObject(6, b);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     diff = rs.getObject(1, UUID.class);

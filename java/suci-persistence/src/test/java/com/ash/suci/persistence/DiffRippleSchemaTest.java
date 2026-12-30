@@ -117,8 +117,8 @@ class DiffRippleSchemaTest {
         for (String text : List.of("'VaR EUR 12m'", "'" + H1.toUpperCase() + "'", "'" + H1 + " '")) {
             assertEquals("23514", state(item + "'TEXT', 90, 'ADDED', NULL, NULL, NULL, NULL, NULL, 0, " + text + ", NULL)"), "a hash, never text: " + text);
         }
-        String insert = "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, diff_sha256, counts, computed_at) VALUES ('" + nodeV + "', '"
-                + V1 + "', '" + V2 + "', 'counts-only', 'DONE', '" + H1 + "', ";
+        String insert = "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, readings_a, readings_b, diff_sha256, counts, computed_at) "
+                + "VALUES ('" + nodeV + "', '" + V1 + "', '" + V2 + "', 'counts-only', 'DONE', '" + H2 + "', '" + H2 + "', '" + H1 + "', ";
         for (String counts : List.of("'{\"NUMBERS\":{\"CHANGED\":\"VaR 12m\"}}'", "'{\"NUMBERS\":{\"VaR\":1}}'", "'{\"Limits\":{\"ADDED\":1}}'",
                 "'{\"TEXT\":{\"ADDED\":-1}}'", "'{\"TEXT\":{\"ADDED\":1.5}}'", "'[1]'", "'{\"TEXT\":3}'")) {
             assertEquals("23514", state(insert + counts + ", now())"), "counts are numbers only: " + counts);
@@ -174,7 +174,10 @@ class DiffRippleSchemaTest {
             st.execute(insert + "'" + V1 + "', '" + V2 + "', 'retry-test')");
             st.execute("UPDATE edition_diffs SET state = 'FAILED', computed_at = now() WHERE algo = 'retry-test'");
             st.execute("UPDATE edition_diffs SET state = 'PENDING', computed_at = NULL WHERE algo = 'retry-test'");     // tried again
-            st.execute("UPDATE edition_diffs SET state = 'DONE', computed_at = now(), diff_sha256 = '" + H2 + "', counts = '" + COUNTS + "' WHERE algo = 'retry-test'");
+            assertEquals("23514", state(c, "UPDATE edition_diffs SET state = 'DONE', computed_at = now(), diff_sha256 = '" + H2 + "', counts = '" + COUNTS
+                    + "' WHERE algo = 'retry-test'"), "a finished diff says what each side's readings were");
+            st.execute("UPDATE edition_diffs SET state = 'DONE', computed_at = now(), diff_sha256 = '" + H2 + "', counts = '" + COUNTS + "', readings_a = '" + H3
+                    + "', readings_b = '" + H3 + "' WHERE algo = 'retry-test'");
             assertEquals("42501", state(c, "UPDATE edition_diffs SET diff_sha256 = '" + H3 + "' WHERE algo = 'retry-test'"));
             c.rollback();
         }
@@ -379,8 +382,9 @@ class DiffRippleSchemaTest {
     }
 
     private static String doneDiff(String a, String b, String algo) throws SQLException {
-        return strings("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, diff_sha256, counts, computed_at) SELECT volume_node_id, '" + a
-                + "', '" + b + "', '" + algo + "', 'DONE', '" + H1 + "', '" + COUNTS + "', now() FROM catalog_cards WHERE card_id = '" + a + "' RETURNING diff_id")
+        return strings("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, readings_a, readings_b, diff_sha256, counts, computed_at) SELECT "
+                + "volume_node_id, '" + a + "', '" + b + "', '" + algo + "', 'DONE', diff_readings('" + a + "'), diff_readings('" + b + "'), '" + H1 + "', '" + COUNTS
+                + "', now() FROM catalog_cards WHERE card_id = '" + a + "' RETURNING diff_id")
                 .getFirst();
     }
 

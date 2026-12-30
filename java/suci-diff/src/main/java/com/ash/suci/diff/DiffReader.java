@@ -127,9 +127,9 @@ public final class DiffReader {
         this.within = within;
     }
 
-    /** The sentence of a missing Volume: the same for a hidden one and for a hidden side. */
+    /** The sentence of a missing node, as every other door says it: the same for a hidden Volume and for a hidden side. */
     static String missing(CallNumber volume) {
-        return "There is no volume " + volume + ".";
+        return "There is no node " + volume + ".";
     }
 
     public Answer read(DiffViewer who, Request r) {
@@ -149,7 +149,15 @@ public final class DiffReader {
             }
         }
         try {
-            return answer(who, r);
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    return answer(who, r);
+                } catch (Stale e) {
+                    if (attempt == 3) {
+                        throw new IllegalStateException("The Editions changed while they were read; ask again.");
+                    }
+                }
+            }
         } catch (RuntimeException e) {
             audit(who, r.volume().toString(), "FAILED", null);
             throw e;
@@ -175,35 +183,42 @@ public final class DiffReader {
         Resolved from = pair.from(), to = pair.to();
         UUID volume = pair.volume();
         if (from.card().equals(to.card())) {
-            return shown(who, r, from, to, SemanticDiff1.done(List.of(), false, false), null);
+            return shown(who, r, from, to, SemanticDiff1.done(List.of(), false, false), null, null, null, null);
         }
         boolean reversed = from.version() > to.version();
         Resolved low = reversed ? to : from, high = reversed ? from : to;
 
-        Optional<DiffStore.Row> stored = tx(c -> DiffStore.find(c, low.card(), high.card(), SemanticDiff.ALGO));
+        // the row and the sides' readings from one snapshot: a usable row's readings are these, and the page is read against them, so a tier
+        // run in between is noticed
+        Found found = tx(c -> {
+            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            return new Found(DiffStore.find(c, low.card(), high.card(), SemanticDiff.ALGO), DiffStore.readings(c, low.card(), high.card()));
+        });
+        Optional<DiffStore.Row> stored = found.row();
         DiffResult result;
         String storedSha;
-        if (stored.isPresent() && stored.get().state() == DiffState.DONE) {
+        DiffStore.Readings expected = stored.isPresent() && stored.get().usable() ? found.readings() : null;
+        if (stored.isPresent() && stored.get().usable() && stored.get().state() == DiffState.DONE) {
             DiffStore.Row row = stored.get();
             List<DiffItem> items = tx(c -> DiffStore.items(c, row.diffId()));
             result = new DiffResult(DiffState.DONE, row.coarse(), row.ontologiesDiffer(), row.diffSha256(), Counts.of(items), items);
             storedSha = row.diffSha256();
-        } else if (stored.isPresent() && stored.get().state() == DiffState.TOO_LARGE) {
+        } else if (stored.isPresent() && stored.get().usable() && stored.get().state() == DiffState.TOO_LARGE) {
             result = DiffResult.tooLarge();
             storedSha = null;
         } else if (stored.isPresent() && stored.get().state() == DiffState.PENDING) {
             audit(who, r.volume().toString(), "ALLOWED", detail(from, to, null));
             return new Accepted(stored.get().diffId(), QUEUED);
         } else {
-            // not stored, or FAILED: worked out here if it is quick, otherwise queued
-            Future<Optional<DiffResult>> f = pool.submit(() -> job.compute(low.card(), high.card()));
-            Optional<DiffResult> got;
+            // not stored, FAILED, or stale (a side's readings changed since): worked out here if it is quick, otherwise queued
+            Future<Optional<DiffJob.Computed>> f = pool.submit(() -> job.compute(low.card(), high.card()));
+            Optional<DiffJob.Computed> got;
             try {
                 got = f.get(within.toMillis(), TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 f.cancel(true);
                 UUID id = tx(c -> {
-                    Optional<DiffStore.Row> row = DiffStore.pending(c, volume, low.card(), high.card(), true);
+                    Optional<DiffStore.Row> row = DiffStore.current(c, volume, low.card(), high.card(), true);
                     if (row.isPresent() && row.get().state() == DiffState.FAILED) {
                         DiffStore.retry(c, row.get().diffId());
                     }
@@ -224,13 +239,14 @@ public final class DiffReader {
             if (got.isEmpty()) {
                 return deny(who, r.volume());                             // an Edition shredded since it was resolved: it is not there
             }
-            DiffResult made = got.get();
+            DiffResult made = got.get().result();
+            DiffStore.Readings readings = got.get().readings();
             DiffStore.Written w = tx(c -> {
-                Optional<DiffStore.Row> row = DiffStore.pending(c, volume, low.card(), high.card(), false);
+                Optional<DiffStore.Row> row = DiffStore.current(c, volume, low.card(), high.card(), false);
                 if (row.isEmpty()) {
                     return DiffStore.Written.SHREDDED;
                 }
-                DiffStore.Written written = DiffStore.write(c, row.get().diffId(), made);
+                DiffStore.Written written = DiffStore.write(c, row.get().diffId(), made, readings);
                 if (written == DiffStore.Written.SHREDDED) {
                     c.rollback();
                 }
@@ -241,15 +257,17 @@ public final class DiffReader {
             }
             result = made;
             storedSha = made.diffSha256();
+            expected = readings;
         }
         if (reversed) {
             result = SemanticDiff1.mirror(result);
         }
-        return shown(who, r, from, to, result, storedSha);
+        return shown(who, r, from, to, result, storedSha, expected, low.card(), high.card());
     }
 
     /** The answer body: the items shown, their text, values and labels read from the two Editions now. */
-    private Answer shown(DiffViewer who, Request r, Resolved from, Resolved to, DiffResult result, String storedSha) {
+    private Answer shown(DiffViewer who, Request r, Resolved from, Resolved to, DiffResult result, String storedSha, DiffStore.Readings expected,
+            UUID low, UUID high) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("volume", r.volume().toString());
         body.put("from", from.version());
@@ -261,18 +279,29 @@ public final class DiffReader {
             audit(who, r.volume().toString(), "ALLOWED", detail(from, to, null));
             return new Shown(body);
         }
-        Rendered rendered = tx(c -> {
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            Side a, b;
-            try {
-                a = sides.read(c, from.card());
-                b = from.card().equals(to.card()) ? a : sides.read(c, to.card());
-            } catch (SideReader.Gone e) {
-                return null;
+        Rendered rendered;
+        try {
+            rendered = tx(c -> {
+                c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                if (expected != null && !expected.equals(DiffStore.readings(c, low, high))) {
+                    throw new Stale();                                     // a tier ran again since the diff was read: its references may move
+                }
+                Side a, b;
+                try {
+                    a = sides.read(c, from.card());
+                    b = from.card().equals(to.card()) ? a : sides.read(c, to.card());
+                } catch (SideReader.Gone e) {
+                    return null;
+                }
+                List<DiffItem> visible = visible(c, who, result.items());
+                return new Rendered(a, b, visible, labels(c, visible));
+            });
+        } catch (SideReader.Unopened e) {
+            if (tx(c -> DiffJob.shredded(c, from.card(), to.card()))) {
+                return deny(who, r.volume());
             }
-            List<DiffItem> visible = visible(c, who, result.items());
-            return new Rendered(a, b, visible, labels(c, visible));
-        });
+            throw e;
+        }
         if (rendered == null) {
             return deny(who, r.volume());
         }
@@ -354,6 +383,16 @@ public final class DiffReader {
         body.put("nextCursor", more ? String.valueOf(r.cursor() + page.size()) : null);
         audit(who, r.volume().toString(), "ALLOWED", detail(from, to, storedSha));
         return new Shown(body);
+    }
+
+    /** The sides' readings moved between working the diff out (or finding it) and reading the page: the read starts again. */
+    private static final class Stale extends RuntimeException {
+        Stale() {
+            super(null, null, false, false);
+        }
+    }
+
+    private record Found(Optional<DiffStore.Row> row, DiffStore.Readings readings) {
     }
 
     private record Rendered(Side a, Side b, List<DiffItem> items, Map<Long, String[]> labels) {
@@ -449,8 +488,10 @@ public final class DiffReader {
     private static final class Index {
         final Map<Integer, Side.Passage> passages = new HashMap<>();
         final Map<Long, Side.Fact> facts = new HashMap<>();
+        final Set<Ref.Quad> quads;
 
         Index(Side s) {
+            quads = new HashSet<>(s.quads());
             s.passages().forEach(p -> passages.put(p.ordinal(), p));
             s.facts().forEach(f -> facts.put(((long) f.tier() << 32) | (f.ordinal() & 0xffffffffL), f));
         }
@@ -493,6 +534,11 @@ public final class DiffReader {
                 }
             }
             case Ref.Quad q -> {
+                boolean found = ix.quads.contains(q);                      // still a statement of this Edition, read through it
+                m.put("found", found);
+                if (!found) {
+                    return m;
+                }
                 m.put("subject", label(labels, q.subject()));
                 m.put("predicate", label(labels, q.predicate()));
                 m.put("object", label(labels, q.object()));
@@ -527,9 +573,10 @@ public final class DiffReader {
         return m;
     }
 
-    /** A changed number's difference and percentage, only when unit and currency are the same on both sides: no conversion, ever. */
+    /** A changed number's difference and percentage, only when kind, unit and currency are the same on both sides: no conversion, ever. */
     static void difference(Map<String, Object> m, Side.Fact a, Side.Fact b) {
-        if (a == null || b == null || a.value() == null || b.value() == null || !java.util.Objects.equals(a.unitUcum(), b.unitUcum())
+        if (a == null || b == null || a.value() == null || b.value() == null || !java.util.Objects.equals(a.kind(), b.kind())
+                || !java.util.Objects.equals(a.unitUcum(), b.unitUcum())
                 || !java.util.Objects.equals(a.currency(), b.currency())) {
             return;
         }
@@ -594,8 +641,8 @@ public final class DiffReader {
     }
 
     /**
-     * Edition {@code n}: readable now and shown by the as-of rule at some instant this caller's card then reached the Volume; or held, never
-     * shredded, for a curator at the Volume.
+     * Edition {@code n}: the one given now; or readable now and shown by the as-of rule for a stretch at either end of which this caller's card
+     * reached the Volume; or held, never shredded, for a curator at the Volume.
      */
     private static Optional<Resolved> byNumber(Connection c, DiffViewer who, CallNumber call, UUID volume, int n) throws SQLException {
         UUID card;
@@ -623,43 +670,71 @@ public final class DiffReader {
         if (!readable) {
             return held && who.curate().covers(call) ? Optional.of(new Resolved(card, n, true)) : Optional.empty();
         }
-        for (Instant at : shownAt(c, volume, card)) {
-            if (who.then() == null || who.then().covers(call, at)) {
+        // the Edition the reader is given now needs only the scope now, which compare() has tested already
+        if (current(c, volume, card)) {
+            return Optional.of(new Resolved(card, n, false));
+        }
+        // an earlier one: shown for some stretch, and the caller's card then reached the Volume at either end of it (granted during it, or
+        // revoked during it, the caller could read it at one end)
+        List<Instant> at = new ArrayList<>();
+        List<Boolean> given = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(stretchesSql())) {
+            ps.setObject(1, volume);
+            ps.setObject(2, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    at.add(rs.getTimestamp(1).toInstant());
+                    given.add(rs.getBoolean(2));
+                }
+            }
+        }
+        Instant now = Instant.now();
+        for (int i = 0; i < at.size(); i++) {
+            if (!given.get(i) || (i > 0 && given.get(i - 1))) {
+                continue;                                                    // not the start of a stretch
+            }
+            Instant end = now;
+            for (int j = i + 1; j < at.size(); j++) {
+                if (!given.get(j)) {
+                    end = at.get(j).minusNanos(1_000);                       // the last microsecond before another Edition (or none) took over
+                    break;
+                }
+            }
+            if (who.then() == null || who.then().covers(call, at.get(i)) || who.then().covers(call, end)) {
                 return Optional.of(new Resolved(card, n, false));
             }
         }
         return Optional.empty();
     }
 
-    /**
-     * The instants at which the as-of rule gave this card (the rule then, still readable now), among those at which an Edition can begin to
-     * be shown: its commit, its effective time, its publication or release, and a change of the document's window. The scrubber's rule
-     * ({@code Ticks}), for one card.
-     */
-    static String shownAtSql() {
-        return "WITH rs_v AS (SELECT ?::uuid AS id, ?::uuid AS card), "
-                + "c AS MATERIALIZED (SELECT cc.card_id, cc.committed_at, cc.effective_at FROM catalog_cards cc, rs_v WHERE cc.card_id = rs_v.card), "
-                + "t AS MATERIALIZED (SELECT DISTINCT x.at FROM c CROSS JOIN LATERAL ("
-                + "SELECT c.committed_at AS at "
-                + "UNION ALL SELECT c.effective_at WHERE c.effective_at IS NOT NULL "
-                + "UNION ALL SELECT e.at FROM edition_events e WHERE e.card_id = c.card_id AND e.kind IN ('PUBLISHED', 'RELEASED') "
-                + "UNION ALL SELECT w.effective_at FROM volume_windows w, rs_v WHERE w.volume_node_id = rs_v.id AND w.effective_at IS NOT NULL "
-                + "UNION ALL SELECT w.tx_from FROM volume_windows w, rs_v WHERE w.volume_node_id = rs_v.id) x WHERE x.at <= now()) "
-                + "SELECT t.at FROM t, rs_v WHERE " + ReaderSql.editionAsOf("rs_v.id", "t.at", "t.at") + " = rs_v.card ORDER BY t.at";
-    }
-
-    private static List<Instant> shownAt(Connection c, UUID volume, UUID card) throws SQLException {
-        List<Instant> out = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement(shownAtSql())) {
+    /** Whether the card is the one the as-of rule gives a reader of the Volume now. */
+    private static boolean current(Connection c, UUID volume, UUID card) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(" + ReaderSql.editionAsOf("?::uuid", "now()", "now()") + " = ?::uuid, FALSE)")) {
             ps.setObject(1, volume);
             ps.setObject(2, card);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(rs.getTimestamp(1).toInstant());
-                }
+                rs.next();
+                return rs.getBoolean(1);
             }
         }
-        return out;
+    }
+
+    /**
+     * Every instant at which the Edition a reader of the Volume is given can change (any of its Editions' commit, effective time and events,
+     * and the document's window: its start, its end and each change of it), oldest first, each with whether the as-of rule gives this card
+     * then (the rule then, still readable now). A stretch of this card runs from an instant that gives it to the next that does not.
+     */
+    static String stretchesSql() {
+        return "WITH rs_v AS (SELECT ?::uuid AS id, ?::uuid AS card), "
+                + "t AS MATERIALIZED (SELECT DISTINCT x.at FROM rs_v CROSS JOIN LATERAL ("
+                + "SELECT cc.committed_at AS at FROM catalog_cards cc WHERE cc.volume_node_id = rs_v.id "
+                + "UNION ALL SELECT cc.effective_at FROM catalog_cards cc WHERE cc.volume_node_id = rs_v.id AND cc.effective_at IS NOT NULL "
+                + "UNION ALL SELECT e.at FROM edition_events e JOIN catalog_cards cc ON cc.card_id = e.card_id WHERE cc.volume_node_id = rs_v.id "
+                + "UNION ALL SELECT w.effective_at FROM volume_windows w WHERE w.volume_node_id = rs_v.id AND w.effective_at IS NOT NULL "
+                + "UNION ALL SELECT w.expires_at FROM volume_windows w WHERE w.volume_node_id = rs_v.id AND w.expires_at IS NOT NULL "
+                + "UNION ALL SELECT w.tx_from FROM volume_windows w WHERE w.volume_node_id = rs_v.id "
+                + "UNION ALL SELECT w.tx_to FROM volume_windows w WHERE w.volume_node_id = rs_v.id AND w.tx_to IS NOT NULL) x WHERE x.at <= now()) "
+                + "SELECT t.at, COALESCE(" + ReaderSql.editionAsOf("rs_v.id", "t.at", "t.at") + " = rs_v.card, FALSE) FROM t, rs_v ORDER BY t.at";
     }
 
     // ------------------------------------------------------------------------------------------------------------- audit

@@ -122,7 +122,7 @@ public final class Tasks {
                 if (row == null) {
                     throw RippleException.noTask();
                 }
-                if (!r.taskWork().covers(row.callNumber())) {
+                if (!mayClose(r, row.kind(), row.callNumber())) {
                     throw new RippleException(RippleException.Kind.FORBIDDEN, "Closing a task needs task.work at its document.");
                 }
                 if (row.state() != TaskState.OPEN) {
@@ -217,7 +217,9 @@ public final class Tasks {
      * scopes' SQL is built from Call Numbers only.
      */
     private static String visible(Reader r) {
-        return "(" + r.read().sql("n.ltree_path") + " AND ((t.kind <> 'ripple.pin' AND (t.assignee_principal = ? OR t.assignee_group = ANY (?::text[]) OR ("
+        // the reader also reads the source Volume, and its Edition is open now (review B1): a task never tells anyone of a change they may not read
+        return "(" + r.read().sql("n.ltree_path") + " AND sn.ltree_path IS NOT NULL AND " + r.read().sql("sn.ltree_path") + " AND "
+                + RippleSql.openNow("t.source_card") + " AND ((t.kind <> 'ripple.pin' AND (t.assignee_principal = ? OR t.assignee_group = ANY (?::text[]) OR ("
                 + r.taskWork().sql("n.ltree_path") + " AND " + r.curate().sql("n.ltree_path") + "))) "
                 + "OR (t.kind = 'ripple.pin' AND EXISTS (SELECT 1 FROM shelves s LEFT JOIN library_nodes h ON h.node_id = s.home_node_id WHERE s.shelf_id = t.shelf_id AND ("
                 + "(s.kind = 'SHELF' AND h.ltree_path IS NOT NULL AND " + r.curate().sql("h.ltree_path") + ") OR (s.kind = 'STUDY_TABLE' AND s.owner = ?) "
@@ -293,7 +295,7 @@ public final class Tasks {
             }
         }
         return new TaskView(row.task(), row.kind(), row.node(), row.callNumber().toString(), row.shelf(), row.state(), row.created(), row.replaced(),
-                row.closed(), note, row.shredded(), source, facts, quads, sentence(row));
+                row.closed(), note, row.shredded(), source, facts, quads, sentence(row), row.state() == TaskState.OPEN && mayClose(r, row.kind(), row.callNumber()));
     }
 
     /** The diff items behind a task, each side's value or quad given only for an Edition the reader may read ({@code old}: the previous one too). */
@@ -338,6 +340,14 @@ public final class Tasks {
         }
         Object[] q = (Object[]) a.getArray();
         return new Ref.Quad(((Number) q[0]).longValue(), ((Number) q[1]).longValue(), ((Number) q[2]).longValue(), ((Number) q[3]).longValue());
+    }
+
+    /**
+     * Whether a reader who sees the task may close it (ruling 2 of the review): task.work at its document, or, for a pin, being one of its Shelf's
+     * editors, which seeing a pin task already means. An agent closes nothing.
+     */
+    private static boolean mayClose(Reader r, TaskKind kind, CallNumber document) {
+        return !r.agent() && (kind == TaskKind.PIN || r.taskWork().covers(document));
     }
 
     private static String sentence(Row row) {

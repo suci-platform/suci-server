@@ -4,16 +4,20 @@ package com.ash.suci.ripple;
 import com.ash.suci.core.cluster.Cluster;
 import com.ash.suci.core.cluster.ClusterException;
 import com.ash.suci.core.cluster.Lease;
-import com.ash.suci.diff.DiffFollower;
+import com.ash.suci.diff.DiffPairs;
+import com.ash.suci.diff.DiffStore;
 import com.ash.suci.diff.DiffItem;
-import com.ash.suci.diff.SemanticDiff;
 import com.ash.suci.persistence.OutboxCursor;
+import com.ash.suci.persistence.ReaderSql;
 import com.ash.suci.persistence.PgCluster;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -63,11 +67,14 @@ public final class RippleMatcher {
     static final int MOST_ATTEMPTS = 120;
     /** How long a job waits before it is tried again. */
     static final Duration WAIT = Duration.ofSeconds(30);
+    /** A job claim's life, its own and not the lease's, so a long run is not claimed again by another node while it is planned (at least the TTL). */
+    static final Duration CLAIM = Duration.ofMinutes(10);
 
     static final String NOT_MADE = "The diff this ripple needs was not made.";
     static final String SHREDDED = "An Edition of this ripple was shredded.";
     static final String NOT_WORKED = "The ripple could not be worked out.";
     static final String NO_RUN = "The queued ripple names no run.";
+    static final String HELD = "The Edition is held; its ripple runs when it is released.";
 
     private static final System.Logger LOG = System.getLogger(RippleMatcher.class.getName());
 
@@ -207,8 +214,10 @@ public final class RippleMatcher {
                 int runs = 0;
                 for (OutboxCursor.Entry<Row> e : step.rows()) {
                     Row r = e.row();
-                    if ((r.kind().equals("PUBLISHED") || r.kind().equals("RELEASED")) && r.card() != null && schedule(c, r.card(), e.position())) {
-                        runs++;
+                    for (DiffPairs.Pair pair : DiffPairs.forRow(c, r.kind(), r.card())) {
+                        if (schedule(c, pair.later(), pair.earlier(), e.position())) {
+                            runs++;
+                        }
                     }
                 }
                 long position = step.rows().isEmpty() ? from.position() : step.rows().getLast().position();
@@ -225,14 +234,11 @@ public final class RippleMatcher {
     }
 
     /**
-     * The run of a newly readable Edition, from the Edition before it by the one pair rule the diff follower uses
-     * ({@link DiffFollower#previous}); true when a run was written now (false: a first Edition, or a run already there).
+     * The run of an Edition from the one before it, by the diff's pair rule ({@link DiffPairs#forRow}: the newest earlier Edition readable now;
+     * for a release also the Edition after the released one); true when a job was queued now. A first Edition makes no run. A run already
+     * there gets no second one, but a run parked while its Edition was held ({@link #HELD}) is queued again when the Edition is released.
      */
-    private static boolean schedule(Connection c, UUID card, long position) throws SQLException {
-        UUID previous = DiffFollower.previous(c, card);
-        if (previous == null) {
-            return false;
-        }
+    private static boolean schedule(Connection c, UUID card, UUID previous, long position) throws SQLException {
         UUID run = null;
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO ripple_runs (card_id, previous_card_id, log_position) VALUES (?, ?, ?) "
                 + "ON CONFLICT (card_id) DO NOTHING RETURNING run_id")) {
@@ -246,7 +252,10 @@ public final class RippleMatcher {
             }
         }
         if (run == null) {
-            return false;
+            run = parked(c, card);
+            if (run == null) {
+                return false;
+            }
         }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO work_queue (kind, partition_key, payload) VALUES (?, ?, jsonb_build_object('runId', ?::text))")) {
             ps.setString(1, RippleVocabulary.WORK);
@@ -255,6 +264,18 @@ public final class RippleMatcher {
             ps.executeUpdate();
         }
         return true;
+    }
+
+    /** The card's run when it is unfinished and has no job waiting or claimed (it was parked while its Edition was held); else null. */
+    private static UUID parked(Connection c, UUID card) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT r.run_id FROM ripple_runs r WHERE r.card_id = ? AND r.state IN ('PENDING', 'RUNNING') "
+                + "AND NOT EXISTS (SELECT 1 FROM work_queue w WHERE w.kind = ? AND w.payload ->> 'runId' = r.run_id::text AND w.state IN ('READY', 'CLAIMED'))")) {
+            ps.setObject(1, card);
+            ps.setString(2, RippleVocabulary.WORK);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getObject(1, UUID.class) : null;
+            }
+        }
     }
 
     /** Where a matcher with no recorded position starts: the log's first row, so nothing logged before its first run is missed. */
@@ -341,7 +362,7 @@ public final class RippleMatcher {
                 + "FOR UPDATE SKIP LOCKED) RETURNING work_id, payload ->> 'runId', attempts")) {
             c.setAutoCommit(true);
             ps.setString(1, node);
-            ps.setLong(2, Math.max(1, ttl.toSeconds()));
+            ps.setLong(2, Math.max(CLAIM.toSeconds(), ttl.toSeconds()));
             ps.setString(3, RippleVocabulary.WORK);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? new Claim(rs.getLong(1), rs.getString(2), rs.getInt(3)) : null;
@@ -369,6 +390,23 @@ public final class RippleMatcher {
                 fail(c, run, claim.work(), SHREDDED);
                 return;
             }
+            // ruling 3: a held Edition parks its run until it is released; one not yet effective waits for its date, uncounted
+            try (PreparedStatement ps = c.prepareStatement("SELECT " + ReaderSql.readableNow("cc.card_id") + ", cc.effective_at FROM catalog_cards cc WHERE cc.card_id = ?")) {
+                ps.setObject(1, run.card());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        if (!rs.getBoolean(1)) {
+                            finish(c, claim.work(), "DONE", HELD);   // the run stays PENDING: the release queues it again (schedule)
+                            return;
+                        }
+                        OffsetDateTime effective = rs.getObject(2, OffsetDateTime.class);
+                        if (effective != null && effective.toInstant().isAfter(Instant.now())) {
+                            until(c, claim.work(), effective.toInstant());
+                            return;
+                        }
+                    }
+                }
+            }
             ready = ready(c, run);
             if (ready == null) {
                 if (claim.attempts() >= MOST_ATTEMPTS) {
@@ -389,27 +427,42 @@ public final class RippleMatcher {
         commit(plan(run, ready.passages()), claim.work());
     }
 
-    /** The run's diff when it is finished (DONE or TOO_LARGE) and the new Edition's passages are there, or search is off for it; else null. */
+    /**
+     * The run's diff when it is usable (finished and true to both sides' readings now: {@link DiffStore#current}, which forgets a stale one and
+     * asks for the pair again) and the new Edition's passages are there, or search is off for it; else null. Asking is idempotent, so a diff the
+     * follower has not asked for yet is asked for here.
+     */
     private static Ready ready(Connection c, RippleRun run) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT d.diff_id, d.state, EXISTS (SELECT 1 FROM chunk_state s WHERE s.card_id = cc.card_id), "
-                + "search_is_off(cc.volume_node_id) FROM catalog_cards cc LEFT JOIN edition_diffs d ON d.card_a = ? AND d.card_b = cc.card_id AND d.algo = ? "
-                + "WHERE cc.card_id = ?")) {
-            ps.setObject(1, run.previousCard());
-            ps.setString(2, SemanticDiff.ALGO);
-            ps.setObject(3, run.card());
+        boolean passages, off;
+        UUID volume;
+        try (PreparedStatement ps = c.prepareStatement("SELECT cc.volume_node_id, EXISTS (SELECT 1 FROM chunk_state s WHERE s.card_id = cc.card_id), "
+                + "search_is_off(cc.volume_node_id) FROM catalog_cards cc WHERE cc.card_id = ?")) {
+            ps.setObject(1, run.card());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
                 }
-                UUID diff = rs.getObject(1, UUID.class);
-                String state = rs.getString(2);
-                boolean passages = rs.getBoolean(3), off = rs.getBoolean(4);
-                if (diff == null || !("DONE".equals(state) || "TOO_LARGE".equals(state)) || !(passages || off)) {
-                    return null;
-                }
-                return new Ready(diff, passages);
+                volume = rs.getObject(1, UUID.class);
+                passages = rs.getBoolean(2);
+                off = rs.getBoolean(3);
             }
         }
+        boolean auto = c.getAutoCommit();
+        c.setAutoCommit(false);
+        Optional<DiffStore.Row> row;
+        try {
+            row = DiffStore.current(c, volume, run.previousCard(), run.card(), true);
+            c.commit();
+        } catch (SQLException | RuntimeException e) {
+            c.rollback();
+            throw e;
+        } finally {
+            c.setAutoCommit(auto);
+        }
+        if (row.isEmpty() || !row.get().usable() || !(passages || off)) {
+            return null;
+        }
+        return new Ready(row.get().diffId(), passages);
     }
 
     /**
@@ -462,11 +515,16 @@ public final class RippleMatcher {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
+                // the key rows first, then the run's row: a shred takes them in that order too (review B4)
+                boolean shredded = RippleSql.shredded(c, List.of(p.run().card(), p.run().previousCard()));
                 RunState state;
-                try (PreparedStatement ps = c.prepareStatement("SELECT state FROM ripple_runs WHERE run_id = ? FOR UPDATE")) {
+                UUID diff;
+                try (PreparedStatement ps = c.prepareStatement("SELECT state, diff_id FROM ripple_runs WHERE run_id = ? FOR UPDATE")) {
                     ps.setObject(1, p.run().run());
                     try (ResultSet rs = ps.executeQuery()) {
-                        state = rs.next() ? RunState.valueOf(rs.getString(1)) : null;
+                        boolean found = rs.next();
+                        state = found ? RunState.valueOf(rs.getString(1)) : null;
+                        diff = found ? rs.getObject(2, UUID.class) : null;
                     }
                 }
                 if (state == null || state == RunState.DONE || state == RunState.FAILED) {
@@ -474,8 +532,13 @@ public final class RippleMatcher {
                     c.commit();
                     return false;
                 }
-                if (RippleSql.shredded(c, List.of(p.run().card(), p.run().previousCard()))) {
+                if (shredded) {
                     failIn(c, p.run(), work, SHREDDED);
+                    c.commit();
+                    return false;
+                }
+                if (!Objects.equals(diff, p.run().diff())) {
+                    later(c, work, null);                         // the diff was reworked since the plan (review L6): plan again from the new one
                     c.commit();
                     return false;
                 }
@@ -535,7 +598,10 @@ public final class RippleMatcher {
                 + "source_run, source_card, dependent_card, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) "
                 + "ON CONFLICT (node_id, source_volume, kind, shelf_id) WHERE state = 'OPEN' DO UPDATE SET assignee_principal = EXCLUDED.assignee_principal, "
                 + "assignee_group = EXCLUDED.assignee_group, by_permission = EXCLUDED.by_permission, source_run = EXCLUDED.source_run, "
-                + "source_card = EXCLUDED.source_card, dependent_card = EXCLUDED.dependent_card, detail = EXCLUDED.detail, replaced_at = now()")) {
+                + "source_card = EXCLUDED.source_card, dependent_card = EXCLUDED.dependent_card, detail = EXCLUDED.detail, replaced_at = now() "
+                // a run that finishes late never replaces what a newer Edition's run wrote (review L5)
+                + "WHERE (SELECT n.version_num FROM catalog_cards n WHERE n.card_id = EXCLUDED.source_card) "
+                + ">= (SELECT o.version_num FROM catalog_cards o WHERE o.card_id = tasks.source_card)")) {
             ps.setString(1, e.kind().code());
             ps.setObject(2, e.node());
             ps.setObject(3, p.sourceVolume());
@@ -597,6 +663,16 @@ public final class RippleMatcher {
             ps.setString(1, error);
             ps.setLong(2, WAIT.toSeconds());
             ps.setLong(3, work);
+            ps.executeUpdate();
+        }
+    }
+
+    /** Puts the job back until {@code at} without counting this claim: waiting for an effective date is not a failed attempt. */
+    private static void until(Connection c, long work, Instant at) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'READY', claimed_by = NULL, claim_expires = NULL, error = NULL, "
+                + "available_at = ?, attempts = GREATEST(attempts - 1, 0) WHERE work_id = ?")) {
+            ps.setObject(1, at.atOffset(ZoneOffset.UTC));
+            ps.setLong(2, work);
             ps.executeUpdate();
         }
     }

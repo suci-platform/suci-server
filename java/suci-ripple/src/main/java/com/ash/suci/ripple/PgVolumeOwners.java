@@ -118,6 +118,15 @@ public final class PgVolumeOwners implements VolumeOwners {
                 ps.executeUpdate();
             }
         }
+        // the Volume's open tasks go to the new owner at once (review L11); who sees them is still decided at read time, the source included
+        try (PreparedStatement ps = c.prepareStatement("UPDATE tasks SET assignee_principal = ?, assignee_group = ?, by_permission = ? "
+                + "WHERE node_id = ? AND state = 'OPEN' AND kind IN ('ripple.quote', 'ripple.citation')")) {
+            ps.setString(1, person);
+            ps.setString(2, group);
+            ps.setString(3, person == null && group == null ? Owner.Curators.PERMISSION : null);
+            ps.setObject(4, volume);
+            ps.executeUpdate();
+        }
         RippleAudit.line(c, node, r.principal(), RippleVocabulary.AUDIT_OWNER_SET, volume.toString(), "ALLOWED", "{\"changeId\":\"" + change + "\"}");
         return person != null || group != null ? owner : new Owner.Curators();
     }

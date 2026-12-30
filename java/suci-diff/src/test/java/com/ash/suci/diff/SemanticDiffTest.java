@@ -102,14 +102,36 @@ class SemanticDiffTest {
         assertEquals(ab.counts().get(Section.TEXT, ItemKind.ADDED), ba.counts().get(Section.TEXT, ItemKind.REMOVED));
     }
 
-    /** Triples that differ over a text that did not are the reading's, not the document's. */
+    /**
+     * Triples that differ over a text that did not are the reading's when a run that reads it moved; with nothing moved they are the
+     * document's, which ripples more, never less (S16 review L1).
+     */
     @Test
-    void triplesOverAnUnchangedTextAreTheReadings() {
+    void triplesOverAnUnchangedTextAreTheReadingsOnlyWhenARunMoved() {
         List<Side.Passage> p = passages("One passage that stays exactly as it was.");
-        DiffResult r = ALGO.diff(Fx.side(Fx.CARD_A, 1, p, List.of(), List.of(new Ref.Quad(1, 10, 20, 30))),
-                Fx.side(Fx.CARD_B, 2, p, List.of(), List.of(new Ref.Quad(2, 10, 20, 31))), Fx.NONE);
+        Side a = Fx.side(Fx.CARD_A, 1, p, List.of(), List.of(new Ref.Quad(1, 10, 20, 30)));
+        Side b = Fx.side(Fx.CARD_B, 2, p, List.of(), List.of(new Ref.Quad(2, 10, 20, 31)));
+        Terms moved = new Terms() {
+            @Override
+            public boolean blank(long term) {
+                return false;
+            }
+
+            @Override
+            public boolean singleValued(long predicate) {
+                return false;
+            }
+
+            @Override
+            public boolean runsDiffer() {
+                return true;
+            }
+        };
+        DiffResult r = ALGO.diff(a, b, moved);
         assertTrue(r.items().stream().allMatch(i -> i.cause() == Cause.EXTRACTOR));
         assertTrue(r.items().stream().noneMatch(DiffItem::ripples));
+        DiffResult same = ALGO.diff(a, b, Fx.NONE);
+        assertTrue(same.items().stream().allMatch(i -> i.cause() == Cause.CONTENT), "no run moved: the document's");
     }
 
     @Test

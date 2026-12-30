@@ -247,9 +247,9 @@ class DiffServerTest {
         assertEquals(hidden.text(), shredded.text(), "a shredded Edition answers as a Volume the reader may not read");
         assertEquals(404, missing.status());
         assertEquals(404, shredded.status());
-        assertEquals("There is no volume " + V + ".", hidden.body().path("detail").asText(), hidden.text());
+        assertEquals("There is no node " + V + ".", hidden.body().path("detail").asText(), hidden.text());
         assertEquals(404, nowhere.status());
-        assertEquals("There is no volume cn=Nope," + STACK + ".", nowhere.body().path("detail").asText());
+        assertEquals("There is no node cn=Nope," + STACK + ".", nowhere.body().path("detail").asText());
         assertTrue(count("SELECT count(*) FROM audit_log WHERE action = 'edition.diff' AND principal_id = 'hana' AND outcome = 'DENIED' AND detail IS NULL") >= 1);
     }
 

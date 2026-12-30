@@ -19,10 +19,11 @@ import java.util.List;
  * @param shredded a shred emptied the task's references (it was dismissed if open)
  * @param source   null when the reader may not read the source's new Edition now
  * @param sentence what the task asks, in one sentence
+ * @param mayClose this reader may close it now (the console offers the button only then)
  */
 public record TaskView(java.util.UUID task, TaskKind kind, java.util.UUID document, String callNumber, java.util.UUID shelf, TaskState state,
         Instant createdAt, Instant replacedAt, Instant closedAt, String note, boolean shredded, Source source, List<TaskDetail.FactKey> facts,
-        List<Ref.Quad> quads, String sentence) {
+        List<Ref.Quad> quads, String sentence, boolean mayClose) {
 
     public TaskView {
         facts = List.copyOf(facts);

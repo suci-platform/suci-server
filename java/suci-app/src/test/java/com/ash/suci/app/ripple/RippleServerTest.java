@@ -70,6 +70,10 @@ class RippleServerTest {
     MockMvc mvc;
     @Autowired
     DataSource ds;
+    @Autowired
+    com.ash.suci.app.security.Authority authority;
+    @Autowired
+    RippleReaders readers;
     final ObjectMapper json = new ObjectMapper();
 
     @DynamicPropertySource
@@ -317,8 +321,10 @@ class RippleServerTest {
         Answer owner = post("owen", "/api/v1/tasks/" + task + "/close", "{\"state\":\"DONE\",\"note\":\"Mine.\"}");
         assertEquals(403, owner.status(), "the owner sees the task but holds no task.work there: " + owner.text());
         assertEquals("Closing a task needs task.work at its document.", owner.body().path("detail").asText());
+        assertFalse(get("owen", "/api/v1/tasks/" + task).body().path("mayClose").asBoolean(), "the console offers the owner no button");
         Answer seen = get("cara", "/api/v1/tasks/" + task);
         assertEquals(200, seen.status(), "a holder of task.work with content.curate there who reads the document sees it: " + seen.text());
+        assertTrue(seen.body().path("mayClose").asBoolean(), seen.text());
         Answer done = post("cara", "/api/v1/tasks/" + task + "/close", "{\"state\":\"DONE\",\"note\":\"The procedure now says EUR 10m.\"}");
         assertEquals(200, done.status(), done.text());
         assertEquals("DONE", done.body().path("state").asText());
@@ -399,5 +405,19 @@ class RippleServerTest {
         assertEquals("owen", set.body().path("person").asText());
         assertTrue(count("SELECT count(*) FROM audit_log WHERE action = 'volume.owner.set' AND principal_id = 'cara' AND outcome = 'ALLOWED'") >= 1);
         assertTrue(count("SELECT count(*) FROM audit_log WHERE action = 'volume.owner.set' AND principal_id = 'owen' AND outcome = 'DENIED'") >= 1);
+    }
+
+    /** Review L2: the ripple's task.work scope is the rule of Authority.holds, node by node. */
+    @Test
+    void taskWorkIsTheRuleOfHolds() throws Exception {
+        List<String> nodes = List.of("o=Bank", RISK, OPS, WALL, HR, POLICY, PROC, DESK);
+        for (String who : List.of("owen", "wally", "cara", "hana", "cora", "rita")) {
+            var reader = readers.of(who);
+            for (String n : nodes) {
+                CallNumber cn = CallNumber.parse(n);
+                assertEquals(authority.holds(who, "task.work", cn), reader.taskWork().covers(cn), who + " at " + n);
+            }
+        }
+        assertTrue(readers.of("cara").taskWork().covers(CallNumber.parse(PROC)), "a curator holds task.work where they curate");
     }
 }

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.keys.LocalMasterKey;
 import com.ash.suci.diff.Cause;
 import com.ash.suci.diff.DiffItem;
@@ -22,6 +23,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -431,5 +434,167 @@ class RippleTest {
         assertEquals(RippleException.Kind.FORBIDDEN, assertThrows(RippleException.class, () -> owners.set(w.reader("owen", false), id, new Owner.Person("owen"))).kind());
         assertEquals(RippleException.Kind.NOT_FOUND, assertThrows(RippleException.class, () -> owners.set(w.reader("wally", false), id, new Owner.Person("wally"))).kind());
         assertEquals(2, w.count("SELECT count(*) FROM audit_log WHERE action = 'volume.owner.set' AND outcome = 'ALLOWED' AND target = '" + id + "'"));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------- the review's fixes (S16 review)
+
+    private static UUID taskId(String kind, UUID node, UUID sourceCard) throws SQLException {
+        try (Connection c = db.ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT task_id FROM tasks WHERE kind = ? AND node_id = ? AND source_card = ?")) {
+            ps.setString(1, kind);
+            ps.setObject(2, node);
+            ps.setObject(3, sourceCard);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), kind + " for " + node + " from " + sourceCard);
+                return rs.getObject(1, UUID.class);
+            }
+        }
+    }
+
+    /** The reader {@link RippleWorld#reader} builds, without task.work anywhere. */
+    private static Reader withoutTaskWork(String principal) {
+        Reader r = w.reader(principal, false);
+        return new Reader(principal, false, r.groups(), r.read(), r.curate(), Scope.NONE, false);
+    }
+
+    /** Edition {@code v} of a policy whose VaR fact went from the previous Edition's value to {@code value}, with its diff, published. */
+    private static UUID nextEdition(CallNumber pol, int v, UUID previous, String value) throws SQLException {
+        UUID e = w.card(pol, v);
+        w.fact(e, 1, 0, RippleWorld.VAR, null, value, "EUR");
+        w.chunked(e);
+        w.diff(pol, previous, e, List.of(new DiffItem(Section.NUMBERS, 0, ItemKind.CHANGED, Cause.CONTENT, new Ref.Fact(1, 0), new Ref.Fact(1, 0), null)));
+        w.publish(e);
+        return e;
+    }
+
+    /** B1: a task is shown only to someone who reads its source now; a curator of the document who does not gets the 404 of a missing task. */
+    @Test
+    void aTaskIsShownOnlyToThoseWhoReadItsSource() throws SQLException {
+        w.exec("INSERT INTO principals (principal_id, kind, display_name) VALUES ('dora', 'USER', 'Dora')");
+        w.grant(RippleWorld.OPS, "dora", Permission.CURATE);                // curates the citing document, reads nothing of Risk
+        UUID id = taskId("ripple.citation", w.node(citer), p5);
+        TaskView cara = tasks.get(w.reader("cara", false), id);
+        assertNotNull(cara.source(), "the curator who reads the source sees the task and its source");
+        assertTrue(cara.mayClose());
+        RippleException hidden = assertThrows(RippleException.class, () -> tasks.get(w.reader("dora", false), id));
+        RippleException missing = assertThrows(RippleException.class, () -> tasks.get(w.reader("dora", false), UUID.randomUUID()));
+        assertEquals(RippleException.Kind.NOT_FOUND, hidden.kind());
+        assertEquals(missing.getMessage(), hidden.getMessage());
+        assertTrue(tasks.list(w.reader("dora", false), TaskState.OPEN, Tasks.MOST).isEmpty(), "nor is it listed");
+    }
+
+    /**
+     * Ruling 5 and L5: a second ripple replaces the open tasks' references, for a null and a non-null shelf_id, without doubling them. L4: a
+     * document already citing the new Edition's own @n is not flagged. L1: a Shelf's editor closes a pin without task.work, and the view says who
+     * may close.
+     */
+    @Test
+    void aSecondRippleReplacesTheOpenTasksReferences() throws SQLException {
+        CallNumber pol = w.volume(RippleWorld.POLS, "Twice");
+        CallNumber citing = w.volume(RippleWorld.PROCS, "CitesTwice"), fresh = w.volume(RippleWorld.PROCS, "CitesNewest");
+        long cites = w.iri("urn:p:cites");
+        UUID a1 = w.card(pol, 1);
+        w.fact(a1, 1, 0, RippleWorld.VAR, null, "21", "EUR");
+        w.publish(a1);
+        UUID c1 = w.card(citing, 1);
+        w.quad(w.graph(c1, citing, 1), w.iri("urn:entity:cites-twice"), cites, w.iri(RippleWorld.editionIri(pol, 1)));
+        w.publish(c1);
+        w.owner(citing, "owen", null);
+        UUID f1 = w.card(fresh, 1);
+        w.quad(w.graph(f1, fresh, 1), w.iri("urn:entity:cites-newest"), cites, w.iri(RippleWorld.editionIri(pol, 2)));
+        w.publish(f1);
+        w.owner(fresh, "owen", null);
+        UUID board = w.shelf(RippleWorld.OPS, "cara");
+        w.pin(board, pol, a1);
+
+        UUID a2 = nextEdition(pol, 2, a1, "22");
+        ripple(matcher, a2);
+        UUID citation = taskId("ripple.citation", w.node(citing), a2);
+        UUID pin = taskId("ripple.pin", w.node(pol), a2);
+        assertEquals(0, w.count("SELECT count(*) FROM tasks WHERE node_id = '" + w.node(fresh) + "'"), "already citing @2: not stale");
+
+        // the Shelf now pins @2; @3 is published
+        w.exec("UPDATE shelf_members SET tx_to = now() WHERE shelf_id = '" + board + "' AND tx_to IS NULL");
+        w.pin(board, pol, a2);
+        UUID a3 = nextEdition(pol, 3, a2, "23");
+        ripple(matcher, a3);
+        assertEquals(citation, taskId("ripple.citation", w.node(citing), a3), "the same open task, its references replaced (null shelf_id)");
+        assertEquals(pin, taskId("ripple.pin", w.node(pol), a3), "the same open pin task (non-null shelf_id)");
+        assertEquals(1, w.count("SELECT count(*) FROM tasks WHERE node_id = '" + w.node(citing) + "' AND kind = 'ripple.citation'"));
+        assertEquals(1, w.count("SELECT count(*) FROM tasks WHERE shelf_id = '" + board + "'"));
+        assertEquals(2, w.count("SELECT count(*) FROM tasks WHERE task_id IN ('" + citation + "', '" + pin + "') AND replaced_at IS NOT NULL "
+                + "AND source_card = '" + a3 + "'"));
+
+        // L1: the view says who may close; a pin is closed by its Shelf's editor without task.work
+        assertFalse(tasks.get(withoutTaskWork("owen"), citation).mayClose());
+        assertEquals(RippleException.Kind.FORBIDDEN,
+                assertThrows(RippleException.class, () -> tasks.close(withoutTaskWork("owen"), citation, TaskState.DONE, "Mine.")).kind());
+        Reader editor = withoutTaskWork("cara");
+        assertTrue(tasks.get(editor, pin).mayClose());
+        TaskView closed = tasks.close(editor, pin, TaskState.DONE, "The Shelf now pins the newest Edition.");
+        assertEquals(TaskState.DONE, closed.state());
+        assertFalse(closed.mayClose(), "a closed task is closed by nobody");
+    }
+
+    /** B3: a run worked before its Edition is effective waits for the date, without counting the claim, and writes nothing yet. */
+    @Test
+    void aRunWaitsForItsEditionsEffectiveDate() throws SQLException {
+        CallNumber pol = w.volume(RippleWorld.POLS, "Ahead");
+        CallNumber quoting = w.volume(RippleWorld.PROCS, "QuotesAhead");
+        UUID e1 = w.card(pol, 1);
+        w.fact(e1, 1, 0, RippleWorld.VAR, null, "31", "EUR");
+        w.publish(e1);
+        dependentQuoting(quoting, "31", "EUR");
+        w.owner(quoting, "owen", null);
+        Instant effective = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        UUID e2;
+        try (Connection c = db.ds.getConnection(); PreparedStatement ps = c.prepareStatement("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, "
+                + "sha256, signature, signing_key_id, signed_manifest, protection, lake_format, lake_snapshot_ref, edition_graph_uri, effective_at) "
+                + "VALUES (?, 2, ?, repeat('a', 64), '\\x00', 'sk-test', '{}', 'NONE', 'delta', 's', ?, ?) RETURNING card_id")) {
+            ps.setObject(1, w.node(pol));
+            ps.setString(2, "v=2," + pol);
+            ps.setString(3, RippleWorld.editionIri(pol, 2));
+            ps.setObject(4, effective.atOffset(java.time.ZoneOffset.UTC));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                e2 = rs.getObject(1, UUID.class);
+            }
+        }
+        w.fact(e2, 1, 0, RippleWorld.VAR, null, "32", "EUR");
+        w.chunked(e2);
+        w.diff(pol, e1, e2, List.of(new DiffItem(Section.NUMBERS, 0, ItemKind.CHANGED, Cause.CONTENT, new Ref.Fact(1, 0), new Ref.Fact(1, 0), null)));
+        w.publish(e2);
+        ripple(matcher, e2);
+        RippleRun run = runOf(e2);
+        assertEquals(RunState.PENDING, run.state(), "not finished: it waits");
+        assertTrue(taskRows(e2).isEmpty());
+        assertEquals(1, w.count("SELECT count(*) FROM work_queue WHERE kind = 'ripple.run' AND payload ->> 'runId' = '" + run.run() + "' AND state = 'READY' "
+                + "AND available_at = '" + effective + "'::timestamptz AND attempts = 0"), "back on the queue until the effective date, the claim not counted");
+    }
+
+    /** Ruling 3: an Edition quarantined before its run is worked parks the run; its release queues the run again, which then writes its tasks. */
+    @Test
+    void aQuarantinedEditionRipplesWhenReleased() throws SQLException {
+        CallNumber pol = w.volume(RippleWorld.POLS, "Held");
+        CallNumber quoting = w.volume(RippleWorld.PROCS, "QuotesHeld");
+        UUID h1 = w.card(pol, 1);
+        w.fact(h1, 1, 0, RippleWorld.VAR, null, "41", "EUR");
+        w.publish(h1);
+        dependentQuoting(quoting, "41", "EUR");
+        w.owner(quoting, "owen", null);
+        UUID h2 = nextEdition(pol, 2, h1, "42");
+        w.event(h2, "QUARANTINED");
+        ripple(matcher, h2);
+        RippleRun run = runOf(h2);
+        assertEquals(RunState.PENDING, run.state(), "parked, not finished");
+        assertTrue(taskRows(h2).isEmpty());
+        assertEquals(0, w.count("SELECT count(*) FROM work_queue WHERE kind = 'ripple.run' AND payload ->> 'runId' = '" + run.run() + "' AND state IN ('READY', 'CLAIMED')"));
+
+        w.event(h2, "RELEASED");
+        assertTrue(matcher.follow().runs() >= 1, "the release queues the parked run again");
+        long work = w.count("SELECT work_id FROM work_queue WHERE kind = 'ripple.run' AND payload ->> 'runId' = '" + run.run() + "' AND state = 'READY'");
+        matcher.work(new RippleMatcher.Claim(work, run.run().toString(), 1));
+        assertEquals(RunState.DONE, runOf(h2).state());
+        assertEquals("owen", only(taskRows(h2), "ripple.quote", w.node(quoting)).person());
+        assertEquals(1, w.count("SELECT count(*) FROM ripple_runs WHERE card_id = '" + h2 + "'"), "still one run for the Edition");
     }
 }

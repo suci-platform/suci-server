@@ -56,7 +56,9 @@ public final class SemanticDiff1 implements SemanticDiff {
             items.add(new DiffItem(Section.NUMBERS, k, p.kind(), p.cause(), p.a() == null ? null : p.a().ref(), p.b() == null ? null : p.b().ref(),
                     p.parent() < 0 ? null : p.parent()));
         }
-        Cause tripleCause = textUnchanged ? Cause.EXTRACTOR : Cause.CONTENT;
+        // the reading's only when the text is the same and something that reads it moved: the facts' extractors or a tier's run
+        boolean moved = !extractors(a).equals(extractors(b)) || terms.runsDiffer();
+        Cause tripleCause = textUnchanged && moved ? Cause.EXTRACTOR : Cause.CONTENT;
         for (int k = 0; k < triples.items().size(); k++) {
             TripleDiff.Pending p = triples.items().get(k);
             items.add(new DiffItem(Section.TRIPLES, k, p.kind(), tripleCause, p.a(), p.b(), null));
@@ -68,6 +70,14 @@ public final class SemanticDiff1 implements SemanticDiff {
         }
         boolean ontologies = !a.ontologyVersions().equals(b.ontologyVersions());
         return done(items, text.coarse() || triples.coarse(), ontologies);
+    }
+
+    private static java.util.Set<String> extractors(Side s) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Side.Fact f : s.facts()) {
+            out.add(f.extractor());
+        }
+        return out;
     }
 
     /** A finished diff of these items: their counts and their hash. */

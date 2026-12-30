@@ -36,8 +36,11 @@ public final class AnswerNotices {
      *
      * @param previousCard the Edition the answer relied on, and {@code card} the one after it: the console links the diff between them
      * @param sentence     the one sentence ({@link RippleVocabulary#NOTICE}), with the answer's date (UTC)
+     * @param volume       the Call Number of the Volume that changed, read by the asker (every used passage passed the check), with the Edition
+     *                     numbers {@code from} and {@code to}: the diff the notice links to
      */
-    public record Notice(UUID answer, UUID run, UUID previousCard, UUID card, String state, Instant createdAt, String sentence) {
+    public record Notice(UUID answer, UUID run, UUID previousCard, UUID card, String state, Instant createdAt, String sentence, String volume, int from,
+            int to) {
     }
 
     private final DataSource ds;
@@ -104,12 +107,15 @@ public final class AnswerNotices {
 
     /** The reader's notices (of one answer, or all when null) that pass the check now. */
     private static List<Notice> visible(Connection c, Reader r, UUID only) throws SQLException {
-        record Row(UUID answer, UUID run, UUID previous, UUID card, String state, Instant created, Instant answeredAt) {
+        record Row(UUID answer, UUID run, UUID previous, UUID card, String state, Instant created, Instant answeredAt, String volume, int from, int to) {
         }
         List<Row> rows = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT x.answer_id, x.run_id, rr.previous_card_id, rr.card_id, x.state, x.created_at, a.at "
-                + "FROM answer_notices x JOIN librarian_answers a ON a.answer_id = x.answer_id JOIN ripple_runs rr ON rr.run_id = x.run_id "
-                + "WHERE a.principal = ? AND (?::uuid IS NULL OR x.answer_id = ?::uuid) ORDER BY x.created_at DESC, x.answer_id, x.run_id LIMIT ?")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT x.answer_id, x.run_id, rr.previous_card_id, rr.card_id, x.state, x.created_at, a.at, vn.call_number, "
+                + "pc.version_num, nc.version_num FROM answer_notices x JOIN librarian_answers a ON a.answer_id = x.answer_id JOIN ripple_runs rr ON rr.run_id = x.run_id "
+                + "JOIN catalog_cards nc ON nc.card_id = rr.card_id JOIN catalog_cards pc ON pc.card_id = rr.previous_card_id "
+                + "JOIN library_nodes vn ON vn.node_id = nc.volume_node_id "
+                // the Edition that changed the passage is open now (review B2): no notice of a change readers may not read yet, or no longer
+                + "WHERE " + RippleSql.openNow("rr.card_id") + " AND a.principal = ? AND (?::uuid IS NULL OR x.answer_id = ?::uuid) ORDER BY x.created_at DESC, x.answer_id, x.run_id LIMIT ?")) {
             ps.setString(1, r.principal());
             ps.setObject(2, only);
             ps.setObject(3, only);
@@ -117,13 +123,11 @@ public final class AnswerNotices {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     rows.add(new Row(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getObject(4, UUID.class),
-                            rs.getString(5), instant(rs.getTimestamp(6)), instant(rs.getTimestamp(7))));
+                            rs.getString(5), instant(rs.getTimestamp(6)), instant(rs.getTimestamp(7)), rs.getString(8), rs.getInt(9), rs.getInt(10)));
                 }
             }
         }
-        if (rows.isEmpty()) {
-            return List.of();
-        }
+        // the check runs even with no notice, so a notice that fails it costs what no notice costs (review L10)
         // every used passage of each answer: the Edition the rule gave at the answer's own pair, still readable now, in a Volume read now
         Map<UUID, Boolean> ok = new HashMap<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT p.answer_id, n.call_number, " + ReaderSql.publishedAsOf("cc", "a.valid_at", "a.known_at")
@@ -142,7 +146,8 @@ public final class AnswerNotices {
         for (Row row : rows) {
             if (Boolean.TRUE.equals(ok.get(row.answer()))) {
                 LocalDate on = row.answeredAt().atOffset(ZoneOffset.UTC).toLocalDate();
-                out.add(new Notice(row.answer(), row.run(), row.previous(), row.card(), row.state(), row.created(), RippleVocabulary.NOTICE.formatted(on)));
+                out.add(new Notice(row.answer(), row.run(), row.previous(), row.card(), row.state(), row.created(), RippleVocabulary.NOTICE.formatted(on),
+                        row.volume(), row.from(), row.to()));
             }
         }
         return out;

@@ -15,6 +15,8 @@ import com.ash.suci.ripple.RippleRuns;
 import com.ash.suci.ripple.TaskState;
 import com.ash.suci.ripple.TaskView;
 import com.ash.suci.ripple.Tasks;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -131,6 +133,8 @@ public class RippleController {
             m.put("state", n.state());
             m.put("createdAt", n.createdAt().toString());
             m.put("sentence", n.sentence());
+            m.put("answerLink", "/api/v1/reading-rooms/answers/" + n.answer());
+            m.put("diffLink", "/api/v1/editions/diff?volume=" + URLEncoder.encode(n.volume(), StandardCharsets.UTF_8) + "&from=" + n.from() + "&to=" + n.to());
             return m;
         }).toList());
     }
@@ -234,6 +238,7 @@ public class RippleController {
         m.put("facts", t.facts());
         m.put("quads", t.quads());
         m.put("sentence", t.sentence());
+        m.put("mayClose", t.mayClose());
         return m;
     }
 

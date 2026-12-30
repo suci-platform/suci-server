@@ -441,7 +441,7 @@ constants of the algorithm, not settings (see LIMITS).
 
 ## Impact Ripple: background work (Sprint 16)
 After publication, the ripple matcher, which one node runs at a time under the `ripple-matcher` lease, writes one run for each published or
-released Edition that has a previous one (the same pair as the diff: the newest earlier Edition ever published or released and not shredded),
+released Edition that has a previous one (the same pair as the diff, `DiffPairs`: the newest earlier Edition readable now; a release also pairs the released Edition with the one after it),
 and queues it as `ripple.run` work. Every node works those runs one at a time; a run waits for its diff and its passages, and is tried again
 a while later. The cap of 5,000 counted edges a run is a constant, not a setting (see LIMITS).
 

@@ -156,7 +156,7 @@ public final class PgDependents implements Dependents {
     }
 
     private static void citations(Connection c, RippleRun run, UUID source, List<DiffItem> rippling, int most, Map<Key, Gather> edges) throws SQLException {
-        Set<Long> volumeTerms = volumeTerms(c, source);
+        Set<Long> volumeTerms = volumeTerms(c, source, run.card());
         Map<Long, Set<TaskDetail.Item>> entityItems = entities(c, run, rippling);
         Set<Long> objects = new LinkedHashSet<>(volumeTerms);
         objects.addAll(entityItems.keySet());
@@ -189,11 +189,29 @@ public final class PgDependents implements Dependents {
         }
     }
 
-    /** The term ids of the source Volume's IRIs: every Edition's IRI, and each without its {@code @version}, as far as they are terms at all. */
-    private static Set<Long> volumeTerms(Connection c, UUID source) throws SQLException {
+    static final String RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+
+    /** The term id of an IRI, or null when it is no term. */
+    private static Long term(Connection c, String iri) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT term_id FROM rdf_terms WHERE term_hash = decode(?, 'hex')")) {
+            ps.setString(1, HexFormat.of().formatHex(TermIds.hash(new Term.Iri(iri))));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        }
+    }
+
+    /**
+     * The term ids of the source Volume's IRIs, as far as they are terms at all: the IRI of every Edition up to the previous one (below the run's
+     * card), and each without its {@code @version}. The new Edition's own {@code @n} is left out: a dependent that already cites it is not stale
+     * (review L4). The IRIs are the percent-encoded form the catalogue stores in {@code edition_graph_uri}.
+     */
+    private static Set<Long> volumeTerms(Connection c, UUID source, UUID card) throws SQLException {
         Set<String> iris = new LinkedHashSet<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT edition_graph_uri FROM catalog_cards WHERE volume_node_id = ? ORDER BY version_num")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT p.edition_graph_uri FROM catalog_cards p WHERE p.volume_node_id = ? "
+                + "AND p.version_num < (SELECT n.version_num FROM catalog_cards n WHERE n.card_id = ?) ORDER BY p.version_num")) {
             ps.setObject(1, source);
+            ps.setObject(2, card);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String iri = rs.getString(1);
@@ -227,10 +245,14 @@ public final class PgDependents implements Dependents {
      */
     private static Map<Long, Set<TaskDetail.Item>> entities(Connection c, RippleRun run, List<DiffItem> rippling) throws SQLException {
         Map<Long, Set<TaskDetail.Item>> named = new HashMap<>();
+        Long type = term(c, RDF_TYPE);
         for (DiffItem d : rippling) {
             if (d.section() == Section.TRIPLES && d.a() instanceof Ref.Quad q) {
                 named.computeIfAbsent(q.subject(), x -> new LinkedHashSet<>()).add(item(d));
-                named.computeIfAbsent(q.object(), x -> new LinkedHashSet<>()).add(item(d));
+                if (type == null || q.predicate() != type) {
+                    // the class of an rdf:type statement is no entity: removing the last "x a C" would flag every Volume with a C (review L8)
+                    named.computeIfAbsent(q.object(), x -> new LinkedHashSet<>()).add(item(d));
+                }
             }
         }
         Map<Long, Set<TaskDetail.Item>> out = new TreeMap<>();
