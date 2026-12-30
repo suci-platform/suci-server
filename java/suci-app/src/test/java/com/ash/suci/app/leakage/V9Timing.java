@@ -47,7 +47,11 @@ public final class V9Timing {
     }
 
     /** What the gate made of a probe, with every measurement it took (v7's measurements: paired shift, interval, gate, K-S beside). */
-    public record Result(String what, Verdict verdict, List<V7Timing.Attempt> attempts) {
+    public record Result(String what, Verdict verdict, List<V7Timing.Attempt> attempts, boolean ownLoad) {
+
+        public Result(String what, Verdict verdict, List<V7Timing.Attempt> attempts) {
+            this(what, verdict, attempts, false);
+        }
 
         public V7Timing.Attempt last() {
             return attempts.getLast();
@@ -69,6 +73,9 @@ public final class V9Timing {
                 m.put("maxLoadOverride", loadOverride());
             }
             m.put("gateMode", gate());
+            if (ownLoad) {
+                m.put("ownLoad", true);                               // the probe's own work is the load: no load rule in the measurement
+            }
             if (oneSided()) {
                 m.put("oneSided", true);
             }
@@ -97,9 +104,33 @@ public final class V9Timing {
 
     /** Measures {@code a} against {@code b} until the gate can decide, at most {@code attempts} times (see the class comment). */
     static Result judge(String what, int warmUp, int samples, int attempts, V7Timing.Call a, V7Timing.Call b, double maxLoad) throws Exception {
+        return judge(what, warmUp, samples, attempts, a, b, maxLoad, false);
+    }
+
+    /**
+     * A probe whose own work is the machine's load (t1: its publishers, the Dock and the embedding; leakage v9 review B4): the caller asks for a
+     * quiet machine once, with {@link #awaitQuietBeforeOwnLoad}, before that work starts; the measurements then have no load rule (no wait, no
+     * re-measurement, no SHARED for load), and the figures say {@code ownLoad}.
+     */
+    public static Result judgeOwnLoad(String what, V7Timing.Call a, V7Timing.Call b) throws Exception {
+        return judge(what, WARM_UP, SAMPLES, ATTEMPTS, a, b, Double.POSITIVE_INFINITY, true);
+    }
+
+    /** Gate mode: waits once for a quiet machine before a probe starts its own load (no-op otherwise). */
+    public static void awaitQuietBeforeOwnLoad(String what) throws InterruptedException {
+        if (gate()) {
+            if (V7Timing.load()[0] < 0) {
+                throw new IllegalStateException("Gate mode needs the machine's one-minute load, and this machine does not give it.");
+            }
+            awaitQuiet(what);
+        }
+    }
+
+    static Result judge(String what, int warmUp, int samples, int attempts, V7Timing.Call a, V7Timing.Call b, double maxLoad, boolean ownLoad)
+            throws Exception {
         List<V7Timing.Attempt> seen = new ArrayList<>();
         boolean doubted = false;
-        boolean gate = gate();
+        boolean gate = gate() && !ownLoad;
         if (gate && V7Timing.load()[0] < 0) {
             throw new IllegalStateException("Gate mode needs the machine's one-minute load, and this machine does not give it.");
         }
@@ -121,14 +152,14 @@ public final class V9Timing {
             seen.add(t);
             System.out.println("Leakage v9 timing " + what + " (measurement " + (k + 1) + "): " + t);
             if (doubted ? t.surelyIn() : t.within()) {
-                return new Result(what, Verdict.CLEAN, seen);
+                return new Result(what, Verdict.CLEAN, seen, ownLoad);
             }
             if (t.surelyOut() && !(t.load() > maxLoad)) {
-                return new Result(what, Verdict.FINDING, seen);
+                return new Result(what, Verdict.FINDING, seen, ownLoad);
             }
             doubted = true;
         }
-        return new Result(what, Verdict.SHARED, seen);
+        return new Result(what, Verdict.SHARED, seen, ownLoad);
     }
 
     /**

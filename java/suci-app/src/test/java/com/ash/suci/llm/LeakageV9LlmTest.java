@@ -195,7 +195,7 @@ class LeakageV9LlmTest {
             assertEquals(Status.OK, r.status(), r.reason());
             assertFalse(fake.requests.isEmpty(), "the passage was sent, so the probe reads a real request");
             Map<String, String> forbidden = V9Wire.of("the principal", PRINCIPAL, "the card id", card.toString(), "the Volume's Call Number", volume.toString(),
-                    "the Wing's Call Number", wing.toString(), "the node path", volume.ltree(), "the Volume's name", volume.rdns().getFirst().value());
+                    "the Wing's Call Number", wing.toString(), "the node path", volume.ltree());
             List<String> findings = new ArrayList<>(V9Wire.findIn(V9Wire.messages("the Messages API", fake), forbidden));
             for (FakeMessagesServer.Recorded req : fake.requests) {
                 for (String field : List.of("metadata", "user_id", "service_tier")) {

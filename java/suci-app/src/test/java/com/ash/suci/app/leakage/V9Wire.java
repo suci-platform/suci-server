@@ -24,6 +24,9 @@ public final class V9Wire {
 
     /** The fields an embeddings request may carry, and nothing else (OpenAiEmbedder: model, input, encoding_format, dimensions). */
     public static final Set<String> EMBEDDING_FIELDS = Set.of("model", "input", "encoding_format", "dimensions");
+    /** The headers an embeddings request may carry (review L3): any other is a finding. */
+    public static final Set<String> EMBEDDING_HEADERS = Set.of("authorization", "content-type", "content-length", "host", "user-agent", "accept",
+            "connection", "upgrade", "http2-settings");
 
     private V9Wire() {
     }
@@ -101,6 +104,11 @@ public final class V9Wire {
             } catch (Exception e) {
                 findings.add("a request body that is not JSON was sent");
                 continue;
+            }
+            for (String h : r.headers().keySet()) {
+                if (!EMBEDDING_HEADERS.contains(h.toLowerCase(java.util.Locale.ROOT))) {
+                    findings.add("the header " + h + " was sent with an embeddings request");
+                }
             }
             for (Iterator<String> it = body.fieldNames(); it.hasNext();) {
                 String f = it.next();

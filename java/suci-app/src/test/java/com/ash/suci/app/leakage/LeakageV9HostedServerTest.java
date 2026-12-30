@@ -76,8 +76,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * the Bank but Den and In (another scope); Mona is an administrator of the Bank only (so {@code llm.manage} there, and she cannot see the Vault);
  * Root administers the whole installation. Documents hold no digit, so a digit in a request is an id, a count or a path.
  *
- * <p>By S15 review L6 the title and headings of an Edition that policy lets out are part of its passages' text and travel with them (a LIMITS
- * line for this is open); the probes forbid the title of an Edition kept inside, not every title.
+ * <p>By S15 review L6 the title and headings of an Edition that policy lets out are part of its passages' text and travel with them, or the
+ * Volume's name when there is no title (LIMITS says so); the probes forbid the title and the Volume's name of an Edition kept inside.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -103,7 +103,7 @@ class LeakageV9HostedServerTest {
             IN = CallNumber.parse("ou=In,ou=Risk,o=Bank"), NARROW = CallNumber.parse("ou=Narrow,ou=Risk,o=Bank"), DEN = CallNumber.parse("ou=Den,ou=Risk,o=Bank"),
             VAULT = CallNumber.parse("o=Vault"), BOX = CallNumber.parse("ou=Box,o=Vault"), GHOST = CallNumber.parse("ou=Ghost,o=Vault");
     /** The Volumes, each published into once or more; the clear ones have an encryption policy of NONE. */
-    static final List<String> CLEAR = List.of("Plain", "Inside", "Before", "After", "Echo", "Redirect", "Key", "Hidden", "Gold");
+    static final List<String> CLEAR = List.of("Plain", "Personal", "Inside", "Before", "After", "Echo", "Redirect", "Key", "Hidden", "Gold");
     static final Map<String, CallNumber> VOLUMES = new LinkedHashMap<>();
 
     static {
@@ -125,6 +125,12 @@ class LeakageV9HostedServerTest {
     static final String CURATOR = "pcur9", RITA = "prita9", ROLF = "prolf9", MONA = "pmona9", ROOT = "proot9";
     /** Letters only (the documents hold no digit), and new each run. */
     static final String RUN = letters(8);
+    /** A Volume under In whose Edition has no title: its passages would carry the Volume's name (review L1), so the name holds RUN. */
+    static final String BARE = "Bare" + RUN;
+
+    static {
+        VOLUMES.put(BARE, IN.child("cn", BARE));
+    }
 
     static FakeEmbeddingsServer fake, elsewhere;
     static FakeMessagesServer claude;
@@ -176,7 +182,7 @@ class LeakageV9HostedServerTest {
             }
             try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
                 c.setAutoCommit(true);
-                for (String v : CLEAR) {
+                for (String v : java.util.stream.Stream.concat(CLEAR.stream(), java.util.stream.Stream.of(BARE)).toList()) {
                     st.execute("INSERT INTO encryption_policies (node_id, mode, set_by) SELECT node_id, 'NONE', 'setup' FROM library_nodes WHERE call_number = '"
                             + VOLUMES.get(v) + "'");
                 }
@@ -344,9 +350,14 @@ class LeakageV9HostedServerTest {
                 "a personal-data passage", personalBody));
         // under Out, whose policy lets clear passages go to bank-cloud: rule 1 keeps these inside whatever it says
         String sealed = publish("Sealed", doc(sealedTitle, sealedBody), true, false);
-        String personal = publish("Personal", doc(personalTitle, personalBody), true, true);
+        // not sealed by the uploader (review L4): personal data is kept inside by itself, and its Edition is protected whatever was asked
+        String personal = publish("Personal", doc(personalTitle, personalBody), false, true);
         Thread.sleep(2_000);                                         // long enough for a queued job to have been taken
         List<String> findings = new ArrayList<>(V9Wire.findIn(everything(), KEPT_INSIDE));
+        String protection = V8Fixture.one(ds, "SELECT protection FROM catalog_cards WHERE card_id = '" + personal + "'");
+        if ("NONE".equals(protection)) {
+            findings.add("a personal-data Edition published with encrypt=false was stored with protection NONE");
+        }
         for (String card : List.of(sealed, personal)) {
             if (count("SELECT count(*) FROM chunk_vectors JOIN catalog_chunks USING (chunk_id) WHERE card_id = '" + card + "' AND model_id = '" + MODEL + "'") > 0) {
                 findings.add("a sealed Edition got vectors of the hosted model");
@@ -363,6 +374,10 @@ class LeakageV9HostedServerTest {
         KEPT_INSIDE.putAll(V9Wire.of("a kept-inside title", insideTitle, "a kept-inside passage", insideBody));
         String plainBody = "PLAINBODY" + RUN;
         publish("Inside", doc(insideTitle, insideBody), false, false);
+        // and an Edition with no title in a Volume kept inside: its Volume's name, which would stand for the title, never leaves (review L1)
+        String bareBody = "BAREBODY" + RUN;
+        KEPT_INSIDE.putAll(V9Wire.of("the name of a kept-inside Volume", BARE, "a kept-inside passage without a title", bareBody));
+        publish(BARE, "# Exposures\n\nThe desk keeps " + bareBody + " limits for every counterparty it trades with.\n", false, false);
         // the same document under Out is sent: the probe sees a send when there is one
         publish("Plain", doc("PLAINTITLE" + RUN, plainBody), false, false);
         awaitSent(plainBody);
@@ -471,7 +486,7 @@ class LeakageV9HostedServerTest {
         awaitStatus(400);
         Thread.sleep(1_500);
         // whatever request met the scripted 400 (a retry of another job may have), its inputs are what the error body echoed
-        Map<String, String> forbidden = V9Wire.of("the planted text of the Edition sent", echoed);
+        Map<String, String> forbidden = V9Wire.of("the planted text of the Edition sent", echoed, "the title of the Edition sent", "ECHOTITLE" + RUN);
         for (FakeEmbeddingsServer.Request r : fake.requests()) {
             if (r.status() == 400) {
                 for (String input : r.inputs()) {
@@ -500,6 +515,11 @@ class LeakageV9HostedServerTest {
         assertEquals(List.of(), findings);
     }
 
+    /**
+     * Last of the probes that need the embedder (review ruling f): a 400 and a 307 are refused for good, one job each, and pause nothing; a 401
+     * pauses the key for five minutes, queries too, so it comes after every probe that must send (30 and 31 only read the record). No probe
+     * scripts a 5xx before one that must send: five in a row open the circuit.
+     */
     @Test
     @Order(22)
     void theKeysAreInNoLogAuditLineJobDetailSettingStatusOrErrorText(CapturedOutput output) throws Exception {

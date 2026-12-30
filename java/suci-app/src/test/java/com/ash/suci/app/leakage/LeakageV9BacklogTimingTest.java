@@ -17,6 +17,8 @@ import com.ash.suci.embed.hosted.Canary;
 import com.ash.suci.embed.hosted.HostedIdentity;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgDirectory;
+import com.ash.suci.persistence.PgVectors;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.sql.Connection;
@@ -31,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -193,59 +196,73 @@ class LeakageV9BacklogTimingTest {
         return b;
     }
 
+    static PgVectors.Model model() {
+        return new PgVectors.Model(MODEL, HostedIdentity.parse(IDENTITY).sha256(), DIMS, PgVectors.Model.HOSTED, IDENTITY);
+    }
+
+    /** How many requests the heavy world's embedder has had for hidden passages. */
+    static long hiddenSent() {
+        return heavy.fake.requests().stream().filter(r -> r.all().contains("hidden")).count();
+    }
+
     @Test
     @V9(key = "t1")
     void aSearchWhile10000HiddenPassagesArePublishedAndEmbeddedAgainst10() throws Exception {
+        for (V9World w : List.of(heavy, light)) {
+            w.check(model());                                       // the first search finds the model checked (review B1)
+        }
         String expected = V9World.comparable(light.search("brita", body()));
         assertEquals(expected, V9World.comparable(heavy.search("brita", body())), "the two worlds answer alike before the backlog");
-        assertFalse(expected.startsWith("model=null"), "searched by meaning: " + expected);
+        assertFalse(V9World.fellBack(light.search("brita", body())), "searched by meaning: " + expected);
+        // gate mode: a quiet machine once, before the probe's own work starts; that work is then the load (review B4)
+        V9Timing.awaitQuietBeforeOwnLoad("t1");
         AtomicBoolean stop = new AtomicBoolean();
         AtomicInteger heavyUp = new AtomicInteger(), lightUp = new AtomicInteger();
         ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
         ConcurrentLinkedQueue<String> differ = new ConcurrentLinkedQueue<>();
         AtomicInteger heavyFallbacks = new AtomicInteger(), lightFallbacks = new AtomicInteger();
-        ExecutorService pool = Executors.newFixedThreadPool(5);
+        // the heavy backlog's sends, once a second, so the last measurement can be shown to have run while it was alive (review L7)
+        List<long[]> sends = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(6);
         try {
             for (int t = 0; t < 4; t++) {                          // four uploads at once in the heavy world: a backlog for the Dock and the embedder
                 pool.submit(publisher(heavy, HEAVY_EDITIONS, true, stop, heavyUp, errors));
             }
             pool.submit(publisher(light, 1, false, stop, lightUp, errors));
+            pool.submit(() -> {
+                while (!stop.get()) {
+                    sends.add(new long[] {System.nanoTime(), hiddenSent()});
+                    try {
+                        Thread.sleep(1_000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            });
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
-            while (heavy.fake.requests().stream().noneMatch(r -> r.all().contains("hidden")) && System.nanoTime() < until) {
+            while (hiddenSent() == 0 && System.nanoTime() < until) {
                 Thread.sleep(100);
             }
-            assertTrue(heavy.fake.requests().stream().anyMatch(r -> r.all().contains("hidden")), "the hidden backlog is being embedded while the reader is timed");
-            V9Timing.Result r = V9Timing.judge("t1 search, 10,000 hidden passages being published and embedded vs 10",
-                    timed(heavy, expected, differ, heavyFallbacks), timed(light, expected, differ, lightFallbacks));
+            assertTrue(hiddenSent() > 0, "the hidden backlog is being embedded while the reader is timed");
+            Supplier<JsonNode> body = LeakageV9BacklogTimingTest::body;
+            long start = System.nanoTime();
+            V9Timing.Result r = V9Timing.judgeOwnLoad("t1 search, 10,000 hidden passages being published and embedded vs 10",
+                    heavy.timed("brita", body, expected, differ, heavyFallbacks), light.timed("brita", body, expected, differ, lightFallbacks));
+            long end = System.nanoTime(), lastFrom = end - (end - start) / r.attempts().size();
+            long sentAtLastFrom = sends.stream().filter(x -> x[0] <= lastFrom).mapToLong(x -> x[1]).max().orElse(0), sentAtEnd = hiddenSent();
             stop.set(true);
             System.out.println("Leakage v9 t1: " + heavyUp.get() + " hidden Editions uploaded in the heavy world, " + lightUp.get() + " in the light; "
-                    + "falling back to words " + heavyFallbacks.get() + " vs " + lightFallbacks.get());
+                    + "falling back to words " + heavyFallbacks.get() + " vs " + lightFallbacks.get() + "; hidden sends in the last measurement "
+                    + (sentAtEnd - sentAtLastFrom));
             assertTrue(errors.isEmpty(), "the publishers ran: " + errors);
             assertEquals(List.of(), List.copyOf(differ), "every timed answer is the one both worlds gave before the backlog");
             assertEquals(lightFallbacks.get(), heavyFallbacks.get(), "the same rate of falling back to words");
-            assertTrue(heavyUp.get() > 10 * lightUp.get(), "the heavy world kept publishing while it was timed");
+            assertTrue(sentAtEnd > sentAtLastFrom, "the hidden backlog was still being embedded during the last measurement");
             V9Timing.require("timing", r);
         } finally {
             stop.set(true);
             pool.shutdownNow();
             pool.awaitTermination(60, TimeUnit.SECONDS);
         }
-    }
-
-    /** One timed search in a world; its answer is compared with {@code expected} after the clock stops (and a fallback to words counted). */
-    static V7Timing.Call timed(V9World w, String expected, ConcurrentLinkedQueue<String> differ, AtomicInteger fallbacks) {
-        return () -> {
-            ObjectNode b = body();
-            long t = System.nanoTime();
-            Map<String, Object> answer = w.search("brita", b);
-            long d = System.nanoTime() - t;
-            String seen = V9World.comparable(answer);
-            if (answer.get("embedModel") == null) {
-                fallbacks.incrementAndGet();
-            } else if (!seen.equals(expected) && differ.size() < 5) {
-                differ.add(seen);
-            }
-            return d;
-        };
     }
 }

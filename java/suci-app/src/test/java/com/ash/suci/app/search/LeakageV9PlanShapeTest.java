@@ -43,7 +43,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 @V9(family = "routes")
 class LeakageV9PlanShapeTest {
 
-    record World(SearchDb db, String model, int dims, String query, long hidden) {
+    record World(SearchDb db, String model, int dims, String query, List<Long> hidden) {
     }
 
     static final String OPEN = "ou=Open,o=Bank", PUB = "ou=Pub," + OPEN, DEN = "ou=Den," + OPEN;
@@ -96,7 +96,7 @@ class LeakageV9PlanShapeTest {
                 }
                 publish(db, c, db.node("cn=V" + d + "," + PUB, NodeType.VOLUME), model, vs);
             }
-            long hidden = publish(db, c, db.node("cn=H," + DEN, NodeType.VOLUME), model, List.of(query, query)).getFirst();
+            List<Long> hidden = publish(db, c, db.node("cn=H," + DEN, NodeType.VOLUME), model, List.of(query, query));     // both looked for (review L8)
             for (int d = 0; d < 10; d++) {
                 publish(db, c, db.node("cn=G" + d + ",ou=Gold,ou=Box,o=Vault", NodeType.VOLUME), model, List.of(query, vec(r, dims)));
             }
@@ -195,11 +195,59 @@ class LeakageV9PlanShapeTest {
             if (kept.isEmpty()) {
                 findings.add(w.dims() + ": the carved answer is empty, so it shows nothing either way");
             }
-            if (kept.contains(w.hidden())) {
+            if (kept.stream().anyMatch(w.hidden()::contains)) {
                 findings.add(w.dims() + ": the carved answer holds a hidden passage");
             }
             assertEquals(List.of(), findings);
         }
+    }
+
+    /**
+     * The as-of route (review L8): under the guard as of now, no sequential scan of {@code chunk_index}, {@code chunk_bits} or
+     * {@code library_nodes}, the statement compares the vectors with no cast to a size, and the carved answer as of now holds neither hidden
+     * passage.
+     */
+    static void asOfUnderTheGuard(World w) throws Exception {
+        java.time.Instant at = java.time.Instant.now();
+        KeywordSearch.Scope asked = new KeywordSearch.Scope(CARVED.nodes(), at, at);
+        List<String> findings = new ArrayList<>();
+        try (Connection c = w.db().ds.getConnection()) {
+            c.setAutoCommit(false);
+            SearchDb.run(c, "SET LOCAL search_path = suci, public");
+            KeywordSearch.Scope s = asked.withEditions(KeywordSearch.editions(c, asked));
+            assertEquals(MeaningLane.Route.AS_OF, MeaningLane.route(asked));
+            MeaningLane.Sql sql = MeaningLane.statement(c, s, w.query(), w.model(), MeaningLane.Route.AS_OF, MeaningLane.RERANK);
+            if (sql.text().contains("::halfvec(")) {
+                findings.add(w.dims() + ": the as-of statement casts the vectors to a size: " + sql.text());
+            }
+            PlanGuard.apply(c, false);
+            String plan = explain(c, "(VERBOSE) ", sql);
+            if (plan.matches("(?s).*Seq Scan on (suci\\.)?(chunk_index|chunk_bits|library_nodes).*")) {
+                findings.add(w.dims() + ": a sequential scan under the guard as of now: " + plan);
+            }
+            c.rollback();
+            c.setAutoCommit(false);
+            SearchDb.run(c, "SET LOCAL search_path = suci, public");
+            List<Long> kept = MeaningLane.nearest(c, asked, w.query(), w.model(), MeaningLane.Route.AS_OF, MeaningLane.RERANK);
+            c.rollback();
+            if (kept.isEmpty()) {
+                findings.add(w.dims() + ": the as-of answer is empty, so it shows nothing either way");
+            }
+            if (kept.stream().anyMatch(w.hidden()::contains)) {
+                findings.add(w.dims() + ": the carved answer as of now holds a hidden passage");
+            }
+        }
+        assertEquals(List.of(), findings);
+    }
+
+    @Test
+    void theAsOfRouteUnderTheGuardAt384() throws Exception {
+        asOfUnderTheGuard(small);
+    }
+
+    @Test
+    void theAsOfRouteUnderTheGuardAt1024() throws Exception {
+        asOfUnderTheGuard(large);
     }
 
     static List<Long> run(World w, KeywordSearch.Scope scope) throws SQLException {
@@ -238,7 +286,7 @@ class LeakageV9PlanShapeTest {
     @V9(control = true)
     void theSameCheckSeesTheDenialLeftOut() throws Exception {
         for (World w : new World[] {small, large}) {
-            assertTrue(run(w, LEAKED).contains(w.hidden()), w.dims() + ": the planted leak shows the hidden passage");
+            assertTrue(run(w, LEAKED).containsAll(w.hidden()), w.dims() + ": the planted leak shows both hidden passages");
         }
     }
 }

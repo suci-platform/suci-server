@@ -5,6 +5,23 @@ import com.ash.suci.app.SuciApplication;
 import com.ash.suci.app.search.FakeEmbeddingsServer;
 import com.ash.suci.app.search.LibrarySearch;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ash.suci.app.search.EmbedderRegistry;
+import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.directory.NodeType;
+import com.ash.suci.persistence.PgChunks;
+import com.ash.suci.persistence.PgDirectory;
+import com.ash.suci.persistence.PgVectors;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -55,6 +72,7 @@ final class V9World implements AutoCloseable {
     final LibrarySearch search;
     final DataSource ds;
     final String base;
+    static final ObjectMapper JSON = new ObjectMapper();
     final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
 
     /**
@@ -99,16 +117,112 @@ final class V9World implements AutoCloseable {
         return search.search(who, body, "API");
     }
 
-    /** The answer without what differs between two worlds (ids, Call Numbers, instants): Volume names, passages, ranks, the model. */
-    @SuppressWarnings("unchecked")
+    /** Checks the hosted model in use against its canary, so a first search finds it checked (leakage v9 review B1). */
+    void check(PgVectors.Model model) {
+        app.getBean(EmbedderRegistry.class).check(model);
+    }
+
+    /**
+     * The whole answer but what differs between two worlds for no reason of the reader's: the instants it was asked at, the statistics' version
+     * number (a counter of each database's own; the statistics themselves are compared through the ranks), and each hit's Edition id, card id and
+     * publication instant. The worlds share their Call Numbers, so everything else, Volumes and passages and ranks and the model, must match.
+     */
     static String comparable(Map<String, Object> answer) {
-        StringBuilder b = new StringBuilder("model=" + answer.get("embedModel") + " partial=" + answer.get("meaningPartial") + "\n");
-        for (Map<String, Object> h : (List<Map<String, Object>>) answer.get("hits")) {
-            Map<String, Object> chunk = (Map<String, Object>) h.get("chunk");
-            b.append(h.get("volumeName")).append(' ').append(chunk.get("ordinal")).append(' ').append(chunk.get("snippet")).append(' ').append(h.get("ranks"))
-                    .append('\n');
+        JsonNode n = JSON.valueToTree(answer);
+        if (n instanceof ObjectNode o) {
+            o.remove(List.of("validAt", "knownAt", "statsVersion"));
+            for (JsonNode h : o.path("hits")) {
+                if (h instanceof ObjectNode hit) {
+                    hit.remove(List.of("edition", "cardId", "publishedAt"));
+                }
+            }
         }
-        return b.toString();
+        return n.toString();
+    }
+
+    /** Whether an answer was searched by words alone (meaning skipped). */
+    static boolean fellBack(Map<String, Object> answer) {
+        return answer.get("embedModel") == null;
+    }
+
+    /**
+     * One timed search as {@code who}; after the clock stops its answer is compared with {@code expected} (at most five differences kept) and a
+     * fall back to words is counted instead.
+     */
+    V7Timing.Call timed(String who, Supplier<JsonNode> body, String expected, Queue<String> differ, AtomicInteger fallbacks) {
+        return () -> {
+            JsonNode b = body.get();
+            long t = System.nanoTime();
+            Map<String, Object> answer = search(who, b);
+            long d = System.nanoTime() - t;
+            if (fellBack(answer)) {
+                fallbacks.incrementAndGet();
+            } else {
+                String seen = comparable(answer);
+                if (!seen.equals(expected) && differ.size() < 5) {
+                    differ.add(seen);
+                }
+            }
+            return d;
+        };
+    }
+
+    /** What the server sent its embedder for a query holding {@code query}: the last such input. */
+    String sentFor(String query) {
+        return fake.requests().reversed().stream().flatMap(r -> r.inputs().stream()).filter(i -> i.contains(query)).findFirst()
+                .orElseThrow(() -> new AssertionError("the query was not sent to the embedder"));
+    }
+
+    /** A vector as PostgreSQL reads it. */
+    static String pg(float[] v) {
+        StringBuilder b = new StringBuilder("[");
+        for (int i = 0; i < v.length; i++) {
+            b.append(i == 0 ? "" : ",").append(String.format(Locale.ROOT, "%.5f", v[i]));
+        }
+        return b.append(']').toString();
+    }
+
+    /**
+     * A published Edition of a new Volume {@code name} under {@code stack}, written directly (as the Dock would have committed it, signed by the
+     * test key), one passage a text, with vectors of {@code model} when given; search's copy is refreshed for it.
+     */
+    static void volume(DataSource ds, Connection c, CallNumber stack, String name, List<String> texts, String model, List<String> vectors) throws Exception {
+        CallNumber cn = stack.child("cn", name);
+        UUID vol = new PgDirectory(ds).add(cn, NodeType.VOLUME, name).id();
+        UUID card;
+        try (Statement st = c.createStatement(); var rs = st.executeQuery("INSERT INTO catalog_cards (volume_node_id, version_num, edition_dn, sha256, "
+                + "signature, signing_key_id, signed_manifest, protection, lake_format, lake_snapshot_ref, edition_graph_uri, classification) VALUES ('" + vol
+                + "', 1, 'v=1," + cn + "', repeat('a', 64), '\\x00', 'sk-test', '{}', 'NONE', 'delta', 's', 'urn:dn:" + cn + "@1', 'INTERNAL') RETURNING card_id::text")) {
+            rs.next();
+            card = UUID.fromString(rs.getString(1));
+        }
+        try (Statement st = c.createStatement()) {
+            st.execute("INSERT INTO edition_events (card_id, kind, actor, at) VALUES ('" + card + "', 'PUBLISHED', 'test', clock_timestamp())");
+        }
+        List<PgChunks.Row> rows = new ArrayList<>();
+        for (int i = 0; i < texts.size(); i++) {
+            List<String> terms = List.of(texts.get(i).toLowerCase(Locale.ROOT).split(" "));
+            rows.add(new PgChunks.Row(i, "TEXT", "en", "", "char=" + i + "," + (i + 1), terms.size(), "a".repeat(64), "1", texts.get(i), null, terms));
+        }
+        if (!PgChunks.write(c, card, rows, "1")) {
+            throw new IllegalStateException("the passages of " + cn + " were not written");
+        }
+        if (vectors != null) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO chunk_vectors (chunk_id, model_id, embedding) SELECT chunk_id, ?, ?::halfvec "
+                    + "FROM catalog_chunks WHERE card_id = ? AND ordinal = ?")) {
+                for (int i = 0; i < vectors.size(); i++) {
+                    ps.setString(1, model);
+                    ps.setString(2, vectors.get(i));
+                    ps.setObject(3, card);
+                    ps.setInt(4, i);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+        }
+        try (Statement st = c.createStatement()) {
+            st.execute("SELECT chunk_index_refresh('" + vol + "')");
+        }
     }
 
     @Override

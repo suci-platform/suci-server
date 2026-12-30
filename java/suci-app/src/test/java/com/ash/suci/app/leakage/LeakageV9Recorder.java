@@ -109,8 +109,10 @@ public final class LeakageV9Recorder implements TestWatcher, BeforeAllCallback, 
     @Override
     public void handleBeforeAllMethodExecutionException(ExtensionContext ctx, Throwable cause) throws Throwable {
         V9 cls = ctx.getRequiredTestClass().getAnnotation(V9.class);
+        // no test database (SearchDb.create, LlmTestDb.create assume it): skipped, not an error (review L9)
+        LeakageV9.Outcome o = cause instanceof org.opentest4j.TestAbortedException ? LeakageV9.Outcome.SKIPPED : LeakageV9.Outcome.ERROR;
         PROBES.computeIfAbsent(ctx.getRequiredTestClass(), k -> new CopyOnWriteArrayList<>()).add(new LeakageV9.Probe(cls == null ? "unknown" : cls.family(),
-                LeakageV9.Kind.LEAKAGE, ctx.getRequiredTestClass().getSimpleName() + " world", LeakageV9.Outcome.ERROR, String.valueOf(cause)));
+                LeakageV9.Kind.LEAKAGE, ctx.getRequiredTestClass().getSimpleName() + " world", o, String.valueOf(cause)));
         throw cause;
     }
 
