@@ -273,7 +273,36 @@ public final class Chunker {
         return "";
     }
 
-    /** The language the front matter gives ({@code lang: fr-CA} is {@code fr}), or {@code und}: it is never guessed. */
+    /**
+     * ISO 639-2 codes that have a two-letter ISO 639-1 code, to it: the terminology codes ({@code eng}, {@code fra}, {@code deu}) from the JDK's
+     * table, and the bibliographic ones that differ ({@code fre}, {@code ger}). Read-only after the class loads.
+     */
+    private static final java.util.Map<String, String> TWO_LETTERS = twoLetters();
+
+    private static java.util.Map<String, String> twoLetters() {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        for (String two : java.util.Locale.getISOLanguages()) {
+            try {
+                String three = java.util.Locale.of(two).getISO3Language();
+                if (three.length() == 3) {
+                    m.putIfAbsent(three, two);
+                }
+            } catch (java.util.MissingResourceException e) {
+                // a language with no three-letter code: nothing to map
+            }
+        }
+        String[] bibliographic = {"alb", "sq", "arm", "hy", "baq", "eu", "bur", "my", "chi", "zh", "cze", "cs", "dut", "nl", "fre", "fr", "geo", "ka",
+                "ger", "de", "gre", "el", "ice", "is", "mac", "mk", "mao", "mi", "may", "ms", "per", "fa", "rum", "ro", "slo", "sk", "tib", "bo", "wel", "cy"};
+        for (int i = 0; i < bibliographic.length; i += 2) {
+            m.putIfAbsent(bibliographic[i], bibliographic[i + 1]);
+        }
+        return java.util.Map.copyOf(m);
+    }
+
+    /**
+     * The language the front matter gives ({@code lang: fr-CA} is {@code fr}; {@code lang: eng} is {@code en}, a three-letter code being kept
+     * only when there is no two-letter one), or {@code und}: it is never guessed.
+     */
     public static String language(String text) {
         for (String line : text.substring(0, bodyStart(text)).split("\n")) {
             if (line.startsWith("lang:") || line.startsWith("language:")) {
@@ -283,7 +312,8 @@ public final class Chunker {
                     n++;
                 }
                 if ((n == 2 || n == 3) && (n == v.length() || "-_ #".indexOf(v.charAt(n)) >= 0)) {
-                    return v.substring(0, n).toLowerCase(java.util.Locale.ROOT);
+                    String code = v.substring(0, n).toLowerCase(java.util.Locale.ROOT);
+                    return n == 3 ? TWO_LETTERS.getOrDefault(code, code) : code;
                 }
             }
         }
