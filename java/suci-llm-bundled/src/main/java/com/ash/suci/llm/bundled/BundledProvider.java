@@ -40,8 +40,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * <ul>
  * <li>Identity: {@code modelDigest} is the SHA-256 of the joined GGUF, read from the pinned manifest before anything starts, so it is the card's
  * {@code model_sha256} and the replay key's digest whether or not the model is running. Residency {@code local}, fixed here.
- * <li>Start: on the first call (or in the background at boot): the pieces joined and checked, the runtime unpacked and checked, memory checked
- * (refused with one sentence when short), the child started and asked {@code /health}, then one fixed warm-up completion. Only then ready.
+ * <li>Start: on the first call (or in the background at boot): memory checked against the pinned model size (refused with one sentence when
+ * short, before a byte is joined), the pieces joined and checked, the runtime unpacked and checked, the child started and asked
+ * {@code /health}, then one fixed warm-up completion, and the child still running a moment after it. Only then ready. A refused start is
+ * not tried again for {@code REFUSAL_PAUSE} (60 s): calls meanwhile get the same sentence, with when to try again.
  * <li>One request at a time (the gateway's slots, {@code concurrency} 1). A child that dies fails its call as a provider failure and is started
  * again on a later call after a growing pause, at most {@value #RESTARTS} times in 10 minutes; then the provider is unavailable until the
  * server restarts or an administrator calls {@link #restart()}.
@@ -54,6 +56,10 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
 
     static final int RESTARTS = 3;
     static final Duration RESTART_WINDOW = Duration.ofMinutes(10);
+    /** After a refused start, no new attempt for this long, so a run of calls never joins gigabytes or starts a child once each. */
+    static final Duration REFUSAL_PAUSE = Duration.ofSeconds(60);
+    /** How long a warmed-up child must keep running before it counts as ready. */
+    static final Duration SETTLE = Duration.ofMillis(250);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BundledProvider.class);
     /** The warm-up: fixed, a few tokens, no document text. */
@@ -119,7 +125,7 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
                 known != null ? known.sha256() : config.modelDigest(), true);
         this.modelBytes = known != null ? known.size() : -1;
         this.lastUse = clock.instant();
-        Child.endOrphan(settings.runDir()).ifPresent(pid -> audit("ALLOWED", Map.of("event", "orphan-ended", "pid", pid)));
+        Child.endOrphan(settings.pidFile()).ifPresent(pid -> audit("ALLOWED", Map.of("event", "orphan-ended", "pid", pid)));
         if (settings.idle().isZero()) {
             idleCheck = null;
         } else {
@@ -251,8 +257,10 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             }
             Instant now = clock.instant();
             if (now.isBefore(notBefore)) {
-                throw new ProviderException(ProviderException.Kind.UNAVAILABLE, "The bundled language model " + config.model()
-                        + " stopped and is started again after a pause.", Duration.between(now, notBefore), null);
+                // after a refused start, its own sentence; after a death, the pause
+                String why = UNAVAILABLE.equals(state) && problem != null ? problem
+                        : "The bundled language model " + config.model() + " stopped and is started again after a pause.";
+                throw new ProviderException(ProviderException.Kind.UNAVAILABLE, why, Duration.between(now, notBefore), null);
             }
             return start();
         } finally {
@@ -273,6 +281,13 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
         detail.put("contextTokens", settings.contextTokens());
         Child started = null;
         try {
+            // the pinned size is known before anything is joined: a machine short of memory is refused without reading the pieces
+            if (modelBytes >= 0) {
+                String short_ = memoryShort(modelBytes);
+                if (short_ != null) {
+                    throw refuse(short_, detail, false);
+                }
+            }
             ModelFile.Ready model;
             try {
                 model = ModelFile.prepare(settings.modelsDir(), config.model(), settings.cacheModels(), settings.nodeId());
@@ -283,9 +298,11 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
                 throw refuse("The bundled language model " + config.model() + " is not available: its files do not have the SHA-256 the server was built with.",
                         detail, false);
             }
-            String short_ = memoryShort(model.size());
-            if (short_ != null) {
-                throw refuse(short_, detail, false);
+            if (modelBytes < 0) {
+                String short_ = memoryShort(model.size());
+                if (short_ != null) {
+                    throw refuse(short_, detail, false);
+                }
             }
             Launch launch;
             try {
@@ -296,8 +313,8 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             }
             detail.putAll(launch.detail());
             try {
-                started = Child.start(launch.command(), (port, key) -> arguments(model.path(), port, key), settings.runDir(), settings.logFile(),
-                        launch.libraryDir());
+                started = Child.start(launch.command(), (port, key) -> arguments(model.path(), port, key), settings.keyFile(), settings.pidFile(),
+                        settings.logFile(), launch.libraryDir());
             } catch (IOException e) {
                 throw refuse("The bundled language model " + config.model() + " was not started: its runtime could not be run (" + e.getClass().getSimpleName()
                         + ").", detail, false);
@@ -320,6 +337,17 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             if (!warm(w)) {
                 throw refuse("The bundled language model " + config.model() + " was not started: its warm-up answer was not the JSON it was asked for.", detail,
                         true);
+            }
+            boolean running;
+            try {
+                running = started.stillRunningAfter(SETTLE);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                running = started.alive();
+            }
+            if (!running) {
+                throw refuse("The bundled language model " + config.model() + " was not started: llama-server ended right after its warm-up; see logs/llm-bundled.log.",
+                        detail, true);
             }
             child = started;
             wire = w;
@@ -349,8 +377,8 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
 
     /**
      * One sentence, at ERROR and in the status, and one FAILED record; the server keeps running and a later call tries again. {@code counts}: the
-     * child itself failed (ended while loading, never healthy, a bad warm-up), which counts toward the restarts as a death does; a missing folder
-     * or short memory is checked again on the next call at no cost.
+     * child itself failed (ended while loading, never healthy, a bad warm-up, ended after it), which counts toward the restarts as a death does.
+     * Either way no start is tried again for {@link #REFUSAL_PAUSE}.
      */
     private ProviderException refuse(String sentence, Map<String, Object> detail, boolean counts) {
         state = UNAVAILABLE;
@@ -362,7 +390,11 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             problem = exhaustedSentence();
             LOG.error(problem);
         }
-        return new ProviderException(ProviderException.Kind.UNAVAILABLE, sentence);
+        Instant until = clock.instant().plus(REFUSAL_PAUSE);
+        if (until.isAfter(notBefore)) {
+            notBefore = until;
+        }
+        return new ProviderException(ProviderException.Kind.UNAVAILABLE, sentence, REFUSAL_PAUSE, null);
     }
 
     /** Under the lock: one more restart in the window, with its growing pause (1 s, 2 s, 4 s); false when the window has none left. */

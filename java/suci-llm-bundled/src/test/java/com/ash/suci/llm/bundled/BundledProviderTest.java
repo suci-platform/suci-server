@@ -105,7 +105,7 @@ class BundledProviderTest {
                 "a clean environment: " + env);
 
         // the key: fresh, the server's user's only, required by the child
-        Path key = home.resolve("run").resolve(Child.KEY_FILE);
+        Path key = home.resolve("run").resolve(Child.fileName("test-node", "key"));
         assertEquals(65, Files.readString(key).length(), "256 bits in hex and a line end");
         if (Files.getFileStore(key).supportsFileAttributeView("posix")) {
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(key)));
@@ -119,7 +119,7 @@ class BundledProviderTest {
         assertEquals(sha, start.get("modelSha256"));
         assertEquals("fake", start.get("runtime"));
         long pid = p.childPid();
-        assertTrue(Files.readString(home.resolve("run").resolve(Child.PID_FILE)).startsWith(pid + "\n"));
+        assertTrue(Files.readString(home.resolve("run").resolve(Child.fileName("test-node", "pid"))).startsWith(pid + "\n"));
 
         String log = Files.readString(home.resolve("logs/llm-bundled.log"), StandardCharsets.UTF_8);
         assertTrue(log.contains("fake llama-server: mode ok"), "the child's output goes to logs/llm-bundled.log");
@@ -135,7 +135,7 @@ class BundledProviderTest {
             }
         });
         assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "the child ends with the server");
-        assertFalse(Files.exists(home.resolve("run").resolve(Child.PID_FILE)));
+        assertFalse(Files.exists(home.resolve("run").resolve(Child.fileName("test-node", "pid"))));
         assertFalse(Files.exists(key));
         assertEquals(1, records.count("ALLOWED", "stop"));
     }
@@ -155,7 +155,8 @@ class BundledProviderTest {
                 return free[0];
             }
         };
-        BundledProvider p = provider("ok", memory, Clock.systemUTC(), Duration.ZERO, Duration.ofSeconds(30));
+        BundledTestKit.MovingClock clock = new BundledTestKit.MovingClock();
+        BundledProvider p = provider("ok", memory, clock, Duration.ZERO, Duration.ofSeconds(30));
         ProviderException e = assertThrows(ProviderException.class, () -> p.complete(REQUEST));
         assertEquals("The bundled language model " + MODEL + " was not started: it needs about 1.0 GB of free memory and this machine has 0.5 GB.",
                 e.getMessage());
@@ -164,9 +165,16 @@ class BundledProviderTest {
         assertEquals(e.getMessage(), p.report().get("problem"));
         assertEquals(-1, p.childPid());
         assertEquals(1, records.count("FAILED", "start"));
+        assertFalse(Files.exists(home.resolve("cache/models")), "refused on the pinned size, before a piece was joined");
         free[0] = 8 * gb;
+        // within the pause after a refusal: the same sentence and when to try again, and no new attempt
+        ProviderException paused = assertThrows(ProviderException.class, () -> p.complete(REQUEST));
+        assertEquals(e.getMessage(), paused.getMessage());
+        assertEquals(Optional.of(BundledProvider.REFUSAL_PAUSE), paused.retryAfter());
+        assertEquals(1, records.count("FAILED", "start"));
+        clock.advance(BundledProvider.REFUSAL_PAUSE);
         p.complete(REQUEST);
-        assertEquals(LlmStatus.READY, p.report().get("state"), "the next call tries again");
+        assertEquals(LlmStatus.READY, p.report().get("state"), "after the pause the next call tries again");
 
         LlmSettings llm = BundledTestKit.llm(MODEL);
         BundledProvider small = new BundledProvider(llm.providers().getFirst(), llm, BundledTestKit.settings(models, home, Duration.ZERO,
@@ -233,7 +241,7 @@ class BundledProviderTest {
         BundledProvider p = provider("never-healthy", BundledTestKit.PLENTY, Clock.systemUTC(), Duration.ZERO, Duration.ofSeconds(2));
         assertEquals("The bundled language model " + MODEL + " was not started: llama-server did not report ready within 2 s.",
                 assertThrows(ProviderException.class, () -> p.complete(REQUEST)).getMessage());
-        assertFalse(Files.exists(home.resolve("run").resolve(Child.PID_FILE)), "the child that never became ready was ended");
+        assertFalse(Files.exists(home.resolve("run").resolve(Child.fileName("test-node", "pid"))), "the child that never became ready was ended");
         p.close();
 
         BundledProvider q = provider("exit-on-load");
@@ -249,6 +257,48 @@ class BundledProviderTest {
     }
 
     @Test
+    void aChildThatEndsRightAfterItsWarmUpIsNotReady() throws Exception {
+        BundledProvider p = provider("exit-after-warmup");
+        assertEquals("The bundled language model " + MODEL + " was not started: llama-server ended right after its warm-up; see logs/llm-bundled.log.",
+                assertThrows(ProviderException.class, () -> p.complete(REQUEST)).getMessage());
+        assertEquals(LlmStatus.UNAVAILABLE, p.report().get("state"));
+        assertEquals(-1, p.childPid(), "never handed out");
+        assertEquals(0, records.count("ALLOWED", "start"));
+        assertEquals(1, records.count("FAILED", "start"));
+    }
+
+    @Test
+    void theKeyAndPidFilesCarryTheNodeIdSoNodesSharingAHomeKeepApart() throws Exception {
+        BundledSettings a = BundledTestKit.settings(models, home, Duration.ZERO, Duration.ofSeconds(5), 0);
+        BundledSettings b = new BundledSettings(models, home, "node b/2", "rt-test", null, BundledSettings.Start.ON_DEMAND, Duration.ZERO, 2, 512, 0,
+                Duration.ofSeconds(5));
+        assertEquals(home.resolve("run").resolve("llm-bundled-test-node.pid"), a.pidFile());
+        assertEquals(home.resolve("run").resolve("llm-bundled-test-node.key"), a.keyFile());
+        assertEquals(home.resolve("run").resolve("llm-bundled-node_b_2.pid"), b.pidFile(), "kept to a file name");
+        // node b's running child, named in node b's pid file: this node's start and orphan check leave both alone
+        Path run = Files.createDirectories(home.resolve("run"));
+        Path key = run.resolve("other.key");
+        Files.writeString(key, "k\n");
+        int port;
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            port = s.getLocalPort();
+        }
+        List<String> cmd = new java.util.ArrayList<>(BundledTestKit.fakeCommand("ok"));
+        cmd.addAll(List.of("--host", "127.0.0.1", "--port", String.valueOf(port), "--api-key-file", key.toString()));
+        Process other = new ProcessBuilder(cmd).directory(run.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            Files.writeString(b.pidFile(), other.pid() + "\n" + other.info().command().orElseThrow() + "\n");
+            provider("ok").complete(REQUEST);
+            assertTrue(other.isAlive(), "node b's child is not this node's to end");
+            assertTrue(Files.exists(b.pidFile()), "node b's file is left alone");
+            assertTrue(Files.exists(a.pidFile()) && Files.exists(a.keyFile()));
+            assertEquals(0, records.count("ALLOWED", "orphan-ended"));
+        } finally {
+            other.destroyForcibly();
+        }
+    }
+
+    @Test
     void aChildLeftByAKilledJvmIsEndedOnlyWhenItIsStillOurs() throws Exception {
         Path run = Files.createDirectories(home.resolve("run"));
         Path key = run.resolve("orphan.key");
@@ -261,20 +311,20 @@ class BundledProviderTest {
         cmd.addAll(List.of("--host", "127.0.0.1", "--port", String.valueOf(port), "--api-key-file", key.toString()));
         Process orphan = new ProcessBuilder(cmd).directory(run.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
         try {
-            Files.writeString(run.resolve(Child.PID_FILE), orphan.pid() + "\n" + orphan.info().command().orElseThrow() + "\n");
+            Files.writeString(run.resolve(Child.fileName("test-node", "pid")), orphan.pid() + "\n" + orphan.info().command().orElseThrow() + "\n");
             provider("ok");
             assertTrue(orphan.waitFor(15, TimeUnit.SECONDS), "the orphan was ended");
             assertEquals(1, records.count("ALLOWED", "orphan-ended"));
-            assertFalse(Files.exists(run.resolve(Child.PID_FILE)));
+            assertFalse(Files.exists(run.resolve(Child.fileName("test-node", "pid"))));
         } finally {
             orphan.destroyForcibly();
         }
 
         // a live process whose command is not the one written (a reused process id) is never touched
-        Files.writeString(run.resolve(Child.PID_FILE), ProcessHandle.current().pid() + "\n" + root.resolve("not-our-runtime") + "\n");
-        assertEquals(Optional.empty(), Child.endOrphan(run));
+        Files.writeString(run.resolve(Child.fileName("test-node", "pid")), ProcessHandle.current().pid() + "\n" + root.resolve("not-our-runtime") + "\n");
+        assertEquals(Optional.empty(), Child.endOrphan(run.resolve(Child.fileName("test-node", "pid"))));
         assertTrue(ProcessHandle.current().isAlive());
-        assertFalse(Files.exists(run.resolve(Child.PID_FILE)));
+        assertFalse(Files.exists(run.resolve(Child.fileName("test-node", "pid"))));
     }
 
     @Test

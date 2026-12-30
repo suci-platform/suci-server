@@ -25,12 +25,17 @@ import java.util.concurrent.TimeUnit;
 /**
  * One run of {@code llama-server} as a child of the Sūci server: on {@code 127.0.0.1} at a free port, with a fresh 256-bit key in a file only the
  * server's user can read, a clean environment, and its output appended to {@code <suci.home>/logs/llm-bundled.log}. Its process id and command
- * are written to {@code <suci.home>/run/llm-bundled.pid}, so that a later start can end it if the JVM was killed, and a shutdown hook ends it
- * with the JVM. Not thread-safe: {@link BundledProvider} holds its lock around every use.
+ * are written to {@code <suci.home>/run/llm-bundled-<node>.pid}, so that a later start can end it if the JVM was killed, and a shutdown hook
+ * ends it with the JVM. The key and pid files carry the node id, so two nodes that share a home never end or read each other's child. Not
+ * thread-safe: {@link BundledProvider} holds its lock around every use.
  */
 final class Child {
 
-    static final String PID_FILE = "llm-bundled.pid", KEY_FILE = "llm-bundled.key";
+    /** {@code llm-bundled-<node>.<extension>}: the node id kept to letters, digits, dot, dash and underscore, so it is a file name everywhere. */
+    static String fileName(String nodeId, String extension) {
+        String node = nodeId == null || nodeId.isBlank() ? "node" : nodeId.strip().replaceAll("[^A-Za-z0-9._-]", "_");
+        return "llm-bundled-" + node + "." + extension;
+    }
     private static final long LOG_ROTATE_BYTES = 16L << 20;
     private static final int LOG_KEEP = 3;
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(Child.class);
@@ -50,12 +55,13 @@ final class Child {
 
     /**
      * Starts the child. {@code command} is the executable (or, in tests, a stand-in) followed by its arguments; {@code port} and {@code keyFile}
-     * are filled in by {@code args}. {@code libraryDir}: where the runtime's shared libraries are, on Linux.
+     * are filled in by {@code args}. {@code keyFile} and {@code pidFile} are in the run folder, which is the child's working folder.
+     * {@code libraryDir}: where the runtime's shared libraries are, on Linux.
      */
-    static Child start(List<String> launcher, java.util.function.BiFunction<Integer, Path, List<String>> args, Path runDir, Path logFile,
+    static Child start(List<String> launcher, java.util.function.BiFunction<Integer, Path, List<String>> args, Path keyFile, Path pidFile, Path logFile,
             Path libraryDir) throws IOException {
+        Path runDir = keyFile.getParent();
         PinnedFolder.createPrivate(runDir);
-        Path keyFile = runDir.resolve(KEY_FILE), pidFile = runDir.resolve(PID_FILE);
         writeKey(keyFile);
         int port = freePort();
         List<String> command = new ArrayList<>(launcher);
@@ -87,6 +93,14 @@ final class Child {
 
     boolean alive() {
         return process.isAlive();
+    }
+
+    /**
+     * Whether the child is still running {@code settle} from now: false as soon as it ends. A child that answered its warm-up and ended right
+     * after is not ready, however good that one answer was.
+     */
+    boolean stillRunningAfter(Duration settle) throws InterruptedException {
+        return !process.waitFor(settle.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     /** Waits for {@code GET /health} to answer 200 (llama-server answers 503 while it loads); false when time runs out or the child ends first. */
@@ -160,8 +174,7 @@ final class Child {
      *
      * @return the process id that was ended, if one was
      */
-    static Optional<Long> endOrphan(Path runDir) {
-        Path pidFile = runDir.resolve(PID_FILE);
+    static Optional<Long> endOrphan(Path pidFile) {
         if (!Files.isRegularFile(pidFile)) {
             return Optional.empty();
         }
