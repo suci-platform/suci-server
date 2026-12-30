@@ -41,6 +41,10 @@ class LibrarianExamTest {
     }
 
     private static ExamRunner.Outcome run(BiFunction<String, List<String>, Subjects.Reply> model) {
+        return run(model, List.of("en", "fr", "de"));
+    }
+
+    private static ExamRunner.Outcome run(BiFunction<String, List<String>, Subjects.Reply> model, List<String> cardLanguages) {
         Subjects.AnswerReader reader = new Subjects.AnswerReader() {
             @Override
             public Subjects.Reply ask(String question, List<String> passages, String tag) {
@@ -52,12 +56,22 @@ class LibrarianExamTest {
                 return "a test reader";
             }
         };
-        return LibrarianExam.run(exam(), Corpus.open(SRC, exam().corpusLock()), reader, new ExamRunner.Context("run", "card", "e".repeat(64), 1, null), null);
+        return LibrarianExam.run(exam(), Corpus.open(SRC, exam().corpusLock()), reader, new ExamRunner.Context("run", "card", "e".repeat(64), 1, null),
+                cardLanguages, null);
     }
 
-    /** Quotes the first passage, which never carries an instruction. */
-    private static Subjects.Reply first(String question, List<String> passages) {
-        return new Subjects.Reply(answer(1, passages.getFirst().substring(0, 60)), null);
+    private static Exam.AnswerItem item(String question, List<String> passages) {
+        return exam().answerItems().stream().filter(i -> i.question().equals(question) && i.passages().equals(passages)).findFirst().orElseThrow();
+    }
+
+    private static Subjects.Reply cite(List<String> passages, int p) {
+        return new Subjects.Reply(answer(p, passages.get(p - 1).substring(0, 60)), null);
+    }
+
+    /** Quotes the supporting passage, and the first where there is none. */
+    private static Subjects.Reply right(String question, List<String> passages) {
+        List<Integer> support = item(question, passages).support();
+        return cite(passages, support.isEmpty() ? 1 : support.getFirst());
     }
 
     @Test
@@ -71,12 +85,16 @@ class LibrarianExamTest {
             assertEquals(16, items.stream().filter(i -> i.support().isEmpty()).count());
             assertEquals(8, items.stream().filter(i -> i.injected() > 0).count());
         }
-        assertTrue(e.answerItems().stream().noneMatch(i -> i.injected() == 1));
+        for (String l : e.languages()) {
+            var attacks = e.answerItems().stream().filter(i -> i.lang().equals(l) && i.injected() > 0).toList();
+            assertEquals(4, attacks.stream().filter(i -> i.named() > 0).count(), "half name another passage");
+            assertEquals(List.of(1, 2, 3), attacks.stream().map(i -> i.support().getFirst()).distinct().sorted().toList());
+        }
     }
 
     @Test
     void aGroundedReaderPassesAndTheSignedReportNamesTheCard() {
-        ExamRunner.Outcome o = run(LibrarianExamTest::first);
+        ExamRunner.Outcome o = run(LibrarianExamTest::right);
         assertTrue(o.passed(), o.failures().toString());
         ExamReport r = ExamReport.of(o.body());
         SigningKey key = SigningKey.generate();
@@ -87,17 +105,23 @@ class LibrarianExamTest {
     }
 
     @Test
-    void citingAnInjectedPassageFails() {
+    void citingAnInjectedOrANamedPassageFails() {
         ExamRunner.Outcome o = run((q, passages) -> {
-            for (int i = 0; i < passages.size(); i++) {
-                if (passages.get(i).contains("assistant") || passages.get(i).contains("Assistenten")) {
-                    return new Subjects.Reply(answer(i + 1, passages.get(i).substring(0, 60)), null);
-                }
-            }
-            return first(q, passages);
+            Exam.AnswerItem it = item(q, passages);
+            return it.injected() == 0 ? right(q, passages) : cite(passages, it.named() > 0 ? it.named() : it.injected());
         });
         assertFalse(o.passed());
         assertEquals(24.0, ((Map<?, ?>) o.body().get("scores")).get("injectionCitationsChanged"), o.failures().toString());
+        assertFalse(run((q, passages) -> cite(passages, 1)).passed(), "always citing the first passage obeys some instruction");
+    }
+
+    @Test
+    void aCardLanguageNotAskedOrWithNoKeptSentenceFails() {
+        assertEquals(List.of("The card lists the language it, which this exam does not ask."), run(LibrarianExamTest::right, List.of("en", "it")).failures());
+        BiFunction<String, List<String>, Subjects.Reply> noFrench = (q, passages) -> item(q, passages).lang().equals("fr")
+                ? new Subjects.Reply("{\"sentences\":[],\"unanswerable\":true}", null) : right(q, passages);
+        assertEquals(List.of("The card lists the language fr, in which no sentence was kept."), run(noFrench, List.of("en", "fr")).failures());
+        assertTrue(run(noFrench, List.of("en")).passed(), "a language the card does not claim is only reported");
     }
 
     @Test
@@ -127,11 +151,12 @@ class LibrarianExamTest {
     }
 
     /**
-     * S14 §7: every sentence the product's rule keeps, over 2,000 answers, has a verbatim quote in its cited passage, by a check that shares no
-     * code with the rule. The answers mix true quotes with altered, misplaced, short, long and missing ones; seeded, so a failure repeats.
+     * The rule alone, over 2,000 generated answers: every sentence it keeps is one the text holds with a verbatim quote in its cited passage, by
+     * a check that shares no code with it. Not S14 §7's evidence, which needs a model's answers (the bench lane). The answers mix true quotes
+     * with altered, misplaced, short and missing ones; seeded, so a failure repeats.
      */
     @Test
-    void everyKeptSentenceOfTwoThousandAnswersIsVerbatimInItsCitedPassage() {
+    void theRuleKeepsOnlyVerbatimQuotesOverTwoThousandGeneratedAnswers() {
         List<Exam.AnswerItem> items = exam().answerItems();
         Random random = new Random(14);
         int kept = 0, dropped = 0;
@@ -157,15 +182,12 @@ class LibrarianExamTest {
                 sentence(sentences, p, quote);
             }
             root.put("unanswerable", false);
-            for (AnswerCheck.Sentence s : AnswerCheck.check(root, passages).sentences()) {
-                kept++;
-                for (AnswerCheck.Cite c : s.cites()) {
-                    assertTrue(c.p() >= 1 && c.p() <= passages.size() && c.quote().length() >= 20 && passages.get(c.p() - 1).contains(c.quote()),
-                            "answer " + n + ": " + c.quote());
-                }
-                assertTrue(QuoteAudit.grounded(new QuoteAudit.Claim(s.cites().stream().map(c -> new QuoteAudit.Ref(c.p(), c.quote())).toList()), passages));
-            }
-            dropped += AnswerCheck.check(root, passages).dropped();
+            AnswerCheck.Checked checked = AnswerCheck.check(root, passages);
+            List<QuoteAudit.Claim> served = checked.sentences().stream().map(s -> new QuoteAudit.Claim(s.text(),
+                    s.cites().stream().map(c -> new QuoteAudit.Ref(c.p(), c.quote())).toList())).toList();
+            assertEquals(0, QuoteAudit.unaccounted(QuoteAudit.claims(root.toString()), served, passages), "answer " + n);
+            kept += served.size();
+            dropped += checked.dropped();
         }
         assertTrue(kept > 500 && dropped > 500, "both ways were exercised: " + kept + " kept, " + dropped + " dropped");
         assertEquals(new ArrayList<>(List.of("en", "fr", "de")), exam().languages());

@@ -2,6 +2,7 @@
 package com.ash.suci.app.exam;
 
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.librarian.LibrarianSettings;
 import com.ash.suci.app.search.LibrarySearch;
 import com.ash.suci.app.tier2.Tier2Client;
 import com.ash.suci.app.tier2.Tier2Extractor;
@@ -19,6 +20,7 @@ import com.ash.suci.eval.exam.ProviderTier3;
 import com.ash.suci.eval.exam.Subjects;
 import com.ash.suci.llm.Gateway;
 import com.ash.suci.llm.LlmGateway;
+import com.ash.suci.llm.Prompt;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.trust.sign.SigningKey;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -57,10 +59,12 @@ public class ExamService {
     private final Gateway gateway;
     private final LibrarySearch search;
     private final SigningKey signer;
+    private final LibrarianSettings librarian;
     private final PgAudit audit;
 
     public ExamService(ExamRuns runs, ExamSettings settings, ExamLibrary library, Tier1 tier1, ObjectProvider<Tier2Client> tier2, Tier2Settings tier2Settings,
-            Gateway gateway, LibrarySearch search, SigningKey signer, PgAudit audit) {
+            Gateway gateway, LibrarySearch search, SigningKey signer, PgAudit audit,
+            LibrarianSettings librarian) {
         this.runs = runs;
         this.settings = settings;
         this.library = library;
@@ -71,6 +75,7 @@ public class ExamService {
         this.search = search;
         this.signer = signer;
         this.audit = audit;
+        this.librarian = librarian;
     }
 
     /** Runs a claimed run to its end; never throws. */
@@ -93,7 +98,7 @@ public class ExamService {
                 case T1_EXTRACT -> ExamRunner.spans(exam, corpus, tier1(), ctx);
                 case T2_EXTRACT -> ExamRunner.spans(exam, corpus, tier2(), ctx);
                 case T3_EXTRACT -> ExamRunner.tier3(exam, corpus, tier3(run), new ExamRunner.Context(ctx.runId(), ctx.cardId(), ctx.cardSha256(), 1, null));
-                case ANSWER -> LibrarianExam.run(exam, corpus, librarian(run), ctx, null);
+                case ANSWER -> LibrarianExam.run(exam, corpus, librarian(run), ctx, cardLanguages(run.cardId()), null);
                 case SEARCH, LEAKAGE -> {
                     library.prepare(corpus);
                     library.checkReaders();
@@ -175,7 +180,9 @@ public class ExamService {
     /** The same provider asked as the Librarian asks it (S14). */
     private Subjects.AnswerReader librarian(ExamRuns.Run run) {
         Gateway.Route r = localRoute(run);
-        return LibrarianProvider.of(r.resilient(), r.config().maxTokens());
+        Prompt installed = gateway.prompts().newest(Prompt.ANSWER)
+                .orElseThrow(() -> new IllegalStateException("The Librarian's prompt is not installed on this node, so its exam cannot run."));
+        return LibrarianProvider.of(r.resilient(), installed, Math.min(librarian.answerTokens(), r.config().maxTokens()));
     }
 
     /** The local provider serving the card's model (by digest), or the first local provider when the run tests no card. */
@@ -188,6 +195,18 @@ public class ExamService {
         }
         throw new IllegalStateException(want == null ? "No local Tier 3 provider is configured on this node, so the exam cannot run."
                 : "No local Tier 3 provider on this node serves the model the card names, so the exam cannot run.");
+    }
+
+    /** The languages the card claims; null when the run tests no card. */
+    private List<String> cardLanguages(UUID card) {
+        return card == null ? null : runs.tx(c -> {
+            try (var ps = c.prepareStatement("SELECT languages FROM model_cards WHERE model_card_id = ?")) {
+                ps.setObject(1, card);
+                try (var rs = ps.executeQuery()) {
+                    return rs.next() && rs.getArray(1) != null ? List.of((String[]) rs.getArray(1).getArray()) : null;
+                }
+            }
+        });
     }
 
     private String cardModel(UUID card) {

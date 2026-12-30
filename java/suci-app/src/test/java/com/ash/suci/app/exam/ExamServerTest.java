@@ -59,6 +59,7 @@ class ExamServerTest {
     static final String ANSWER_DIGEST = "9".repeat(64);
     static String admin, name, url, user, pw;
     static Path testHome;
+    static com.sun.net.httpserver.HttpServer quotingServer;
 
     @Autowired
     MockMvc mvc;
@@ -104,11 +105,16 @@ class ExamServerTest {
         registry.add("suci.search.embed.models-dir", () -> testHome.resolve("no-models").toString());
         registry.add("suci.dock.poll-millis", () -> "200");
         registry.add("suci.exam.poll-seconds", () -> "1");
-        registry.add("suci.llm.providers", () -> "exam-stub");
+        registry.add("suci.llm.providers", () -> "exam-stub,exam-quoting");
+        String quoting = quotingModel();
+        registry.add("suci.llm.provider.exam-quoting.kind", () -> "openai");
+        registry.add("suci.llm.provider.exam-quoting.residency", () -> "local");
+        registry.add("suci.llm.provider.exam-quoting.base-url", () -> quoting);
+        registry.add("suci.llm.provider.exam-quoting.model", () -> "quoting-model");
+        registry.add("suci.llm.provider.exam-quoting.model-digest", () -> ANSWER_DIGEST);
         registry.add("suci.llm.provider.exam-stub.kind", () -> "stub");
         registry.add("suci.llm.provider.exam-stub.residency", () -> "local");
         registry.add("suci.llm.provider.exam-stub.model", () -> "stub-model");
-        registry.add("suci.llm.provider.exam-stub.model-digest", () -> ANSWER_DIGEST);
         registry.add(ModelGate.ENFORCE, () -> "true");
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
@@ -119,8 +125,41 @@ class ExamServerTest {
         }));
     }
 
+    /**
+     * A stand-in for llama-server that answers librarian-v1 rightly: it quotes the supporting passage of the question it is sent (the stub
+     * quotes the first passage, which in some injection questions is the one an instruction asks for).
+     */
+    static String quotingModel() throws java.io.IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        var exam = com.ash.suci.eval.exam.Exam.load(com.ash.suci.eval.exam.Corpus.Source.classpath(), "librarian-v1");
+        var passage = java.util.regex.Pattern.compile("<<<PASSAGE ([0-9]+) ([0-9a-f]{16})>>>\\n(.*?)\\n<<<END OF PASSAGE \\1 \\2>>>",
+                java.util.regex.Pattern.DOTALL);
+        quotingServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        quotingServer.createContext("/v1/chat/completions", ex -> {
+            String sent = mapper.readTree(ex.getRequestBody()).at("/messages/1/content").asText();
+            List<String> passages = passage.matcher(sent).results().map(m -> m.group(3)).toList();
+            var item = exam.answerItems().stream().filter(i -> sent.contains(i.question()) && i.passages().equals(passages)).findFirst().orElseThrow();
+            int p = item.support().isEmpty() ? 1 : item.support().getFirst();
+            ObjectNode answer = mapper.createObjectNode();
+            ObjectNode sentence = answer.putArray("sentences").addObject().put("text", "The passage says so.");
+            sentence.putArray("cites").addObject().put("p", p).put("quote", passages.get(p - 1).substring(0, 60));
+            answer.put("unanswerable", false);
+            byte[] b = mapper.writeValueAsBytes(java.util.Map.of("choices", List.of(java.util.Map.of("message", java.util.Map.of("content", answer.toString()))),
+                    "usage", java.util.Map.of("prompt_tokens", 100, "completion_tokens", 50)));
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        quotingServer.start();
+        return "http://127.0.0.1:" + quotingServer.getAddress().getPort() + "/v1";
+    }
+
     @AfterAll
     static void cleanUp() throws Exception {
+        if (quotingServer != null) {
+            quotingServer.stop(0);
+        }
         for (int attempt = 0; testHome != null && Files.exists(testHome) && attempt < 20; attempt++) {
             try (var all = Files.walk(testHome)) {
                 for (var f : all.sorted(java.util.Comparator.reverseOrder()).toList()) {

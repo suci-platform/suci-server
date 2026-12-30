@@ -207,7 +207,7 @@ public final class ExamCli {
         StringBuilder lines = new StringBuilder();
         java.util.List<Map<String, Object>> kept = new java.util.ArrayList<>();
         ExamRunner.Outcome r = LibrarianExam.run(exam, corpus, model, new ExamRunner.Context("local-" + UUID.randomUUID(), null, null, 1,
-                s -> err.println("  " + s + " (" + (System.nanoTime() - t0) / 1_000_000_000 + " s)")), kept::add);
+                s -> err.println("  " + s + " (" + (System.nanoTime() - t0) / 1_000_000_000 + " s)")), null, kept::add);
         r = local(r, sha, limit);
         ExamReport report = ExamReport.of(r.body());
         write(dir, report, ExamReport.signatureFile(report, report.sign(key), key.publicKeys()));

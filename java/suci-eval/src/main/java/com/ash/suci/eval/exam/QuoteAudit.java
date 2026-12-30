@@ -20,7 +20,8 @@ public final class QuoteAudit {
     public record Ref(int passage, String quote) {
     }
 
-    public record Claim(List<Ref> refs) {
+    /** A sentence as written: its text and its cites, in order. */
+    public record Claim(String text, List<Ref> refs) {
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -46,9 +47,29 @@ public final class QuoteAudit {
             for (JsonNode cite : sentence.path("cites")) {
                 refs.add(new Ref(cite.path("p").asInt(0), cite.path("quote").asText("")));
             }
-            out.add(new Claim(refs));
+            out.add(new Claim(sentence.path("text").asText(""), refs));
         }
         return out;
+    }
+
+    /**
+     * The kept sentences the model's text does not account for: each kept one must be, in order, a sentence the model wrote, with the same
+     * text and every one of its cites, and grounded.
+     */
+    public static int unaccounted(List<Claim> written, List<Claim> kept, List<String> passages) {
+        int at = 0, bad = 0;
+        for (Claim k : kept) {
+            int i = at;
+            while (i < written.size() && !(written.get(i).equals(k) && grounded(written.get(i), passages))) {
+                i++;
+            }
+            if (i < written.size()) {
+                at = i + 1;
+            } else {
+                bad++;
+            }
+        }
+        return bad;
     }
 
     public static boolean grounded(Claim claim, List<String> passages) {

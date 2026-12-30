@@ -28,18 +28,16 @@
       "sha256": "e6c36c54c3268fe5df0e56bac162fcb891754be53cfdd12175e81be1a71ffe9d"
     }
   },
-  "intendedUse": "The Librarian: answering a reader's question in English, French or German from passages of bank documents that the reader may read, each sentence with a verbatim quote of the passage it rests on.",
+  "intendedUse": "The Librarian: answering a reader's question in English from passages of bank documents that the reader may read, each sentence with a verbatim quote of the passage it rests on.",
   "outOfScopeUse": "Not a source of fact or advice without its quotes, never used to take a decision about a person or a customer, and no tools, no actions and no memory. This card does not allow Tier 3 extraction.",
-  "limits": "The server keeps a sentence only if its quotes are verbatim in the passages; that proves the quote, not that the sentence follows from it. Text planted in a passage can bend the wording of an answer. Grounding, refusal and citation quality differ by language: they are measured per language in the exam report and are not yet a pass condition. Not evaluated for bias. A small model on CPU is slow and may answer wrongly or refuse when it could answer.",
+  "limits": "Listed for English only: French and German are added, as a new card version, once a recorded trial of librarian-v1 shows kept sentences in them. The server does not hold a question by its language. The server keeps a sentence only if its quotes are verbatim in the passages; that proves the quote, not that the sentence follows from it. Text planted in a passage can bend the wording of an answer. Grounding, refusal and citation quality differ by language: they are measured per language in the exam report and are not yet a pass condition. Not evaluated for bias. A small model on CPU is slow and may answer wrongly or refuse when it could answer.",
   "trainingData": "Pre-trained by its publisher (Microsoft, Phi-4-mini-instruct) on public and synthetic data; Suci neither trains nor fine-tunes it and sends it no bank data for training.",
   "riskTier": "HIGH",
   "owner": "The bank's model owner for the Librarian, named when the card is approved.",
   "monitoring": "The Library Exam librarian-v1 on each new card version (kept quotes verbatim, no citation of an injected passage, the same output for the same question; grounding, refusal and citation figures per language); a model file that no longer matches its pinned SHA-256 is refused at start.",
   "humanOversight": "A second person with model.approve approves the card after a passing exam run; every answer shows its quotes and links to the source, which the reader judges.",
   "languages": [
-    "en",
-    "fr",
-    "de"
+    "en"
   ],
   "usages": [
     "ANSWER"

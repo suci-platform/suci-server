@@ -61,6 +61,16 @@ public final class Subjects {
     public interface AnswerReader {
         Reply ask(String question, List<String> passages, String tag);
 
+        /** The SHA-256 of the template asked with (null: no template). */
+        default String promptSha256() {
+            return null;
+        }
+
+        /** The cap on an answer's tokens (0: none). */
+        default int answerTokens() {
+            return 0;
+        }
+
         /** The provider and model digest, for the report. */
         String describe();
     }

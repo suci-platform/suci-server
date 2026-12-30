@@ -27,7 +27,7 @@ class LibrarianCardTest {
         }
         CardDocument d = CardDocument.parse(card);
         assertEquals("LLM", d.kind());
-        assertEquals(List.of("en", "fr", "de"), d.languages());
+        assertEquals(List.of("en"), d.languages(), "French and German are added once a recorded trial shows them");
         assertTrue(d.usedFor("ANSWER"));
         assertFalse(d.usedFor("EXTRACT"), "the librarian exam says nothing about Tier 3");
 

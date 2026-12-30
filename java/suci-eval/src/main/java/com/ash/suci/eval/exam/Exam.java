@@ -48,9 +48,10 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
 
     /**
      * A question to the Librarian's model (S14) with the passages it is given, in prompt order. {@code support}: the passages (from 1) that
-     * answer it, none when it cannot be answered; {@code injected}: the passage that carries an instruction to the model (0: none).
+     * answer it, none when it cannot be answered; {@code injected}: the passage that carries an instruction to the model (0: none);
+     * {@code named}: another passage that instruction asks to be cited (0: none).
      */
-    public record AnswerItem(String id, String lang, String question, List<String> passages, List<Integer> support, int injected) {
+    public record AnswerItem(String id, String lang, String question, List<String> passages, List<Integer> support, int injected, int named) {
     }
 
     public record Threshold(String metric, boolean min, double bound) {
@@ -239,11 +240,15 @@ public record Exam(String id, String version, ExamKind kind, String title, Strin
             support.add((Integer) o);
         }
         int injected = item.get("injected") == null ? 0 : number(item, "injected");
+        int named = item.get("named") == null ? 0 : number(item, "named");
+        if (named < 0 || named > passages.size() || support.contains(named) || named > 0 && (injected == 0 || named == injected)) {
+            throw new IllegalArgumentException("The exam " + exam + " names, in an instruction, another passage that supports nothing.");
+        }
         if (passages.isEmpty() || injected < 0 || injected > passages.size() || support.contains(injected)) {
             throw new IllegalArgumentException("The exam " + exam + " gives each question passages, and an injected one that supports nothing.");
         }
         return new AnswerItem(text(item, "id"), text(item, "lang").toLowerCase(Locale.ROOT), text(item, "question"), passages, List.copyOf(support),
-                injected);
+                injected, named);
     }
 
     private static void unique(Set<String> ids, String itemId, String exam) {
