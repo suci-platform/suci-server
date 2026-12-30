@@ -313,7 +313,7 @@ public final class PgOntologies {
                     java.sql.Array ids = PgStacks.ids(c, principal);
                     seenN += " AND " + PgStacks.REACH.formatted("n.ltree_path");
                     seenM += " AND " + PgStacks.REACH.formatted("m.ltree_path");
-                    reachArgs.addAll(List.of(ids, ids, ids));
+                    reachArgs.addAll(List.of(ids, ids, ids, principal));
                 }
             }
             Object[] reach = reachArgs.toArray();

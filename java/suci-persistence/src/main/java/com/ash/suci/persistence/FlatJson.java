@@ -9,13 +9,13 @@ import java.util.Map;
  * The flat JSON objects maker-checker payloads are made of (string, boolean, number or null values), read and written without a JSON
  * library: this module has none, and a payload is ours, so anything nested or malformed is refused rather than guessed at.
  */
-final class FlatJson {
+public final class FlatJson {
 
     private FlatJson() {
     }
 
     /** Reads {@code {"k": value, ...}}; values are String, Boolean, a number as its text, or null. */
-    static Map<String, Object> read(String json) {
+    public static Map<String, Object> read(String json) {
         if (json == null) {
             throw new IllegalArgumentException("the change has no payload");
         }
@@ -51,12 +51,12 @@ final class FlatJson {
         return out;
     }
 
-    static String text(Map<String, Object> m, String key) {
+    public static String text(Map<String, Object> m, String key) {
         Object v = m.get(key);
         return v == null ? null : v.toString();
     }
 
-    static String quote(String s) {
+    public static String quote(String s) {
         if (s == null) {
             return "null";
         }
@@ -82,7 +82,7 @@ final class FlatJson {
     }
 
     /** {@code ["a","b"]} */
-    static String array(Collection<String> items) {
+    public static String array(Collection<String> items) {
         StringBuilder b = new StringBuilder("[");
         for (String s : items) {
             if (b.length() > 1) {
@@ -94,7 +94,7 @@ final class FlatJson {
     }
 
     /** An object from alternating keys and already-encoded JSON values. */
-    static String object(String... keysAndJson) {
+    public static String object(String... keysAndJson) {
         StringBuilder b = new StringBuilder("{");
         for (int i = 0; i < keysAndJson.length; i += 2) {
             if (i > 0) {

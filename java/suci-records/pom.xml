@@ -10,5 +10,9 @@
   <dependencies>
     <!-- CallNumber, AsOf and CardScope (a wall is applied where scope is made) -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <!-- s17-walls: the change store (maker-checker), PgAccessControl in tests, WallTimes, the pool and the schema file for tests -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>

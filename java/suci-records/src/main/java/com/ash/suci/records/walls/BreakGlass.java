@@ -31,4 +31,10 @@ public interface BreakGlass {
 
     /** The live grants of the caller (the console's banner shows each with its end). */
     List<BreakGlassGrant> mine(String actor);
+
+    /**
+     * The sealed reason of a requested grant (by its change id) for those who may approve it, or of a grant for those who may review it; the
+     * 404 of a missing grant for anyone else.
+     */
+    String reason(UUID changeOrGrant, String actor);
 }

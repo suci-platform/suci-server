@@ -97,7 +97,7 @@ public final class PgStacks {
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT " + REACH.formatted("?::ltree"))) {
             Array ids = ids(c, principal);
             for (CallNumber n : nodes) {
-                bind(ps, ids, n.ltree(), n.ltree(), ids, n.ltree(), n.ltree(), ids, n.ltree());
+                bind(ps, ids, n.ltree(), n.ltree(), ids, n.ltree(), n.ltree(), ids, n.ltree(), principal, n.ltree());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next() && rs.getBoolean(1)) {
                         out.add(n);
@@ -146,6 +146,7 @@ public final class PgStacks {
                 args.add(ids);
                 args.add(ids);
                 args.add(ids);
+                args.add(p);
             }
             bind(ps, args.toArray());
             try (ResultSet rs = ps.executeQuery()) {
@@ -162,7 +163,7 @@ public final class PgStacks {
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM library_nodes k "
                 + "WHERE k.ltree_path ~ (?::text || '.*{1}')::lquery AND " + REACH.formatted("k.ltree_path"))) {
             Array ids = ids(c, principal);
-            bind(ps, node.ltree(), ids, ids, ids);
+            bind(ps, node.ltree(), ids, ids, ids, principal);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1);
@@ -187,7 +188,8 @@ public final class PgStacks {
 
     /**
      * Whether a node may be seen by the identities {@code ?::text[]} (a principal and its groups): a role or a direct ALLOW at, above or
-     * below it (or a role over the whole installation), and no READ DENY at or above it. {@code %1$s} is the node's path.
+     * below it (or a role over the whole installation), no READ DENY at or above it, and no wall around it that the principal ({@code ?::text},
+     * the fourth parameter) is outside of. {@code %1$s} is the node's path.
      */
     static final String REACH = "(EXISTS (SELECT 1 FROM role_assignments r WHERE r.principal_id = ANY(?) AND r.tx_to IS NULL AND r.valid_from <= now() "
             + "AND (r.valid_to IS NULL OR r.valid_to > now()) AND (r.scope_path <@ %1$s OR r.scope_path @> %1$s OR nlevel(r.scope_path) = 0)) "
@@ -196,7 +198,9 @@ public final class PgStacks {
             + "AND (an.ltree_path <@ %1$s OR an.ltree_path @> %1$s))) "
             + "AND NOT EXISTS (SELECT 1 FROM library_acl_history a JOIN library_nodes an ON an.node_id = a.node_id WHERE a.principal_id = ANY(?) "
             + "AND a.effect = 'DENY' AND a.permission = 'READ' AND a.tx_to IS NULL AND a.valid_from <= now() AND (a.valid_to IS NULL OR a.valid_to > now()) "
-            + "AND an.ltree_path @> %1$s)";
+            + "AND an.ltree_path @> %1$s) "
+            // S17 ruling 1: a node inside a wall the principal is outside of is missing from the Stacks too, whatever role reaches it
+            + "AND NOT EXISTS (SELECT 1 FROM walled_paths(?::text, now(), now()) w WHERE w.ltree_path @> %1$s)";
 
     /** The principal and the groups it is in now, followed through nested groups as access control follows them. */
     static Array ids(Connection c, String principal) throws SQLException {

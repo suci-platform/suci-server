@@ -42,6 +42,9 @@ public final class PgAccessControl implements AccessControl {
 
     static final int MAX_GROUP_DEPTH = 16;
 
+    /** The purpose a break-glass READ line carries in a {@link Derivation} (the Access Explorer shows it as such). */
+    public static final String BREAK_GLASS = "break-glass";
+
     /** Role permissions that give content access, and the Library Card permission each gives. */
     private static final Map<String, Permission> CONTENT = Map.of(
             "content.read", Permission.READ, "content.write", Permission.WRITE, "content.curate", Permission.CURATE);
@@ -304,7 +307,7 @@ public final class PgAccessControl implements AccessControl {
     public CardScope scope(String principalId, Permission permission, AsOf asOf) {
         return tx(c -> {
             Set<String> ids = identities(c, principalId, asOf);
-            return fold(principalId, permission, asOf, ids, bearing(c, ids, permission, asOf));
+            return card(c, principalId, permission, asOf, ids, bearing(c, principalId, ids, permission, asOf));
         });
     }
 
@@ -312,12 +315,96 @@ public final class PgAccessControl implements AccessControl {
     public Derivation derive(String principalId, Permission permission, AsOf asOf) {
         return tx(c -> {
             Set<String> ids = identities(c, principalId, asOf);
-            List<Derivation.Line> lines = bearing(c, ids, permission, asOf);
-            CardScope scope = fold(principalId, permission, asOf, ids, lines);
+            List<Derivation.Line> lines = bearing(c, principalId, ids, permission, asOf);
+            CardScope scope = card(c, principalId, permission, asOf, ids, lines);
             Map<String, List<String>> paths = groupPaths(c, principalId, ids, asOf);
             // each statement has its own snapshot, so a membership may have ended since the identities were read: the holder alone is then named
             return new Derivation(scope, lines.stream().map(l -> l.through(paths.getOrDefault(l.holder(), List.of(l.holder())))).toList());
         });
+    }
+
+    /**
+     * The Library Card: the lines folded (ALLOW − DENY), then every node inside an information wall the principal is outside of taken out
+     * (S17 ruling 1, {@link CardScope#walledOff}). This is the one place a wall is applied, so {@link #scope}, {@link #derive} and every door
+     * built on them agree, and a walled node is a node the principal holds no grant for, whatever role the grant came through. Break-glass
+     * arrives as READ lines in {@code lines} (from {@link #bearing}), so it is folded first and walled after: it never crosses a wall, by the
+     * order of this method and not by the order a caller asks in.
+     */
+    static CardScope card(Connection c, String principalId, Permission permission, AsOf asOf, Set<String> ids, List<Derivation.Line> lines)
+            throws SQLException {
+        return fold(principalId, permission, asOf, ids, lines).walledOff(walled(c, principalId, asOf));
+    }
+
+    /** The schema's walled_paths: the subtrees the principal is walled off from at the point (valid at, known at; S17 review L2). */
+    static List<CallNumber> walled(Connection c, String principalId, AsOf asOf) throws SQLException {
+        List<CallNumber> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT n.ltree_path::text, n.rdn_types FROM walled_paths(?, ?, ?) w "
+                + "JOIN library_nodes n ON n.node_id = w.node_id")) {
+            bind(ps, principalId, ts(asOf.validAt()), ts(asOf.knownAt()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(callNumber(rs, 1));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Whether the node lies inside a wall the principal is outside of at the point. */
+    private static boolean walledAt(Connection c, String principalId, CallNumber node, AsOf asOf) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM walled_paths(?, ?, ?) w WHERE w.ltree_path @> ?::ltree)")) {
+            bind(ps, principalId, ts(asOf.validAt()), ts(asOf.knownAt()), node.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    /**
+     * The break-glass grants live for the principal at the point (the schema's break_glass_paths), as READ lines of the principal itself:
+     * ordinary ALLOWs, so a DENY still wins and a wall is still taken out after them. They bear on READ only (no WRITE, CURATE or ADMIN);
+     * an agent has none.
+     */
+    private static List<Derivation.Line> breakGlass(Connection c, String principalId, Permission permission, AsOf asOf) throws SQLException {
+        List<Derivation.Line> out = new ArrayList<>();
+        if (!Permission.READ.includes(permission)) {
+            return out;
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT n.ltree_path::text, n.rdn_types, g.grant_id, g.opened_at, "
+                + "LEAST(g.expires_at, COALESCE(g.closed_at, g.expires_at)), g.change_id FROM break_glass_paths(?, ?, ?) b "
+                + "JOIN break_glass_grants g ON g.grant_id = b.grant_id JOIN library_nodes n ON n.node_id = b.node_id ORDER BY g.grant_id")) {
+            bind(ps, principalId, ts(asOf.validAt()), ts(asOf.knownAt()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Derivation.Line(Derivation.Via.DIRECT, principalId, List.of(), (UUID) rs.getObject(3), null, callNumber(rs, 1), false,
+                            Effect.ALLOW, Permission.READ.name(), BREAK_GLASS, instant(rs, 4), instant(rs, 5), instant(rs, 4), null, null,
+                            (UUID) rs.getObject(6)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Whether a live break-glass grant of the principal opens the node for READ at the point. */
+    private static boolean breakGlassAt(Connection c, String principalId, CallNumber node, AsOf asOf) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM break_glass_paths(?, ?, ?) b WHERE b.ltree_path @> ?::ltree)")) {
+            bind(ps, principalId, ts(asOf.validAt()), ts(asOf.knownAt()), node.ltree());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    /**
+     * Whether the principal reads {@code node} now without any break-glass grant (S17 §2: a read the person could have made anyway is not
+     * marked with a grant's id). Its own lines only; an agent's people are the caller's concern, and an agent has no grant.
+     */
+    static boolean readsWithoutBreakGlass(Connection c, String principalId, CallNumber node) throws SQLException {
+        AsOf now = AsOf.now();
+        Set<String> ids = identities(c, principalId, now);
+        return card(c, principalId, Permission.READ, now, ids, ordinary(c, ids, Permission.READ, now)).covers(node);
     }
 
     /** The Library Card the lines add up to. Enforcement and the Access Explorer both get their answer here. */
@@ -332,8 +419,18 @@ public final class PgAccessControl implements AccessControl {
         return new CardScope(principalId, permission, asOf, ids, allow, allow.isEmpty() ? List.of() : deny);
     }
 
-    /** Every line that allows or denies {@code permission} to any of {@code ids}: ACL lines and role assignments, not yet with group paths. */
-    private static List<Derivation.Line> bearing(Connection c, Set<String> ids, Permission permission, AsOf asOf) throws SQLException {
+    /**
+     * Every line that allows or denies {@code permission} to any of {@code ids}: ACL lines, role assignments and the principal's live
+     * break-glass grants (READ only), not yet with group paths.
+     */
+    private static List<Derivation.Line> bearing(Connection c, String principalId, Set<String> ids, Permission permission, AsOf asOf) throws SQLException {
+        List<Derivation.Line> out = new ArrayList<>(breakGlass(c, principalId, permission, asOf));
+        out.addAll(ordinary(c, ids, permission, asOf));
+        return out;
+    }
+
+    /** ACL lines and role assignments that bear on {@code permission} for any of {@code ids}. */
+    private static List<Derivation.Line> ordinary(Connection c, Set<String> ids, Permission permission, AsOf asOf) throws SQLException {
         List<Derivation.Line> out = new ArrayList<>();
         for (Acl a : acls(c, ids, asOf)) {
             AclEntry e = a.entry();
@@ -475,7 +572,16 @@ public final class PgAccessControl implements AccessControl {
                     }
                 }
             }
+            // break-glass is an ALLOW of READ at its node (S17 §2), so a DENY above still wins, as in scope()
+            if (!out.contains("content.read") && breakGlassAt(c, principalId, node, asOf)) {
+                out.add("content.read");
+            }
             out.removeAll(denied);
+            // a wall takes every content permission away at a node inside it, whatever role gave it (S17 review L1): Authority.holds and
+            // require decide here, so a curator or administrator outside the wall answers as one with no grant
+            if (walledAt(c, principalId, node, asOf)) {
+                out.removeAll(CONTENT.keySet());
+            }
             return out;
         });
     }
