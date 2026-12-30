@@ -297,18 +297,39 @@ public final class OnnxEmbedder implements Embedder {
         return "";
     }
 
+    /**
+     * Stops the lanes and closes the session only once both have ended, at most {@link #CLOSE_WAIT} later: closing an {@link OrtSession} while a
+     * worker is inside {@code run} frees native memory under it and ends the JVM with SIGSEGV. Calls made meanwhile are Unavailable.
+     */
     @Override
     public void close() {
         closed = true;
-        lanes.close();
         Loaded l = loaded;
         loaded = null;
-        if (l != null) {
+        closeAfter(lanes, CLOSE_WAIT, l == null ? null : l.session());
+    }
+
+    /** How long {@link #close} waits for the model calls already running. */
+    static final Duration CLOSE_WAIT = Duration.ofSeconds(30);
+    private static final System.Logger LOG = System.getLogger(OnnxEmbedder.class.getName());
+
+    /**
+     * Ends {@code lanes}, waiting at most {@code wait}, then closes {@code session} (null: none). When a lane is still running after the wait,
+     * the session is left open, for the process's exit to reclaim, and one sentence is logged; false then.
+     */
+    static boolean closeAfter(EmbedLanes lanes, Duration wait, AutoCloseable session) {
+        if (!lanes.close(wait)) {
+            LOG.log(System.Logger.Level.WARNING, "The embedding model was left open: a call into it was still running " + wait.toSeconds()
+                    + " s after the embedder was closed.");
+            return false;
+        }
+        if (session != null) {
             try {
-                l.session().close();
-            } catch (OrtException ignored) {
+                session.close();
+            } catch (Exception ignored) {
                 // closing at shutdown
             }
         }
+        return true;
     }
 }
