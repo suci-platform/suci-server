@@ -51,7 +51,7 @@ class LeakageV9PlanShapeTest {
     static final KeywordSearch.Scope LEAKED = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse(OPEN)), List.of()), null, null);
     static final KeywordSearch.Scope EVERYTHING = new KeywordSearch.Scope(new SubtreeScope(List.of(CallNumber.parse("o=Bank"), CallNumber.parse("o=Vault")),
             List.of()), null, null);
-    static final Pattern MODEL_INDEX = Pattern.compile("Index Scan using (chunk_index_p\\d+_expr_idx\\d*) ");
+    static final Pattern MODEL_INDEX = Pattern.compile("Index Scan using (chunk_index_p\\d+_(?:expr|embedding)_idx\\d*) ");   // PostgreSQL names it after the cast's column
     static World small, large;
 
     @BeforeAll
@@ -187,7 +187,8 @@ class LeakageV9PlanShapeTest {
             if (plan.matches("(?s).*\\(?b\\.bits\\)?\\s*::\\s*(bit|varbit|bit varying).*")) {
                 findings.add(w.dims() + ": the plan casts the stored bits: " + plan);
             }
-            if (!plan.matches("(?s).*Index (Only )?Scan using \\S*chunk_bits\\S* .*")) {
+            // keyed by the bits' own index: an index scan, or a bitmap index scan of it (either is a keyed read, never a scan)
+            if (!plan.matches("(?s).*Index (Only )?Scan using \\S*chunk_bits\\S* .*") && !plan.matches("(?s).*Bitmap Index Scan on \\S*chunk_bits\\S* .*")) {
                 findings.add(w.dims() + ": the bits are not read by their index: " + plan);
             }
             c.rollback();

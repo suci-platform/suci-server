@@ -324,7 +324,8 @@ class HostedEmbedServerTest {
             checked();
             fake.then(Step.ok(), Step.status(500), Step.ok(), Step.busy(429, "1"));
             String canary = "RESUME" + RUN;
-            String card = publish(volume("Resume"), doc(canary), false);
+            // one section more than doc() gives (three passages), so the job can fail part-way and resume
+            String card = publish(volume("Resume"), doc(canary) + "\n## Liquidity\n\nThe LCR must stay above 100% for " + canary + ".\n", false);
             int n = passages(card);
             assertTrue(n >= 4, "enough passages to fail part-way: " + n);
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);

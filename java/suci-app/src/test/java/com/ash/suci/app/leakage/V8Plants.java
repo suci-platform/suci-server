@@ -6,6 +6,7 @@ import com.ash.suci.app.graph.GraphScopes;
 import com.ash.suci.app.graph.ShelfScopes;
 import com.ash.suci.app.models.ModelGate;
 import com.ash.suci.app.profile.ProductionProfile;
+import com.ash.suci.app.search.ChunkIndexSweeper;
 import com.ash.suci.app.search.LibrarySearch;
 import com.ash.suci.app.search.QueryConcepts;
 import com.ash.suci.app.search.QueryVectors;
@@ -145,8 +146,9 @@ public final class V8Plants {
 
         LeakySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts, DataSource ds,
                 SuciConfig config, int conceptWait, int laneBudget, boolean ginFirst, int efSearch, int asOfMost, String profile, ShelfScopes shelves,
-                AsOfScope asOf) {
-            super(scopes, stacks, authority, keys, vectors, concepts, ds, config, conceptWait, laneBudget, ginFirst, efSearch, asOfMost, profile, shelves, asOf);
+                AsOfScope asOf, ChunkIndexSweeper sweeper) {
+            super(scopes, stacks, authority, keys, vectors, concepts, ds, config, conceptWait, laneBudget, ginFirst, efSearch, asOfMost, profile, shelves, asOf,
+                    sweeper);
         }
 
         @Override
@@ -194,11 +196,12 @@ public final class V8Plants {
         @Bean
         @Primary
         LeakySearch leakySearch(GraphScopes scopes, PgStacks stacks, Authority authority, EditionKeys keys, QueryVectors vectors, QueryConcepts concepts,
-                DataSource ds, SuciConfig config, Environment env, ShelfScopes shelves, AsOfScope asOf) {
+                DataSource ds, SuciConfig config, Environment env, ShelfScopes shelves, AsOfScope asOf,
+                ChunkIndexSweeper sweeper) {
             return new LeakySearch(scopes, stacks, authority, keys, vectors, concepts, ds, config,
                     env.getProperty("suci.search.concept-wait-millis", Integer.class, 150), env.getProperty("suci.search.lane-budget-millis", Integer.class, 500),
                     env.getProperty("suci.search.words-gin-first", Boolean.class, false), env.getProperty("suci.search.ef-search", Integer.class, 200),
-                    env.getProperty("suci.search.as-of-most-documents", Integer.class, 2_000), env.getProperty(ProductionProfile.PROPERTY, ""), shelves, asOf);
+                    env.getProperty("suci.search.as-of-most-documents", Integer.class, 2_000), env.getProperty(ProductionProfile.PROPERTY, ""), shelves, asOf, sweeper);
         }
 
         @Bean

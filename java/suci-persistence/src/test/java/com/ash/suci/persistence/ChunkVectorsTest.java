@@ -184,7 +184,8 @@ class ChunkVectorsTest {
                 }
             }
             // S15: the model's own index is on the vector cast to its size; the same cast in the query is what lets the planner use it
-            assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_expr_idx\\d* .*"), plan.toString());
+            // (PostgreSQL names a partition's index after the cast's column, embedding_idx; older names said expr_idx)
+            assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_(expr|embedding)_idx\\d* .*"), plan.toString());
             assertEquals("1", one(c, "SELECT ordinal FROM catalog_chunks WHERE chunk_id = (" + near + ")"));
         }
     }

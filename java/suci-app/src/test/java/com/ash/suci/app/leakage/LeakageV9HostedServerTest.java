@@ -101,9 +101,10 @@ class LeakageV9HostedServerTest {
 
     static final CallNumber BANK = CallNumber.parse("o=Bank"), RISK = CallNumber.parse("ou=Risk,o=Bank"), OUT = CallNumber.parse("ou=Out,ou=Risk,o=Bank"),
             IN = CallNumber.parse("ou=In,ou=Risk,o=Bank"), NARROW = CallNumber.parse("ou=Narrow,ou=Risk,o=Bank"), DEN = CallNumber.parse("ou=Den,ou=Risk,o=Bank"),
-            VAULT = CallNumber.parse("o=Vault"), BOX = CallNumber.parse("ou=Box,o=Vault"), GHOST = CallNumber.parse("ou=Ghost,o=Vault");
+            VAULT = CallNumber.parse("o=Vault"), BOX = CallNumber.parse("ou=Box,o=Vault"), BIN = CallNumber.parse("ou=Bin,ou=Box,o=Vault"), GHOST = CallNumber.parse("ou=Ghost,o=Vault");
     /** The Volumes, each published into once or more; the clear ones have an encryption policy of NONE. */
-    static final List<String> CLEAR = List.of("Plain", "Personal", "Inside", "Before", "After", "Echo", "Redirect", "Key", "Hidden", "Gold");
+    // not Personal: a Volume with encryption NONE refuses personal data outright (400), so its Edition is published under the default policy
+    static final List<String> CLEAR = List.of("Plain", "Inside", "Before", "After", "Echo", "Redirect", "Key", "Hidden", "Gold");
     static final Map<String, CallNumber> VOLUMES = new LinkedHashMap<>();
 
     static {
@@ -118,8 +119,8 @@ class LeakageV9HostedServerTest {
         VOLUMES.put("Before", NARROW.child("cn", "Before"));
         VOLUMES.put("After", NARROW.child("cn", "After"));
         VOLUMES.put("Hidden", DEN.child("cn", "Hidden"));
-        VOLUMES.put("Gold", BOX.child("cn", "Gold"));
-        VOLUMES.put("Safe", BOX.child("cn", "Safe"));
+        VOLUMES.put("Gold", BIN.child("cn", "Gold"));          // a Volume sits in a Stack (Bin), never straight under a Wing
+        VOLUMES.put("Safe", BIN.child("cn", "Safe"));
     }
 
     static final String CURATOR = "pcur9", RITA = "prita9", ROLF = "prolf9", MONA = "pmona9", ROOT = "proot9";
@@ -177,6 +178,7 @@ class LeakageV9HostedServerTest {
             }
             dir.add(VAULT, NodeType.LIBRARY, "Vault");
             dir.add(BOX, NodeType.WING, "Box");
+            dir.add(BIN, NodeType.STACK, "Bin");
             for (Map.Entry<String, CallNumber> v : VOLUMES.entrySet()) {
                 dir.add(v.getValue(), NodeType.VOLUME, v.getKey());
             }
@@ -541,7 +543,7 @@ class LeakageV9HostedServerTest {
         for (String who : List.of(CURATOR, RITA, ROLF, MONA, ROOT, NODE, "node:" + NODE)) {
             forbidden.put("the principal " + who, who);
         }
-        Set<CallNumber> nodes = new HashSet<>(List.of(BANK, RISK, OUT, IN, NARROW, DEN, VAULT, BOX));
+        Set<CallNumber> nodes = new HashSet<>(List.of(BANK, RISK, OUT, IN, NARROW, DEN, VAULT, BOX, BIN));
         nodes.addAll(VOLUMES.values());
         for (CallNumber n : nodes) {
             forbidden.put("the Call Number " + n, n.toString());

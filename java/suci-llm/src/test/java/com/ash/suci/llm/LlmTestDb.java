@@ -68,6 +68,12 @@ final class LlmTestDb implements AutoCloseable {
     /** A new Volume under {@code parent} with one Edition (protection NONE); its card id. */
     synchronized UUID card(CallNumber parent) throws SQLException {
         ++volumes;
+        if ("LIBRARY".equals(one("SELECT node_type FROM library_nodes WHERE call_number = '" + parent + "'"))) {
+            // a Stack sits under a Wing, never straight under a Library
+            CallNumber wing = CallNumber.parse("ou=W" + volumes + "," + parent);
+            new PgDirectory(ds).add(wing, NodeType.WING, "W" + volumes);
+            parent = wing;
+        }
         if (!"STACK".equals(one("SELECT node_type FROM library_nodes WHERE call_number = '" + parent + "'"))) {
             CallNumber stack = CallNumber.parse("ou=S" + volumes + "," + parent);
             new PgDirectory(ds).add(stack, NodeType.STACK, "S" + volumes);

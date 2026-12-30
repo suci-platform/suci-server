@@ -376,7 +376,7 @@ class SearchRoutesLeakageTest {
                         }
                     }
                 }
-                assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_expr_idx\\d* .*"), plan.toString());
+                assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_(expr|embedding)_idx\\d* .*"), plan.toString());
                 c.rollback();
             }
         }

@@ -157,7 +157,7 @@ class ModelSwitchTest {
 
     @Test
     @Order(2)
-    void wideningWaitsForASecondPersonAndNarrowingAppliesAtOnce() {
+    void wideningWaitsForASecondPersonAndNarrowingAppliesAtOnce() throws Exception {
         UUID id = changes.propose(EmbedPolicyChange.KIND, EmbedPolicyChange.payload(RISK, new EmbedPolicies.Policy("bank-cloud", false)), "gateway pilot",
                 "maker");
         assertEquals("local", Jdbc.tx(db.ds, c -> EmbedPolicies.furthest(c, A)), "proposed is not applied");
@@ -167,7 +167,7 @@ class ModelSwitchTest {
         assertEquals(id.toString(), one("SELECT change_id FROM embed_policies WHERE scope_path = '" + RISK.ltree() + "' AND tx_to IS NULL"));
         // narrowing: not a widening, so applied at once by one person, and no vector is deleted
         EmbedPolicies.Policy narrow = EmbedPolicies.Policy.LOCAL;
-        assertFalse(Jdbc.tx(db.ds, c -> EmbedPolicies.widens(EmbedPolicies.effective(c, RISK), EmbedPolicies.own(c, RISK, false), narrow)));
+        assertFalse(Jdbc.<Boolean>tx(db.ds, c -> EmbedPolicies.widens(EmbedPolicies.effective(c, RISK), EmbedPolicies.own(c, RISK, false), narrow)));
         long vectors = Long.parseLong(Jdbc.tx(db.ds, c -> SearchDb.one(c, "SELECT count(*) FROM chunk_vectors")));
         set(RISK, "local", false);
         assertEquals("local", Jdbc.tx(db.ds, c -> EmbedPolicies.furthest(c, A)));
@@ -178,7 +178,7 @@ class ModelSwitchTest {
         assertEquals(409, status(() -> changes.approve(later, "checker", null, EmbedPolicyChange.KIND)));
         assertEquals("local", Jdbc.tx(db.ds, c -> EmbedPolicies.furthest(c, A)));
         // lifting a lock widens, even to the same residency
-        assertTrue(Jdbc.tx(db.ds, c -> EmbedPolicies.widens(EmbedPolicies.effective(c, RISK), EmbedPolicies.own(c, RISK, false), EmbedPolicies.Policy.LOCAL)));
+        assertTrue(Jdbc.<Boolean>tx(db.ds, c -> EmbedPolicies.widens(EmbedPolicies.effective(c, RISK), EmbedPolicies.own(c, RISK, false), EmbedPolicies.Policy.LOCAL)));
         assertEquals(400, status(() -> changes.propose(EmbedPolicyChange.KIND, "{\"node\":\"ou=Risk,o=Bank\",\"maxResidency\":\"cloud\"}", "x", "maker")));
         assertEquals(404, status(() -> changes.propose(EmbedPolicyChange.KIND, EmbedPolicyChange.payload(CallNumber.parse("ou=Nowhere,o=Bank"),
                 EmbedPolicies.Policy.LOCAL), "x", "maker")));
