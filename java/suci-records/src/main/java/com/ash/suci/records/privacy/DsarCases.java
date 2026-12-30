@@ -11,16 +11,26 @@ import java.util.UUID;
  */
 public interface DsarCases {
 
-    /** The id of the proposed dsar.open change; the case waits PROPOSED. */
-    UUID propose(List<String> namesAndIdentifiers, String reason, String actor);
+    /** A proposed case and the dsar.open change a second person approves. */
+    record Proposal(UUID caseId, UUID changeId) {
+    }
+
+    /** Proposes a case; it waits PROPOSED. The reason is optional and kept sealed with the subject (the case's note). */
+    Proposal propose(List<String> namesAndIdentifiers, String reason, String actor);
 
     Optional<DsarCase> read(UUID caseId, String actor);
+
+    /** Every case, for dsar.manage; nothing for anyone else. */
+    List<DsarCase> cases(String actor);
 
     /** The case's hits, every place, with words available only where {@link DsarHit#readable}. */
     List<DsarHit> hits(UUID caseId, String actor);
 
     /** Marks a hit INCLUDED or EXCLUDED, once: the officer inside their scope, or the reviewer a dsar.review task names (one document only). */
     void review(UUID hit, HitReview review, String actor);
+
+    /** What a dsar.review task shows its reviewer: one Edition's hits and the subject's identifiers, nothing of other hits. */
+    Optional<ReviewTask> task(UUID task, String actor);
 
     void close(UUID caseId, String actor);
 }

@@ -11,6 +11,10 @@ import java.util.UUID;
  */
 public interface Erasures {
 
+    /**
+     * Proposes erasing these Editions; the request's id. When any of them is held, the request is recorded REFUSED_HOLD and the call is
+     * refused with the hold sentence (§3).
+     */
     UUID propose(ErasureBasis basis, UUID caseId, List<UUID> cards, String reason, String actor);
 
     /** The id of the proposed erasure.approve change. */
@@ -20,4 +24,10 @@ public interface Erasures {
     UUID destroy(UUID request, UUID card, String actor);
 
     Optional<ErasureRequest> read(UUID request, String actor);
+
+    /** Every request, for whoever may read them; nothing for anyone else. */
+    List<ErasureRequest> requests(String actor);
+
+    /** Each Edition of a request: its state, its destroyer and its certificate. Empty for anyone who may not read the request. */
+    List<ErasedEdition> editions(UUID request, String actor);
 }
