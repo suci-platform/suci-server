@@ -2365,6 +2365,9 @@ END $$;
 -- Edition, 2,000 changed passage pairs with word marks, 100,000 blank-node labelling steps a graph) the text is compared by passage only, or a
 -- graph's blank-node parts are reported as replaced. ontologies_differ: the two Editions were validated against different ontology versions,
 -- and the triples were compared as stored. A finished diff never changes; a shred of either card deletes it, with its items (ripple_forget).
+-- readings_a and readings_b: what each side's readings were when it was worked out (diff_readings). A tier run again on a card after its
+-- diff was made (Tier 3 runs after publish) changes them; a reader or a request then deletes the stale row and works the pair out again, so
+-- a stored reference always names the fact or statement it was made from (S16 review B4).
 CREATE TABLE edition_diffs (
   diff_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   volume_node_id     UUID NOT NULL REFERENCES library_nodes(node_id),
@@ -2376,15 +2379,35 @@ CREATE TABLE edition_diffs (
   counts             JSONB CONSTRAINT edition_diffs_counts CHECK (counts IS NULL OR diff_counts_only(counts)),
   coarse             BOOLEAN NOT NULL DEFAULT FALSE,
   ontologies_differ  BOOLEAN NOT NULL DEFAULT FALSE,
+  readings_a         TEXT CHECK (readings_a ~ '^[0-9a-f]{64}$'),   -- diff_readings(card_a) when it was worked out
+  readings_b         TEXT CHECK (readings_b ~ '^[0-9a-f]{64}$'),
   requested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   computed_at        TIMESTAMPTZ,
   UNIQUE (card_a, card_b, algo),
+  CONSTRAINT edition_diffs_readings CHECK ((state IN ('DONE','TOO_LARGE')) = (readings_a IS NOT NULL AND readings_b IS NOT NULL)),
   CONSTRAINT edition_diffs_two CHECK (card_a <> card_b),
   CONSTRAINT edition_diffs_done CHECK ((state = 'DONE') = (diff_sha256 IS NOT NULL) AND (state = 'DONE') = (counts IS NOT NULL)),
   CONSTRAINT edition_diffs_computed CHECK ((state = 'PENDING') = (computed_at IS NULL)),
   CONSTRAINT edition_diffs_coarse CHECK (state = 'DONE' OR NOT (coarse OR ontologies_differ)));
 CREATE INDEX edition_diffs_card_b ON edition_diffs (card_b);      -- a shred finds a card on either side (card_a leads the unique index)
 CREATE INDEX edition_diffs_volume ON edition_diffs (volume_node_id);
+
+-- A fingerprint of what the diff reads of a card beyond its passages (which never change): its facts, every field the diff compares, and
+-- its Edition and Domain graphs (the facts' own slice left out, as the diff leaves it out) by id, live statement count and newest statement.
+-- Equal only while nothing the diff read has been written again; written without the session's date or time zone settings.
+CREATE FUNCTION diff_readings(card UUID) RETURNS TEXT LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT encode(sha256(convert_to('facts' || E'\n'
+    || COALESCE((SELECT string_agg(concat_ws('|', f.tier, f.ordinal, quote_nullable(f.kind), quote_nullable(f.subject_iri), quote_nullable(f.concept_iri),
+                   quote_nullable(f.op), quote_nullable(f.value), quote_nullable(f.value_hi), quote_nullable(to_char(f.value_date, 'YYYY-MM-DD')), quote_nullable(f.unit_ucum),
+                   quote_nullable(f.currency), quote_nullable(to_char(f.as_of, 'YYYY-MM-DD')), quote_nullable(f.table_ref), quote_nullable(f.span_ref), quote_nullable(f.extractor)),
+                   E'\n' ORDER BY f.tier, f.ordinal) FROM facts f WHERE f.card_id = card), '')
+    || E'\ngraphs\n'
+    || COALESCE((SELECT string_agg(x.line, E'\n' ORDER BY x.graph_id) FROM (
+         SELECT g.graph_id, g.graph_id || '|' || count(q.g) || '|' || COALESCE((extract(epoch FROM max(q.tx_from)) * 1000000)::bigint::text, '-') AS line
+           FROM rdf_graphs g LEFT JOIN rdf_quads q ON q.g = g.graph_id AND q.tx_to IS NULL
+          WHERE g.card_id = card AND g.dropped_at IS NULL AND g.tier IN ('EDITION','DOMAIN') AND g.iri NOT LIKE 'urn:kg:facts/%'
+          GROUP BY g.graph_id) x), ''), 'UTF8')), 'hex')
+$$;
 
 -- Both Editions are the diff's own Volume's; what names the pair never changes, and a DONE or TOO_LARGE diff never changes at all. A PENDING
 -- or FAILED one is finished (or tried again) by its job.
