@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.ash.suci.core.CallNumber;
+import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.core.directory.NodeType;
 import com.ash.suci.persistence.PgCluster;
 import com.ash.suci.persistence.PgDirectory;
@@ -487,7 +488,7 @@ class ShelfProofTest {
                 Thread pub = new Thread(() -> {
                     // its own connection, not the pool's: four held-open publishers must not starve the matcher of connections
                     try (Connection c = DriverManager.getConnection(db.url, db.user, db.password);
-                         PreparedStatement ps = c.prepareStatement("INSERT INTO edition_events (card_id, kind, actor) VALUES (?, 'PUBLISHED', 'test')")) {
+                         PreparedStatement ps = c.prepareStatement("INSERT INTO " + SuciConfig.SCHEMA + ".edition_events (card_id, kind, actor) VALUES (?, 'PUBLISHED', 'test')")) {
                         c.setAutoCommit(false);
                         for (UUID card : mine) {
                             ps.setObject(1, card);
