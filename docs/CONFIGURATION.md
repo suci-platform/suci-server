@@ -462,6 +462,7 @@ its range stops the start with one sentence. The schema holds the hard ceilings 
 | `suci.dsar.case-days` | `30` | How long an approved DSAR case stays open (1 to 90) |
 | `suci.retention.sweep-minutes` | `60` | How often the retention sweep looks for due Editions (1 to 1440); it makes items and tasks and destroys nothing |
 | `suci.retention.zone` | `UTC` | The bank's stated time zone: due dates are whole days there |
+| `suci.retention.sweep-first-seconds` | `60` | How long after start the first retention sweep waits; later sweeps follow `suci.retention.sweep-minutes` |
 
 ## The Shelves API (Sprint 13)
 

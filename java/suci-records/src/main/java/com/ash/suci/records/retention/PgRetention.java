@@ -51,12 +51,13 @@ public final class PgRetention implements Retention {
         if (schedule == null) {
             throw new RecordsException(Kind.INVALID, "A schedule needs a code, a period, a trigger, an action and a citation.");
         }
-        String payload = payload(schedule);
-        String why = RecordsStore.sentence(reason, "A schedule's reason");
-        return store.act("change.propose", schedule.code(), actor, c -> {
+        return store.act("change.propose", String.valueOf(schedule.code()), actor, c -> {
             if (!holds(c, actor, RecordsVocabulary.RETENTION_MANAGE, "")) {
                 throw new RecordsException(Kind.MISSING, NO_SCHEDULE);
             }
+            // the right first, then the value (B2): a caller without it hears the 404 whatever they sent
+            String payload = payload(schedule);
+            String why = RecordsStore.sentence(reason, "A schedule's reason");
             if (schedule.id() != null && !exists(c, "SELECT 1 FROM retention_schedules WHERE schedule_id = ? AND tx_to IS NULL", schedule.id())) {
                 throw new RecordsException(Kind.MISSING, NO_SCHEDULE);
             }
@@ -66,12 +67,12 @@ public final class PgRetention implements Retention {
 
     @Override
     public UUID proposeBinding(CallNumber node, UUID schedule, String reason, String actor) {
-        String why = RecordsStore.sentence(reason, "A binding's reason");
         return store.act("change.propose", String.valueOf(node), actor, c -> {
             RecordsStore.Node n = node == null ? null : RecordsStore.node(c, node);
             if (n == null || !holds(c, actor, RecordsVocabulary.RETENTION_MANAGE, n.path())) {
                 throw new RecordsException(Kind.MISSING, NO_NODE);
             }
+            String why = RecordsStore.sentence(reason, "A binding's reason");
             if (schedule == null || !exists(c, "SELECT 1 FROM retention_schedules WHERE schedule_id = ? AND tx_to IS NULL", schedule)) {
                 throw new RecordsException(Kind.MISSING, NO_SCHEDULE);
             }
@@ -82,14 +83,14 @@ public final class PgRetention implements Retention {
     @Override
     public UUID recordEvent(CallNumber volume, String eventConcept, LocalDate occurredOn, String actor) {
         String concept = eventConcept == null ? "" : eventConcept.strip();
-        if (!IRI.matcher(concept).matches() || occurredOn == null) {
-            throw new RecordsException(Kind.INVALID, "An event names its concept by IRI and the day it happened.");
-        }
         UUID line = UUID.randomUUID();
         return store.act(RecordsVocabulary.AUDIT_RETENTION_EVENT, line.toString(), actor, c -> {
             RecordsStore.Node n = volume == null ? null : RecordsStore.node(c, volume);
             if (n == null || !holds(c, actor, RecordsVocabulary.RETENTION_MANAGE, n.path())) {
                 throw new RecordsException(Kind.MISSING, NO_NODE);
+            }
+            if (!IRI.matcher(concept).matches() || occurredOn == null) {
+                throw new RecordsException(Kind.INVALID, "An event names its concept by IRI and the day it happened.");
             }
             if (!"VOLUME".equals(n.type())) {
                 throw new RecordsException(Kind.INVALID, "An event happens to a Volume.");
@@ -113,6 +114,11 @@ public final class PgRetention implements Retention {
             }
             return rows(c, "SELECT " + Schedules.COLUMNS + " FROM retention_schedules s WHERE s.tx_to IS NULL ORDER BY s.code", rs -> Schedules.schedule(rs, 1));
         });
+    }
+
+    /** Whether {@code actor} may propose schedules (retention.manage over the installation): checked before any value is (B2). */
+    public boolean manages(String actor) {
+        return store.read(c -> holds(c, actor, RecordsVocabulary.RETENTION_MANAGE, ""));
     }
 
     /** Whether {@code actor} may read schedules and bindings (retention.manage or audit.read). */
@@ -204,6 +210,10 @@ public final class PgRetention implements Retention {
         String citation = s.citation() == null ? "" : s.citation().strip();
         if (citation.isEmpty() || citation.length() > 200 || citation.contains("\n")) {
             throw new RecordsException(Kind.INVALID, "A schedule cites the rule it rests on in at most 200 characters.");
+        }
+        if (com.ash.suci.records.certificates.CertificateBody.hashLike(citation)) {
+            // the citation goes on every certificate of this schedule: refused now, not years later at the destruction (B1)
+            throw new RecordsException(Kind.INVALID, "A citation holds nothing that could be a hash.");
         }
         return Payload.of("schedule", s.id() == null ? null : s.id().toString(), "code", code,
                 "recordClass", s.recordClassIri() == null ? null : s.recordClassIri().strip(), "period", s.period().toString(), "trigger", s.trigger().name(),

@@ -24,6 +24,8 @@ public final class CertificateBody {
     private static final Pattern KIND = Pattern.compile("^[a-z][a-zA-Z0-9]{0,31}$");
     private static final Pattern FORBIDDEN_KIND = Pattern.compile("(?i).*(title|text|hash|sha|digest|content|passage|body).*");
     private static final Pattern HASH_LIKE = Pattern.compile(".*([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{43,}).*", Pattern.DOTALL);
+    /** What the hash rule never reads (B1): the Call Number (pinned to the card) and the three seats (each a principal). */
+    private static final Set<String> NAMES = Set.of("callNumber", "decidedBy", "approvedBy", "destroyedBy");
     private static final Set<String> SCHEDULE_KEYS = Set.of("code", "version", "citation");
     private static final Set<String> ERASURE_KEYS = Set.of("requestId", "basis");
 
@@ -93,8 +95,17 @@ public final class CertificateBody {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /** Whether a string could carry a hash: 32 hex digits or 43 base64 characters in a row, as certificate_body_ok reads it. */
+    public static boolean hashLike(String s) {
+        return s != null && HASH_LIKE.matcher(s).matches();
+    }
+
     private static void write(StringBuilder b, Object v) {
+        write(b, v, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void write(StringBuilder b, Object v, boolean hashRule) {
         if (v instanceof Map<?, ?> map) {
             b.append('{');
             boolean first = true;
@@ -105,13 +116,13 @@ public final class CertificateBody {
                 first = false;
                 string(b, e.getKey());
                 b.append(':');
-                write(b, e.getValue());
+                write(b, e.getValue(), !NAMES.contains(e.getKey()));
             }
             b.append('}');
         } else if (v instanceof Long || v instanceof Integer) {
             b.append(v);
         } else if (v instanceof String s) {
-            if (HASH_LIKE.matcher(s).matches()) {
+            if (hashRule && HASH_LIKE.matcher(s).matches()) {
                 throw new IllegalArgumentException("A certificate holds nothing that could be a hash.");
             }
             string(b, s);

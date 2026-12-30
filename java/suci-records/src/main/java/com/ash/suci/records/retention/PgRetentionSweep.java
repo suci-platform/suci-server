@@ -10,7 +10,6 @@ import com.ash.suci.records.store.RecordsStore;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -84,26 +83,27 @@ public final class PgRetentionSweep implements RetentionSweep {
                 RecordsVocabulary.LEASE_RETENTION_SWEEP, token)) {
             return null;
         }
+        if (after == 0) {
+            rehold(c);                                        // open items follow the matters, once a pass, in its first fenced batch
+        }
         LocalDate today = DueDates.day(RecordsStore.now(c), settings.zone());
         List<Candidate> cands = rows(c, "SELECT c.card_id, c.card_no, c.volume_node_id, " + Schedules.COLUMNS + ", " + Schedules.TRIGGERS
                 + ", li.state, li.keep_until FROM catalog_cards c JOIN library_nodes v ON v.node_id = c.volume_node_id " + Schedules.RULING
                 + " LEFT JOIN LATERAL (SELECT d.state, d.keep_until FROM disposition_items d WHERE d.card_id = c.card_id ORDER BY d.created_at DESC, d.item_id LIMIT 1) li ON TRUE "
                 + "WHERE c.card_no > ? AND EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = c.card_id AND e.kind IN ('PUBLISHED','RELEASED')) "
                 + "AND NOT EXISTS (SELECT 1 FROM edition_events x WHERE x.card_id = c.card_id AND x.kind = 'SHREDDED') "
-                + "AND NOT EXISTS (SELECT 1 FROM edition_keys k WHERE k.key_id = c.key_id AND k.state = 'DESTROYED') "
+                + "AND c.key_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM edition_keys k WHERE k.key_id = c.key_id AND k.state = 'DESTROYED') "
                 + "ORDER BY c.card_no LIMIT " + BATCH,
                 rs -> new Candidate(rs.getObject(1, UUID.class), rs.getLong(2), rs.getObject(3, UUID.class), Schedules.schedule(rs, 4), Schedules.Triggers.read(rs, 13),
                         rs.getString(16), RecordsStore.date(rs, 17)), after);
         int made = 0;
-        List<UUID> seen = new ArrayList<>();
         for (Candidate k : cands) {
-            seen.add(k.card());
             Optional<LocalDate> due = due(k);
             if (due.isEmpty() || !DueDates.isDue(due.get(), today)) {
                 continue;
             }
             List<UUID> item = rows(c, "INSERT INTO disposition_items (card_id, schedule_id, schedule_version, due_on, state) VALUES (?, ?, ?, ?, "
-                    + "CASE WHEN card_held(?) THEN 'HELD' ELSE 'DUE' END) ON CONFLICT DO NOTHING RETURNING item_id", rs -> rs.getObject(1, UUID.class),
+                    + "CASE WHEN EXISTS (SELECT 1 FROM card_holds(?)) THEN 'HELD' ELSE 'DUE' END) ON CONFLICT DO NOTHING RETURNING item_id", rs -> rs.getObject(1, UUID.class),
                     k.card(), k.schedule().id(), k.schedule().version(), due.get(), k.card());
             if (item.isEmpty()) {
                 continue;                                     // another pass made it first
@@ -111,9 +111,6 @@ public final class PgRetentionSweep implements RetentionSweep {
             review(c, item.getFirst(), k.card(), k.volume());
             store.audit(c, ACTOR, RecordsVocabulary.AUDIT_DISPOSITION, item.getFirst().toString(), "ALLOWED", "due");
             made++;
-        }
-        if (!seen.isEmpty()) {
-            rehold(c, c.createArrayOf("uuid", seen.toArray()));
         }
         return new Batch(made, cands.size() < BATCH ? -1 : cands.getLast().cardNo());
     }
@@ -144,10 +141,12 @@ public final class PgRetentionSweep implements RetentionSweep {
      * Open items follow the matters: DUE, APPROVED or FAILED becomes HELD while card_held; HELD becomes DUE when nothing holds it, then
      * APPROVED again if it was approved to be destroyed (the approval is written once and kept).
      */
-    static void rehold(Connection c, java.sql.Array cards) throws SQLException {
-        exec(c, "UPDATE disposition_items SET state = 'HELD' WHERE card_id = ANY (?) AND state IN ('DUE','APPROVED','FAILED') AND card_held(card_id)", cards);
-        exec(c, "UPDATE disposition_items SET state = 'DUE' WHERE card_id = ANY (?) AND state = 'HELD' AND NOT card_held(card_id)", cards);
-        exec(c, "UPDATE disposition_items SET state = 'APPROVED' WHERE card_id = ANY (?) AND state = 'DUE' AND approved_by IS NOT NULL AND decision = 'DESTROY' "
-                + "AND destroyed_by IS NULL", cards);
+    static void rehold(Connection c) throws SQLException {
+        // a label, not a judgement (L3r): card_holds without the hold lock, so a matter being opened never waits for the sweep; every open
+        // item, whether or not a schedule still rules its Edition; the destruction judges the hold again, under the lock (card_held)
+        exec(c, "UPDATE disposition_items d SET state = 'HELD' WHERE d.state IN ('DUE','APPROVED','FAILED') AND EXISTS (SELECT 1 FROM card_holds(d.card_id))");
+        exec(c, "UPDATE disposition_items d SET state = 'DUE' WHERE d.state = 'HELD' AND NOT EXISTS (SELECT 1 FROM card_holds(d.card_id))");
+        // ruling 7: a hold pauses an approval and never undoes it
+        exec(c, "UPDATE disposition_items SET state = 'APPROVED' WHERE state = 'DUE' AND approved_by IS NOT NULL AND decision = 'DESTROY' AND destroyed_by IS NULL");
     }
 }

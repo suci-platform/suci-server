@@ -47,7 +47,11 @@ import java.util.UUID;
 public final class PgDisposition implements Disposition {
 
     public static final String NO_ITEM = "There is no such item.";
-    public static final String NEWEST = "The newest Edition of a live Volume is destroyed only with the Volume withdrawn, which this release cannot do yet.";
+    public static final String NEWEST = "A Volume is destroyed oldest first: its newest Edition goes after every older one.";
+    public static final String DECIDER_FILES = "Only the person who decided an item files its approval.";
+    /** Who reads items: each over the Volumes their role covers (L5r). */
+    private static final String[] READERS = {RecordsVocabulary.RETENTION_MANAGE, RecordsVocabulary.AUDIT_READ, RecordsVocabulary.KEYS_MANAGE,
+            RecordsVocabulary.DISPOSITION_DECIDE};
     public static final String NO_KEY = "This Edition has no key, so it cannot be destroyed by key.shred.";
     public static final String NOT_APPROVED = "Only an item approved for destruction is destroyed.";
     public static final String FAILED_WHOLE = "The destruction failed and left the key whole; try again.";
@@ -74,15 +78,16 @@ public final class PgDisposition implements Disposition {
 
     @Override
     public void decide(UUID item, Decision decision, LocalDate keepUntil, String sentence, String actor) {
-        if (decision == null) {
-            throw new RecordsException(Kind.INVALID, "A decision is DESTROY or KEEP.");
-        }
-        String note = RecordsStore.sentence(sentence, "A decision's reason");
         store.act(RecordsVocabulary.AUDIT_DISPOSITION, String.valueOf(item), actor, c -> {
             Item it = item(c, item, true);
             if (it == null || !holds(c, actor, RecordsVocabulary.DISPOSITION_DECIDE, it.path())) {
                 throw new RecordsException(Kind.MISSING, NO_ITEM);
             }
+            // the right first, then the value (B2)
+            if (decision == null) {
+                throw new RecordsException(Kind.INVALID, "A decision is DESTROY or KEEP.");
+            }
+            String note = RecordsStore.sentence(sentence, "A decision's reason");
             if (it.decidedBy() != null || !("DUE".equals(it.state()) || "HELD".equals(it.state()))) {
                 throw new RecordsException(Kind.REFUSED, "This item is already decided.");
             }
@@ -107,14 +112,18 @@ public final class PgDisposition implements Disposition {
 
     @Override
     public UUID proposeApproval(UUID item, String reason, String actor) {
-        String why = RecordsStore.sentence(reason, "An approval's reason");
         return store.act("change.propose", String.valueOf(item), actor, c -> {
             Item it = item(c, item, false);
             if (it == null || !holds(c, actor, RecordsVocabulary.DISPOSITION_DECIDE, it.path())) {
                 throw new RecordsException(Kind.MISSING, NO_ITEM);
             }
+            String why = RecordsStore.sentence(reason, "An approval's reason");
             if (it.decidedBy() == null) {
                 throw new RecordsException(Kind.REFUSED, "This item has not been decided.");
+            }
+            if (!RecordsStore.samePerson(c, it.decidedBy(), actor)) {
+                // L2r: whoever files it is the decider, so the destroyer is never a fourth person who also filed it
+                throw new RecordsException(Kind.REFUSED, DECIDER_FILES);
             }
             if (!"DUE".equals(it.state())) {
                 throw new RecordsException(Kind.REFUSED, "HELD".equals(it.state()) ? RecordsVocabulary.REFUSED_HOLD : "This item is no longer waiting for approval.");
@@ -165,6 +174,10 @@ public final class PgDisposition implements Disposition {
                 if (!exists(c, "SELECT 1 FROM disposition_items WHERE item_id = ? AND state IN ('APPROVED','FAILED') FOR UPDATE", item)) {
                     throw new SQLException("suci: the item is no longer approved for destruction", "55000");
                 }
+                // L1r: oldest first, judged again here, under the key's lock (the Edition is already counted SHREDDED, so only older ones count)
+                if (newestOfLive(c, it.card())) {
+                    throw new SQLException("suci: " + NEWEST, "55000");
+                }
                 java.time.Instant at = RecordsStore.now(c);
                 certificates.issue(c, new Certificate(certificate, it.card(), it.callNumber(), it.edition(), shred.keyId(), shred.wipedAt(), "SCHEDULE",
                         CertificateBody.schedule(it.scheduleCode(), it.scheduleVersion(), it.citation()), it.decidedBy(), it.approvedBy(), actor, shred.removed(), at));
@@ -200,29 +213,32 @@ public final class PgDisposition implements Disposition {
     @Override
     public List<DispositionItem> items(DispositionState state, String actor) {
         return store.read(c -> {
-            if (!RecordsStore.holdsAny(c, actor, RecordsVocabulary.RETENTION_MANAGE, RecordsVocabulary.AUDIT_READ, RecordsVocabulary.KEYS_MANAGE,
-                    RecordsVocabulary.DISPOSITION_DECIDE)) {
+            List<String> scopes = RecordsStore.scopes(c, actor, READERS);
+            if (scopes.isEmpty()) {
                 return List.<DispositionItem>of();
             }
-            return rows(c, "SELECT item_id, card_id, schedule_id, schedule_version, due_on, state, decision, keep_until, decided_by, approved_by, destroyed_by, "
-                    + "certificate_id FROM disposition_items WHERE (?::text IS NULL OR state = ?::text) ORDER BY due_on, created_at, item_id",
-                    PgDisposition::row, state == null ? null : state.name(), state == null ? null : state.name());
+            return rows(c, "SELECT d.item_id, d.card_id, d.schedule_id, d.schedule_version, d.due_on, d.state, d.decision, d.keep_until, d.decided_by, "
+                    + "d.approved_by, d.destroyed_by, d.certificate_id FROM disposition_items d JOIN catalog_cards cc ON cc.card_id = d.card_id "
+                    + "JOIN library_nodes n ON n.node_id = cc.volume_node_id WHERE n.ltree_path <@ ANY (?::ltree[]) AND (?::text IS NULL OR d.state = ?::text) "
+                    + "ORDER BY d.due_on, d.created_at, d.item_id", PgDisposition::row, c.createArrayOf("text", scopes.toArray()),
+                    state == null ? null : state.name(), state == null ? null : state.name());
         });
     }
 
     /** Whether {@code actor} may read items (retention.manage, audit.read, keys.manage or disposition.decide). */
     public boolean mayRead(String actor) {
-        return store.read(c -> RecordsStore.holdsAny(c, actor, RecordsVocabulary.RETENTION_MANAGE, RecordsVocabulary.AUDIT_READ, RecordsVocabulary.KEYS_MANAGE,
-                RecordsVocabulary.DISPOSITION_DECIDE));
+        return store.read(c -> !RecordsStore.scopes(c, actor, READERS).isEmpty());
     }
 
     /** One item for whoever may read items (retention.manage, audit.read, keys.manage or disposition.decide); anyone else hears {@link #NO_ITEM}. */
     public DispositionItem item(UUID item, String actor) {
         return store.read(c -> {
-            List<DispositionItem> out = rows(c, "SELECT item_id, card_id, schedule_id, schedule_version, due_on, state, decision, keep_until, decided_by, approved_by, "
-                    + "destroyed_by, certificate_id FROM disposition_items WHERE item_id = ?", PgDisposition::row, item);
-            if (out.isEmpty() || !RecordsStore.holdsAny(c, actor, RecordsVocabulary.RETENTION_MANAGE, RecordsVocabulary.AUDIT_READ, RecordsVocabulary.KEYS_MANAGE,
-                    RecordsVocabulary.DISPOSITION_DECIDE)) {
+            List<String> scopes = RecordsStore.scopes(c, actor, READERS);
+            List<DispositionItem> out = scopes.isEmpty() ? List.of() : rows(c, "SELECT d.item_id, d.card_id, d.schedule_id, d.schedule_version, d.due_on, "
+                    + "d.state, d.decision, d.keep_until, d.decided_by, d.approved_by, d.destroyed_by, d.certificate_id FROM disposition_items d "
+                    + "JOIN catalog_cards cc ON cc.card_id = d.card_id JOIN library_nodes n ON n.node_id = cc.volume_node_id "
+                    + "WHERE d.item_id = ? AND n.ltree_path <@ ANY (?::ltree[])", PgDisposition::row, item, c.createArrayOf("text", scopes.toArray()));
+            if (out.isEmpty()) {
                 throw new RecordsException(Kind.MISSING, NO_ITEM);
             }
             return out.getFirst();
@@ -258,16 +274,21 @@ public final class PgDisposition implements Disposition {
         return out.isEmpty() ? null : out.getFirst();
     }
 
+    /** An Edition that was published and is not shredded: it counts in the oldest-first rule, readable now or expired. */
+    private static final String LIVE = "EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = %1$s.card_id AND e.kind IN ('PUBLISHED','RELEASED')) "
+            + "AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = %1$s.card_id AND e.kind = 'SHREDDED')";
+
     /**
-     * Whether the card is the newest readable Edition of its Volume while an older one is still readable: destroying it would bring the older
-     * one back to readers.
+     * Ruling 1 (§4, oldest first): whether the card is the newest published Edition of its Volume while an older published one is not yet
+     * shredded. Destroying it would bring the older one back to readers, so a Volume goes oldest first and its newest last. Never asks about
+     * the card's own shred, so it holds the same inside the destroying transaction, after the SHREDDED event (L1r).
      */
     static boolean newestOfLive(Connection c, UUID card) throws SQLException {
-        return exists(c, "SELECT 1 FROM catalog_cards cc WHERE cc.card_id = ? AND edition_readable(cc.card_id, now()) "
-                + "AND NOT EXISTS (SELECT 1 FROM catalog_cards n WHERE n.volume_node_id = cc.volume_node_id AND n.version_num > cc.version_num "
-                + "AND edition_readable(n.card_id, now())) "
-                + "AND EXISTS (SELECT 1 FROM catalog_cards o WHERE o.volume_node_id = cc.volume_node_id AND o.version_num < cc.version_num "
-                + "AND edition_readable(o.card_id, now()))", card);
+        return exists(c, "SELECT 1 FROM catalog_cards cc WHERE cc.card_id = ? "
+                + "AND NOT EXISTS (SELECT 1 FROM catalog_cards n WHERE n.volume_node_id = cc.volume_node_id AND n.version_num > cc.version_num AND "
+                + LIVE.formatted("n") + ") "
+                + "AND EXISTS (SELECT 1 FROM catalog_cards o WHERE o.volume_node_id = cc.volume_node_id AND o.version_num < cc.version_num AND "
+                + LIVE.formatted("o") + ")", card);
     }
 
     private static boolean samePerson(Connection c, String a, String b) {

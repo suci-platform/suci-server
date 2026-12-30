@@ -60,13 +60,14 @@ public final class PgMatters implements Matters {
     @Override
     public UUID open(String code, String title, List<MatterScope> scopes, List<String> custodians, String actor) {
         String c0 = code == null ? "" : code.strip();
-        if (!CODE.matcher(c0).matches()) {
-            throw new RecordsException(Kind.INVALID, "A matter's code is 1 to 40 capital letters, digits, dots, dashes or underscores.");
-        }
-        String t = RecordsStore.sentence(title, "A matter's title");
         UUID id = UUID.randomUUID();
         return store.act(RecordsVocabulary.AUDIT_MATTER_OPEN, id.toString(), actor, c -> {
             manager(c, actor);
+            // the right first, then the value (B2)
+            if (!CODE.matcher(c0).matches()) {
+                throw new RecordsException(Kind.INVALID, "A matter's code is 1 to 40 capital letters, digits, dots, dashes or underscores.");
+            }
+            String t = RecordsStore.sentence(title, "A matter's title");
             bounded(c);
             if (exists(c, "SELECT 1 FROM legal_matters WHERE code = ?", c0)) {
                 throw new RecordsException(Kind.REFUSED, "A matter with this code already exists.");
@@ -75,6 +76,9 @@ public final class PgMatters implements Matters {
             exec(c, "INSERT INTO legal_matters (matter_id, code, title_enc, key_enc, opened_by) VALUES (?, ?, ?, ?, ?)", id, c0, s.enc(), s.keyEnc(), actor);
             Set<String> notify = new LinkedHashSet<>();
             for (MatterScope scope : scopes == null ? List.<MatterScope>of() : scopes) {
+                if (scope == null) {
+                    throw new RecordsException(Kind.INVALID, "A scope is NODE, VOLUME, CARD or CUSTODIAN, with what it names.");
+                }
                 insertScope(c, id, scope, actor);
                 if (scope instanceof MatterScope.Custodian x) {
                     notify.add(x.principalId());
@@ -87,7 +91,7 @@ public final class PgMatters implements Matters {
                 notice(c, id, p);
             }
             HoldEvents.sync(c, id, actor);
-            store.audit(c, actor, RecordsVocabulary.AUDIT_MATTER_OPEN, id.toString(), "ALLOWED", null);
+            audited(c, id, actor, RecordsVocabulary.AUDIT_MATTER_OPEN, null);
             return id;
         });
     }
@@ -96,6 +100,9 @@ public final class PgMatters implements Matters {
     public void addScope(UUID matter, MatterScope scope, String actor) {
         store.act(RecordsVocabulary.AUDIT_MATTER_SCOPE, String.valueOf(matter), actor, c -> {
             manager(c, actor);
+            if (scope == null) {
+                throw new RecordsException(Kind.INVALID, "A scope is NODE, VOLUME, CARD or CUSTODIAN, with what it names.");
+            }
             bounded(c);
             String state = state(c, matter);
             if (!"OPEN".equals(state)) {
@@ -106,14 +113,13 @@ public final class PgMatters implements Matters {
                 notice(c, matter, x.principalId());
             }
             HoldEvents.sync(c, matter, actor);
-            store.audit(c, actor, RecordsVocabulary.AUDIT_MATTER_SCOPE, matter.toString(), "ALLOWED", kindOf(scope));
+            audited(c, matter, actor, RecordsVocabulary.AUDIT_MATTER_SCOPE, kindOf(scope));
             return null;
         });
     }
 
     @Override
     public UUID proposeRelease(UUID matter, String reason, String actor) {
-        String why = RecordsStore.sentence(reason, "A release's reason");
         return store.act("change.propose", String.valueOf(matter), actor, c -> {
             manager(c, actor);
             if (!"OPEN".equals(state(c, matter))) {
@@ -123,6 +129,7 @@ public final class PgMatters implements Matters {
                     matter.toString())) {
                 throw new RecordsException(Kind.REFUSED, "A release of this matter is already waiting for a second person.");
             }
+            String why = RecordsStore.sentence(reason, "A release's reason");
             try {
                 return changes.propose(c, RecordsVocabulary.CHANGE_MATTER_RELEASE, Payload.of("matter", matter.toString()), why, actor);
             } catch (PgAdminChanges.Refusal e) {
@@ -214,6 +221,20 @@ public final class PgMatters implements Matters {
     private static void manager(Connection c, String actor) throws SQLException {
         if (!holds(c, actor, RecordsVocabulary.HOLD_MANAGE, "")) {
             throw new RecordsException(Kind.MISSING, NO_MATTER);
+        }
+    }
+
+    /**
+     * The audit line of an opened matter or an added scope (B4): when Editions it covers were already destroyed before it, the line says so
+     * ({@code already-destroyed} with how many, never which), so a matter that lost the race to a destruction is on the record.
+     */
+    private void audited(Connection c, UUID matter, String actor, String action, String kind) throws SQLException {
+        long gone = Long.parseLong(RecordsStore.one(c, "SELECT count(*) FROM matter_cards(?) m WHERE EXISTS (SELECT 1 FROM edition_events e "
+                + "WHERE e.card_id = m AND e.kind = 'SHREDDED')", matter));
+        if (gone > 0) {
+            store.audit(c, actor, action, matter.toString(), "ALLOWED", kind == null ? "already-destroyed" : kind + ".already-destroyed", "destroyed", gone);
+        } else {
+            store.audit(c, actor, action, matter.toString(), "ALLOWED", kind);
         }
     }
 

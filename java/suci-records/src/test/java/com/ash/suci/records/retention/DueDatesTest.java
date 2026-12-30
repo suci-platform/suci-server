@@ -43,7 +43,7 @@ class DueDatesTest {
     void aPeriodIsYearsMonthsWeeksOrDays() {
         assertEquals(Period.ofYears(7), DueDates.period("P7Y"));
         assertEquals(Period.of(1, 2, 3 * 7 + 4), DueDates.period("P1Y2M3W4D"));
-        for (String bad : new String[] {"P", "P0Y", "PT5H", "-P1Y", "7 years", null}) {
+        for (String bad : new String[] {"P", "P0Y", "PT5H", "-P1Y", "7 years", "P99999999999999999999Y", null}) {
             assertThrows(IllegalArgumentException.class, () -> DueDates.period(bad), String.valueOf(bad));
         }
     }

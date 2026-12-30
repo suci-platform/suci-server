@@ -584,3 +584,13 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **Only the document's own changes ripple:** CHANGED and REMOVED numbers and triples with `cause CONTENT`. Additions, extractor-only changes (a re-extraction with the text unchanged) and text alone start no task; a `TOO_LARGE` diff has no items, so it starts no task either.
 - **Stale-answer notices** compare a used passage's hash with the new Edition's passages, so they wait until those passages are written; with search off for the document there are none to compare and no notice is made. A notice is checked against the asker's scope now, as S14 re-reads an old answer, and is not shown, nor hinted at, when the check fails.
 - **A shred during a run** writes nothing about the shredded Edition: a run whose source or previous Edition is shredded before it is written fails with one sentence, and an edge into a shredded dependent is dropped.
+
+## Legal holds, retention and disposition (S17)
+
+- **Opening a matter waits at most 10 seconds** for a destruction already past its hold check (the hold lock); past that it is refused with one sentence and can be tried again. Adding a scope waits the same.
+- **A record class is the submitter's.** A schedule bound to a record class rules an Edition only when the class was given with the document (`recordClass` in its submitted metadata); a class a model reads out of the text never chooses a schedule. Without one, the nearest binding up the tree rules, and with none the Edition is never due.
+- **A Volume is destroyed oldest first.** The newest published Edition of a Volume is destroyed only when no older published Edition remains unshredded, readable now or expired: destroying it first would bring the older one back to readers. A Volume cannot be withdrawn in S17.
+- **Only an encrypted Edition can be disposed of.** Destruction is the existing key.shred, so an Edition published with protection NONE gets no disposition item and is never destroyed by disposition. An item whose key another change (an erasure) destroyed first stays FAILED (`key.gone`); the other change's certificate covers the Edition.
+- **A custodian holds what they own as a person.** A CUSTODIAN scope holds the Editions the person (or an agent of theirs) acquired and the Volumes they have owned since the scope was added; Volumes owned by a group they belong to are not held through them.
+- **A scope is never removed.** To narrow a matter, open the narrower matter and release the wide one, which takes a second person. Moving a node out from under a held node is refused while the matter is open.
+- **HELD on an item is a label.** The sweep follows the matters once a pass; the destruction judges the hold again, in its own transaction.
