@@ -25,7 +25,8 @@ import java.util.function.Function;
  * llm.provider.local-vllm.model: qwen2.5-7b-instruct
  * llm.provider.local-vllm.model-digest:                # the digest or pinned version; part of the replay key
  * llm.provider.local-vllm.api-key-file:                # a file holding the key (never the key itself in a setting)
- * llm.provider.local-vllm.auth-header: Authorization   # Authorization (sent as Bearer) or api-key (Azure)
+ * llm.provider.local-vllm.auth-header: Authorization   # Authorization (sent as Bearer), api-key (Azure) or x-api-key (anthropic's default)
+ * llm.provider.local-vllm.ca-file: .client-cert-file: .client-key-file: .proxy:   # S15: read by HostedSettings, as the hosted embedder's
  * llm.provider.local-vllm.seed: true                   # the provider honours a seed
  * llm.provider.local-vllm.max-tokens: 2048  .concurrency: 4  .cost-in-per-1k: 0  .cost-out-per-1k: 0  .currency:
  * llm.connect-timeout-seconds: 5  .request-timeout-seconds: 60  .attempts: 3  .backoff-millis: 500
@@ -37,6 +38,10 @@ import java.util.function.Function;
  * <p>The kind {@code bundled} (Sprint 13) is the model that ships with the server, run by {@code suci-llm-bundled} as a child process on
  * this node: it has no base URL, its residency is always {@code local} (fixed in code: the Librarian and every local-only rule rest on it),
  * its model defaults to {@value #BUNDLED_MODEL}, and it answers one request at a time.
+ *
+ * <p>The kind {@code anthropic} (S15) is the Anthropic Messages API: its path defaults to {@value #ANTHROPIC_PATH}, its key header to
+ * {@code x-api-key}, its model is a pinned model id with no default, and its residency is never {@code local}, so it serves Tier 3 only and never
+ * a passage that must stay in the installation.
  */
 public record LlmSettings(List<Provider> providers, Duration connectTimeout, Duration requestTimeout, int attempts, Duration backoff,
         int breakerFailures, Duration breakerOpen, Duration reservation, int passageChars, int maxPassages, boolean allowExternal,
@@ -50,6 +55,10 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
     public static final String BUNDLED_MODEL = "phi-4-mini-instruct-q4km";
     /** {@code llm.providers: none}: no provider, as empty is; written where the bundled default must be turned off explicitly. */
     public static final String NONE = "none";
+    /** The Messages API's path under the base URL (S15). */
+    public static final String ANTHROPIC_PATH = "/v1/messages";
+    /** The headers a key may go in: Bearer in Authorization, or the key itself in api-key (Azure) or x-api-key (Anthropic). */
+    public static final java.util.Set<String> AUTH_HEADERS = java.util.Set.of("Authorization", "api-key", "x-api-key");
 
     /**
      * One configured provider.
@@ -66,13 +75,15 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
             require(!(kind.equals(ProviderInfo.OPENAI) || kind.equals(ProviderInfo.ANTHROPIC)) || baseUrl != null && baseUrl.matches("https?://.+"),
                     "llm.provider." + name + ".base-url is an http or https URL");
             require(!kind.equals(BUNDLED) || residency == Residency.LOCAL, "llm.provider." + name + " is the bundled model, which is always local");
+            // a cloud API is never this installation's own model, whatever is typed: sealed passages and the Librarian stay off it (S15 §4)
+            require(!kind.equals(ProviderInfo.ANTHROPIC) || residency != Residency.LOCAL,
+                    "llm.provider." + name + " is the Anthropic Messages API, which is never local: its residency is bank-cloud or external");
             require(model != null && !model.isBlank(), "llm.provider." + name + ".model is required");
             require(maxTokens >= 16 && maxTokens <= 32_768, "llm.provider." + name + ".max-tokens must be between 16 and 32768");
             require(concurrency >= 1 && concurrency <= 256, "llm.provider." + name + ".concurrency must be between 1 and 256");
             require(costInPer1k.signum() >= 0 && costOutPer1k.signum() >= 0, "llm.provider." + name + " costs are not negative");
             require(currency == null || currency.isEmpty() || currency.matches("[A-Z]{3}"), "llm.provider." + name + ".currency is ISO 4217");
-            require(authHeader.equals("Authorization") || authHeader.equals("api-key"),
-                    "llm.provider." + name + ".auth-header is Authorization or api-key");
+            require(AUTH_HEADERS.contains(authHeader), "llm.provider." + name + ".auth-header is Authorization, api-key or x-api-key");
             currency = currency == null || currency.isEmpty() ? null : currency;
         }
 
@@ -113,10 +124,11 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
             String p = "provider." + name + ".";
             // the provider named bundled is the bundled model unless its kind says otherwise, so the default needs no other setting
             String kind = opt(get, p + "kind", name.equals(BUNDLED) ? BUNDLED : "openai").toLowerCase(Locale.ROOT);
-            boolean bundled = kind.equals(BUNDLED);
+            boolean bundled = kind.equals(BUNDLED), anthropic = kind.equals(ProviderInfo.ANTHROPIC);
             providers.add(new Provider(name, kind, Residency.of(opt(get, p + "residency", "local")),
-                    opt(get, p + "base-url", null), opt(get, p + "path", "/chat/completions"), opt(get, p + "model", bundled ? BUNDLED_MODEL : null),
-                    opt(get, p + "model-digest", null), opt(get, p + "api-key-file", null), opt(get, p + "auth-header", "Authorization"),
+                    opt(get, p + "base-url", null), opt(get, p + "path", anthropic ? ANTHROPIC_PATH : "/chat/completions"),
+                    opt(get, p + "model", bundled ? BUNDLED_MODEL : null), opt(get, p + "model-digest", null), opt(get, p + "api-key-file", null),
+                    opt(get, p + "auth-header", anthropic ? "x-api-key" : "Authorization"),
                     Boolean.parseBoolean(opt(get, p + "seed", "true")), integer(get, p + "max-tokens", 2048), integer(get, p + "concurrency", bundled ? 1 : 4),
                     decimal(get, p + "cost-in-per-1k"), decimal(get, p + "cost-out-per-1k"), opt(get, p + "currency", null)));
         }

@@ -114,9 +114,21 @@ public final class Gateway implements LlmGateway {
         return e.enabled() && route(e.policy().maxResidency()).isPresent();
     }
 
-    /** The first provider, in order of preference, that a passage of residency {@code allowed} may go to. */
+    /**
+     * The first provider, in order of preference, that a passage of residency {@code allowed} may go to. A hosted provider (a cloud API, S15 §4)
+     * never takes a passage that must stay local, whatever residency its configuration states.
+     */
     Optional<Route> route(Residency allowed) {
-        return routes.stream().filter(r -> r.info().residency().ordinal() <= allowed.ordinal()).findFirst();
+        return routes.stream().filter(r -> r.info().residency().ordinal() <= allowed.ordinal())
+                .filter(r -> allowed != Residency.LOCAL || !r.resilient().provider().hosted()).findFirst();
+    }
+
+    /**
+     * The Librarian's provider (S14 owner decision 2, S15 owner decision 7): the first local provider that is not hosted. A provider that is not
+     * local, or is a cloud API, serves EXTRACT only; this is code, and no policy reaches it.
+     */
+    Optional<Route> answerRoute() {
+        return routes.stream().filter(r -> r.info().residency() == Residency.LOCAL && !r.resilient().provider().hosted()).findFirst();
     }
 
     @Override
@@ -250,7 +262,7 @@ public final class Gateway implements LlmGateway {
 
     @Override
     public boolean answersAt(CallNumber at) {
-        return policies.effective(at, Purpose.ANSWER).enabled() && route(Residency.LOCAL).isPresent();
+        return policies.effective(at, Purpose.ANSWER).enabled() && answerRoute().isPresent();
     }
 
     /** The prompt of an answer call as it would be sent, with its hash and parameters; null when it cannot be built here. */
@@ -264,9 +276,10 @@ public final class Gateway implements LlmGateway {
      * {@code refusal[0]}.
      */
     private AnswerPrompt prepare(AnswerRequest r, String[] refusal) {
-        Optional<Route> chosen = route(Residency.LOCAL);
+        Optional<Route> chosen = answerRoute();
         if (chosen.isEmpty()) {
-            refusal[0] = "The Librarian has no local model on this node.";
+            refusal[0] = routes.isEmpty() ? "The Librarian has no local model on this node."
+                    : "The Librarian answers only with a local model, and every model on this node is hosted or not local.";
             return null;
         }
         Route route = chosen.get();
