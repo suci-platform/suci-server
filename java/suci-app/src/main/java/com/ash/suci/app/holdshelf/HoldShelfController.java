@@ -16,6 +16,7 @@ import com.ash.suci.persistence.PgEditions;
 import com.ash.suci.persistence.PgHoldShelf;
 import com.ash.suci.persistence.PgPeople;
 import com.ash.suci.persistence.PgStacks;
+import com.ash.suci.records.workflow.PgWorkflows;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
@@ -42,6 +43,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class HoldShelfController {
 
     static final String REVIEW = "holdshelf.review", RELEASE = "holdshelf.release";
+    /** hold_shelf.reason of an Edition waiting for its review workflow. */
+    static final String REVIEW_HOLD = "REVIEW";
+    /** What releasing or revalidating a REVIEW hold answers: only its workflow releases it (S17 §7). */
+    static final String WAITS_FOR_REVIEW = "this Edition waits for its review workflow.";
     /** The shortest reason a release or a withdrawal may give. */
     static final int MIN_REASON = 10;
 
@@ -55,9 +60,10 @@ public class HoldShelfController {
     private final Entitlements entitlements;
     private final PgAudit audit;
     private final PgPeople people;
+    private final PgWorkflows workflows;
 
     public HoldShelfController(PgHoldShelf shelf, DockService dock, EditionService editions, PgStacks stacks, Authority authority,
-            Entitlements entitlements, PgAudit audit, PgPeople people) {
+            Entitlements entitlements, PgAudit audit, PgPeople people, PgWorkflows workflows) {
         this.shelf = shelf;
         this.dock = dock;
         this.editions = editions;
@@ -66,6 +72,7 @@ public class HoldShelfController {
         this.entitlements = entitlements;
         this.audit = audit;
         this.people = people;
+        this.workflows = workflows;
     }
 
     /** The open holds at or under a node that the caller may review, newest first. */
@@ -114,6 +121,7 @@ public class HoldShelfController {
         String action = "holdshelf.revalidate";
         PgHoldShelf.Hold h = reviewable(who, holdId, action);
         String target = h.editionDn() + " (hold " + h.holdId() + ")";
+        refuseReview(who, action, target, h);
         stillOpen(who, action, target, h);
         Gate gate = dock.gate();
         Gate.Checked k;
@@ -178,6 +186,9 @@ public class HoldShelfController {
             audit.record(who, action, target, "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs " + RELEASE + " over " + h.volume() + ".");
         }
+        if (resolution.equals("RELEASED")) {
+            refuseReview(who, action, target, h);
+        }
         if (resolution.equals("RELEASED") && samePerson(who, h)) {
             audit.record(who, action, target + ": the acquirer may not release their own Edition", "DENIED", false);
             throw new SuciException(ErrorCode.FORBIDDEN, "the person who acquired an Edition may not release it; another curator must.");
@@ -190,7 +201,8 @@ public class HoldShelfController {
         stillOpen(who, action, target, h);
         boolean done;
         try {
-            done = resolution.equals("RELEASED") ? shelf.released(h.holdId(), who, reason) : shelf.withdrawn(h.holdId(), who, reason);
+            done = resolution.equals("RELEASED") ? shelf.released(h.holdId(), who, reason)
+                    : shelf.withdrawn(h.holdId(), who, reason, c -> workflows.withdrawn(c, h.cardId(), who));
         } catch (RuntimeException e) {
             audit.record(who, action, target + ": " + e.getClass().getSimpleName(), "FAILED", false);
             throw e;
@@ -239,8 +251,15 @@ public class HoldShelfController {
         }
     }
 
+    private void refuseReview(String who, String action, String target, PgHoldShelf.Hold h) {
+        if (REVIEW_HOLD.equals(h.reason())) {
+            audit.record(who, action, target + ": held for its review workflow", "DENIED", false);
+            throw new SuciException(ErrorCode.CONFLICT, WAITS_FOR_REVIEW);
+        }
+    }
+
     private boolean mayRelease(String who, PgHoldShelf.Hold h) {
-        return h.open() && authority.holds(who, RELEASE, h.volume()) && !samePerson(who, h);
+        return h.open() && !REVIEW_HOLD.equals(h.reason()) && authority.holds(who, RELEASE, h.volume()) && !samePerson(who, h);
     }
 
     /** Whether the caller is the Edition's acquirer, or one of them is an agent the other sponsors or issued a key to. */
@@ -258,7 +277,7 @@ public class HoldShelfController {
         m.put("note", h.note());
         m.put("acquiredBy", h.acquiredBy());
         m.put("acquisitionId", h.acquisitionId());
-        m.put("you", you(h.open() && authority.holds(who, REVIEW, h.volume()), mayRelease(who, h)));
+        m.put("you", you(h.open() && !REVIEW_HOLD.equals(h.reason()) && authority.holds(who, REVIEW, h.volume()), mayRelease(who, h)));
         return m;
     }
 

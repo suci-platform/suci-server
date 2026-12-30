@@ -443,6 +443,50 @@ public final class PgDock {
         });
     }
 
+    /**
+     * The review gate held the Edition (S17 §7): in one transaction, the claimed work is closed without a step row, the acquisition is HELD, the
+     * Hold Shelf gets its REVIEW row (its report hash is the workflow definition's) and the Edition its QUARANTINED event, and {@code review}
+     * writes the run and its first task. A hold already open is left as it is (only the work is closed). The last approval releases it
+     * ({@link PgHoldShelf#approvedByWorkflow}).
+     */
+    public void holdForReview(Work work, String node, UUID acquisition, UUID card, String definitionSha256, Results review) {
+        tx(c -> {
+            int mine;
+            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL "
+                    + "WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ?")) {
+                bind(ps, work.id(), node);
+                mine = ps.executeUpdate();
+            }
+            if (mine != 1) {
+                throw new LostClaim(work.id());
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM hold_shelf WHERE card_id = ? AND resolved_at IS NULL")) {
+                bind(ps, card);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return null;
+                    }
+                }
+            }
+            UUID id;
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO hold_shelf (card_id, reason, report_sha256) VALUES (?, 'REVIEW', ?) RETURNING hold_id")) {
+                bind(ps, card, definitionSha256);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    id = rs.getObject(1, UUID.class);
+                }
+            }
+            exec(c, "UPDATE acquisitions SET state = 'HELD' WHERE acquisition_id = ?", acquisition);
+            exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) VALUES (?, 'QUARANTINED', 'dock', ?::jsonb)", card,
+                    json("holdId", id, "reason", "REVIEW"));
+            event(c, acquisition, "{\"step\":\"review\",\"state\":\"HELD\",\"node\":\"" + node + "\",\"detail\":"
+                    + json("holdId", id, "reason", "REVIEW") + "}");
+            event(c, acquisition, json("state", "HELD", "holdId", id));
+            review.write(c);
+            return null;
+        });
+    }
+
     /** A step's recorded detail (JSON), if the step is done. */
     public Optional<String> stepDetail(UUID card, String step) {
         return tx(c -> {

@@ -5,6 +5,7 @@ import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
+import com.ash.suci.records.workflow.PgRecordTasks;
 import com.ash.suci.ripple.AnswerNotices;
 import com.ash.suci.ripple.Owner;
 import com.ash.suci.ripple.PgVolumeOwners;
@@ -17,10 +18,14 @@ import com.ash.suci.ripple.TaskView;
 import com.ash.suci.ripple.Tasks;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,7 +44,8 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <ul>
  * <li>{@code GET /api/v1/tasks?state=&limit=}, {@code GET /api/v1/tasks/{id}}, {@code POST /api/v1/tasks/{id}/close}
- * ({@code {"state":"DONE"|"DISMISSED","note":"..."}}).</li>
+ * ({@code {"state":"DONE"|"DISMISSED","note":"..."}}). The S17 kinds are read with the ripple's ({@code PgRecordTasks}) and
+ * are not closed here.</li>
  * <li>{@code GET /api/v1/editions/{card}/affected}: the documents the Edition's ripple reached that the caller reads; no total.</li>
  * <li>{@code GET /api/v1/notices}, {@code POST /api/v1/notices/{answerId}/seen}.</li>
  * <li>{@code GET /api/v1/ripples/{cardId}}.</li>
@@ -59,14 +65,17 @@ public class RippleController {
     private final PgVolumeOwners owners;
     private final RippleReaders readers;
     private final Entitlements entitlements;
+    private final PgRecordTasks records;
 
-    public RippleController(Tasks tasks, AnswerNotices notices, RippleRuns runs, PgVolumeOwners owners, RippleReaders readers, Entitlements entitlements) {
+    public RippleController(Tasks tasks, AnswerNotices notices, RippleRuns runs, PgVolumeOwners owners, RippleReaders readers, Entitlements entitlements,
+            PgRecordTasks records) {
         this.tasks = tasks;
         this.notices = notices;
         this.runs = runs;
         this.owners = owners;
         this.readers = readers;
         this.entitlements = entitlements;
+        this.records = records;
     }
 
     /** {@code note} is one sentence, for DONE and DISMISSED alike. */
@@ -87,14 +96,27 @@ public class RippleController {
             throw new SuciException(ErrorCode.BAD_REQUEST, "limit is between 1 and " + Tasks.MOST + ".");
         }
         List<TaskView> found = call(() -> tasks.list(r, s, most));
-        return Map.of("items", found.stream().map(RippleController::task).toList());
+        List<Map<String, Object>> items = new ArrayList<>(found.stream().map(RippleController::task).toList());
+        if (!r.agent()) {
+            items.addAll(records.list(r.principal(), s.name(), most).stream().map(RippleController::recordView).toList());
+        }
+        // each list is newest first; together they are cut to the limit, newest first
+        items.sort(Comparator.comparing((Map<String, Object> m) -> Instant.parse((String) m.get("createdAt"))).reversed());
+        return Map.of("items", items.size() > most ? items.subList(0, most) : items);
     }
 
     @GetMapping("/api/v1/tasks/{id}")
     public Map<String, Object> one(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         Reader r = reader(p);
         UUID task = id(id, NO_TASK);
-        return task(call(() -> tasks.get(r, task)));
+        try {
+            return task(call(() -> tasks.get(r, task)));
+        } catch (SuciException e) {
+            if (e.errorCode() != ErrorCode.NOT_FOUND) {
+                throw e;
+            }
+            return recordView(recordTask(r, task).orElseThrow(() -> e));
+        }
     }
 
     @PostMapping("/api/v1/tasks/{id}/close")
@@ -106,7 +128,14 @@ public class RippleController {
         if (to == null || to == TaskState.OPEN) {
             throw new SuciException(ErrorCode.BAD_REQUEST, why);
         }
-        return task(call(() -> tasks.close(r, task, to, b.note())));
+        try {
+            return task(call(() -> tasks.close(r, task, to, b.note())));
+        } catch (SuciException e) {
+            if (e.errorCode() == ErrorCode.NOT_FOUND && recordTask(r, task).isPresent()) {
+                throw new SuciException(ErrorCode.CONFLICT, "This task closes when its work is done.");
+            }
+            throw e;
+        }
     }
 
     @GetMapping("/api/v1/editions/{card}/affected")
@@ -186,6 +215,29 @@ public class RippleController {
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ helpers
+
+    private Optional<PgRecordTasks.RecordTask> recordTask(Reader r, UUID task) {
+        return r.agent() ? Optional.empty() : records.get(r.principal(), task);
+    }
+
+    /** An S17 task in the same shape as a ripple's, with what it is about in {@code subjectId} and {@code cardId}. */
+    static Map<String, Object> recordView(PgRecordTasks.RecordTask t) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("taskId", t.id().toString());
+        m.put("kind", t.kind());
+        m.put("document", t.document() == null ? null : t.document().toString());
+        m.put("callNumber", t.callNumber());
+        m.put("subjectId", t.subject().toString());
+        m.put("cardId", t.card() == null ? null : t.card().toString());
+        m.put("state", t.state());
+        m.put("createdAt", t.createdAt().toString());
+        m.put("dueAt", t.dueAt() == null ? null : t.dueAt().toString());
+        m.put("closedAt", t.closedAt() == null ? null : t.closedAt().toString());
+        m.put("shredded", t.shredded());
+        m.put("sentence", t.sentence());
+        m.put("mayClose", false);
+        return m;
+    }
 
     private Reader reader(Principal p) {
         return readers.of(entitlements.requireUser(p));
