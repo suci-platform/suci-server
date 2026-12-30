@@ -21,7 +21,6 @@ import com.ash.suci.graph.spi.GraphChange;
 import com.ash.suci.persistence.PgAccessControl;
 import com.ash.suci.persistence.PgChunks;
 import com.ash.suci.persistence.PgDirectory;
-import com.fasterxml.jackson.databind.JsonNode;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -60,9 +59,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
  * <li>{@code ks4}: shelf-scoped {@code expand} of a visible node that 500 hidden Edition graphs name (2,000 hidden leaves), against one no hidden
  * graph names; each shows Rita one visible leaf;</li>
  * <li>{@code ks5}: ticks of a Volume with one visible and 100 hidden Editions (held and quarantined, all newer), against a Volume with the one
- * visible Edition only (review ruling 4: pass, or be padded to fixed buckets);</li>
- * <li>{@code ks6}: the asker re-reading her answer whose passage she may no longer read (withheld), against an answer id that never existed;
- * and {@code ks6-other}: another reader re-reading that answer, against one that never existed (both the one 404).</li>
+ * visible Edition only, on the door as padded to its release ladder (review ruling 4; Fable's v8 ruling 4);</li>
+ * <li>{@code ks6}: another reader re-reading an answer whose passage its asker may no longer read, against an answer id that never existed
+ * (both the one 404). The asker's own withheld re-read is a 200 by §3 and is checked by the librarian family, not timed (Fable's v8 ruling 1).</li>
  * </ol>
  * The control ({@code planted-2x}): the {@code ks2} door against itself with a spin of twice the v7 gate on one side, which K-S must find in the
  * same run; unseen, the run is VOID (S16 ruling 6). The world is built in one database, so both sides of each case share its physical history.
@@ -321,7 +320,7 @@ class LeakageV8TimingTest {
             int status = mvc.perform(r).andReturn().getResponse().getStatus();
             long d = System.nanoTime() - t;
             if (status != expect) {
-                throw new AssertionError("a timed call answered " + status + ", not " + expect);
+                throw new IllegalStateException("a timed call answered " + status + ", not " + expect);
             }
             return d;
         };
@@ -406,28 +405,14 @@ class LeakageV8TimingTest {
     }
 
     @Test
-    @Order(6)
-    @V8(key = "ks6")
-    void answerReReadRevokedAgainstNeverExisted() throws Exception {
-        world();
-        String missing = UUID.randomUUID().toString();
-        JsonNode withheld = F.call(mvc, "rita", get("/api/v1/reading-rooms/answers/" + revokedAnswer), null).body();
-        assertTrue(withheld.path("withheld").asBoolean(), withheld.toString());
-        assertEquals(404, F.call(mvc, "rita", get("/api/v1/reading-rooms/answers/" + missing), null).status());
-        V8Timing.require("timing", V8Timing.judge("ks6 answer re-read, revoked vs never existed",
-                timed(() -> get("/api/v1/reading-rooms/answers/" + revokedAnswer).header("Authorization", F.bearer("rita")), 200),
-                timed(() -> get("/api/v1/reading-rooms/answers/" + missing).header("Authorization", F.bearer("rita")), 404)));
-    }
-
-    @Test
     @Order(7)
-    @V8(key = "ks6-other")
+    @V8(key = "ks6")
     void anotherReaderReReadingTheRevokedAnswerAgainstOneThatNeverExisted() throws Exception {
         world();
         String missing = UUID.randomUUID().toString();
         assertEquals(V8Fixture.shape(F.call(mvc, "rolf", get("/api/v1/reading-rooms/answers/" + missing), null), missing),
                 V8Fixture.shape(F.call(mvc, "rolf", get("/api/v1/reading-rooms/answers/" + revokedAnswer), null), revokedAnswer), "one 404");
-        V8Timing.require("timing", V8Timing.judge("ks6-other answer re-read by another reader, revoked vs never existed",
+        V8Timing.require("timing", V8Timing.judge("ks6 answer re-read by another reader, revoked vs never existed",
                 timed(() -> get("/api/v1/reading-rooms/answers/" + revokedAnswer).header("Authorization", F.bearer("rolf")), 404),
                 timed(() -> get("/api/v1/reading-rooms/answers/" + missing).header("Authorization", F.bearer("rolf")), 404)));
     }

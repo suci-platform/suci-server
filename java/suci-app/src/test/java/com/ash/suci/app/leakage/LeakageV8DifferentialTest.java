@@ -60,12 +60,13 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
  * <p>Each world is a Library of its own ({@code o=Dk}: a Wing, two Stacks, six Volumes) with two readers. Its history is random and lies wholly
  * between the Shelves' making and the run: reader roles at random nodes with random valid times (some ended, some known only later), READ
  * DENYs the same way, 0 to 3 Editions per Volume committed at random instants, published or never (held), some quarantined (some released
- * after), some shredded, a few with an effective time; each Edition with one passage of the world's own word and an Edition graph. Each reader
+ * after), some shredded, a few with an effective time; ACL ALLOWs of any permission and DENYs of WRITE beside them, and in one world in four
+ * each of the shapes of Fable's v8 ruling 2 (an ALLOW with no role, an ALLOW of WRITE, an ALLOW under a READ DENY, a DENY of WRITE over a role); each Edition with one passage of the world's own word and an Edition graph. Each reader
  * has a Study Table (always visible to its owner) holding random nodes of the world. A case is a world, a reader and an instant pair: one in ten
  * now, seven in ten {@code validAt = knownAt}, two in ten two different instants.
  *
- * <p>The oracle, per Volume: covered as known at {@code knownAt} (a reader role at it or above, valid and known then, and no READ DENY at it or
- * above valid and known then) and covered now the same way; its Edition {@code reader_edition(volume, validAt, knownAt)}, kept only while
+ * <p>The oracle, per Volume: covered as known at {@code knownAt} (Fable's v8 ruling 2: a role with content.read, write or curate at it or above,
+ * or an ACL ALLOW of any permission at it or above, and no READ DENY at it or above, every row valid and known then) and covered now the same way; its Edition {@code reader_edition(volume, validAt, knownAt)}, kept only while
  * {@code edition_readable(card, now())}. Members are those Volumes under the Study Table's nodes; hits and graphs are their cards (each has one
  * matching passage and one graph). Lists are compared sorted (the server's order is its ranking; the sets must be equal, line for line).
  *
@@ -237,11 +238,11 @@ class LeakageV8DifferentialTest {
             c.setAutoCommit(false);
             try (PreparedStatement role = c.prepareStatement("INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, valid_to, tx_from, "
                     + "granted_by) VALUES (?, 'reader', ?::ltree, ?, ?, ?, 'setup-curator')");
-                    PreparedStatement deny = c.prepareStatement("INSERT INTO library_acl_history (node_id, principal_id, permission, effect, valid_from, "
-                            + "valid_to, tx_from, granted_by, reason) SELECT node_id, ?, 'READ', 'DENY', ?, ?, ?, 'setup-curator', 'differential' FROM "
+                    PreparedStatement acl = c.prepareStatement("INSERT INTO library_acl_history (node_id, principal_id, permission, effect, valid_from, "
+                            + "valid_to, tx_from, granted_by, reason) SELECT node_id, ?, ?, ?, ?, ?, ?, 'setup-curator', 'differential' FROM "
                             + "library_nodes WHERE call_number = ?")) {
                 for (String who : w.readers()) {
-                    int roles = 1 + r.nextInt(2);
+                    int roles = r.nextInt(3);                 // none at times: an ALLOW alone must then grant READ
                     for (int i = 0; i < roles; i++) {
                         CallNumber at = r.nextDouble() < 0.3 ? w.library() : w.nodes().get(1 + r.nextInt(w.nodes().size() - 1));
                         Instant from = r.nextDouble() < 0.4 ? t0.minusSeconds(3600) : between(r, t0, t1);
@@ -254,21 +255,37 @@ class LeakageV8DifferentialTest {
                         role.setTimestamp(5, ts(known));
                         role.addBatch();
                     }
-                    int denies = r.nextInt(3);
-                    for (int i = 0; i < denies; i++) {
-                        CallNumber at = w.nodes().get(1 + r.nextInt(w.nodes().size() - 1));
-                        Instant from = r.nextDouble() < 0.3 ? t0.minusSeconds(3600) : between(r, t0, t1);
-                        Instant to = r.nextDouble() < 0.5 ? null : between(r, from, t1.plusMillis(1));
-                        deny.setString(1, who);
-                        deny.setTimestamp(2, ts(from));
-                        deny.setTimestamp(3, ts(to));
-                        deny.setTimestamp(4, ts(r.nextDouble() < 0.5 ? from : between(r, from, t1)));
-                        deny.setString(5, at.toString());
-                        deny.addBatch();
+                    // READ DENYs, DENYs of WRITE (which take nothing), and ALLOWs of any permission, each at a random node, some ended and some
+                    // known only later
+                    int denies = r.nextInt(3), writeDenies = r.nextInt(2), allows = r.nextInt(3);
+                    for (int i = 0; i < denies + writeDenies + allows; i++) {
+                        String permission = i < denies ? "READ" : i < denies + writeDenies ? "WRITE" : PERMISSIONS.get(r.nextInt(PERMISSIONS.size()));
+                        acl(acl, who, permission, i < denies + writeDenies ? "DENY" : "ALLOW", w.nodes().get(1 + r.nextInt(w.nodes().size() - 1)), r);
+                    }
+                }
+                // the shapes Fable's ruling 2 names, one world in four each: an ALLOW with no role; an ALLOW of WRITE; an ALLOW under a READ DENY
+                // (stays hidden); a DENY of WRITE over a role (stays visible)
+                String shaped = w.readers().get(1);
+                CallNumber s0 = w.nodes().get(2), v0 = w.volumes().getFirst(), s1 = w.nodes().get(2 + VOLUMES_PER_STACK + 1), v3 = w.volumes().get(VOLUMES_PER_STACK);
+                switch (w.k() % 4) {
+                    case 0 -> acl(acl, shaped, "READ", "ALLOW", s0, null);
+                    case 1 -> acl(acl, shaped, "WRITE", "ALLOW", v0, null);
+                    case 2 -> {
+                        acl(acl, shaped, "READ", "DENY", s1, null);
+                        acl(acl, shaped, "READ", "ALLOW", v3, null);
+                    }
+                    default -> {
+                        role.setString(1, shaped);
+                        role.setString(2, s0.ltree());
+                        role.setTimestamp(3, ts(t0.minusSeconds(3600)));
+                        role.setTimestamp(4, null);
+                        role.setTimestamp(5, ts(t0.minusSeconds(3600)));
+                        role.addBatch();
+                        acl(acl, shaped, "WRITE", "DENY", s0, null);
                     }
                 }
                 role.executeBatch();
-                deny.executeBatch();
+                acl.executeBatch();
             }
             for (CallNumber vol : w.volumes()) {
                 int editions = r.nextInt(4);
@@ -331,6 +348,22 @@ class LeakageV8DifferentialTest {
         }
     }
 
+    static final List<String> PERMISSIONS = List.of("READ", "WRITE", "CURATE", "ADMIN");
+
+    /** One ACL row, batched: random valid and known times from {@code r}, or in force from an hour before t0 when {@code r} is null. */
+    void acl(PreparedStatement ps, String who, String permission, String effect, CallNumber at, SplittableRandom r) throws Exception {
+        Instant from = r == null || r.nextDouble() < 0.3 ? t0.minusSeconds(3600) : between(r, t0, t1);
+        Instant to = r == null || r.nextDouble() < 0.5 ? null : between(r, from, t1.plusMillis(1));
+        ps.setString(1, who);
+        ps.setString(2, permission);
+        ps.setString(3, effect);
+        ps.setTimestamp(4, ts(from));
+        ps.setTimestamp(5, ts(to));
+        ps.setTimestamp(6, ts(r == null || r.nextDouble() < 0.5 ? from : between(r, from, t1)));
+        ps.setString(7, at.toString());
+        ps.addBatch();
+    }
+
     static void event(Connection c, UUID card, String kind, Instant at) throws Exception {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO edition_events (card_id, kind, actor, at) VALUES (?, ?, 'test', ?)")) {
             ps.setObject(1, card);
@@ -342,15 +375,22 @@ class LeakageV8DifferentialTest {
 
     // ----------------------------------------------------------------------------------------------------------------------------- oracle
 
-    /** Covered as known at {@code t} (an SQL expression): a reader role at the Volume or above, valid and known then, and no READ DENY so. */
+    /**
+     * Covered as known at {@code t} (an SQL expression), Fable's v8 ruling 2: (a role whose permissions include content.read, write or curate at
+     * the Volume or above, OR an ACL ALLOW of any permission at it or above) AND NOT a READ DENY at it or above; every row valid and known at
+     * {@code t}. A DENY of another permission takes nothing; a DENY wins at any depth. {@code withDeny} false is the planted-wrong oracle.
+     */
     static String covered(String t, boolean withDeny) {
-        String role = "EXISTS (SELECT 1 FROM role_assignments ra WHERE ra.principal_id = ? AND ra.role_id = 'reader' AND n.ltree_path <@ ra.scope_path "
-                + "AND ra.valid_from <= " + t + " AND (ra.valid_to IS NULL OR ra.valid_to > " + t + ") AND ra.tx_from <= " + t + " AND (ra.tx_to IS NULL OR ra.tx_to > "
-                + t + "))";
+        String when = " AND %1$s.valid_from <= " + t + " AND (%1$s.valid_to IS NULL OR %1$s.valid_to > " + t + ") AND %1$s.tx_from <= " + t
+                + " AND (%1$s.tx_to IS NULL OR %1$s.tx_to > " + t + ")";
+        String role = "EXISTS (SELECT 1 FROM role_assignments ra JOIN role_permissions rp ON rp.role_id = ra.role_id AND rp.permission IN "
+                + "('content.read','content.write','content.curate') WHERE ra.principal_id = ? AND n.ltree_path <@ ra.scope_path" + when.formatted("ra") + ")";
+        String allowed = "EXISTS (SELECT 1 FROM library_acl_history al JOIN library_nodes aln ON aln.node_id = al.node_id WHERE al.principal_id = ? "
+                + "AND al.effect = 'ALLOW' AND n.ltree_path <@ aln.ltree_path" + when.formatted("al") + ")";
         String denied = "EXISTS (SELECT 1 FROM library_acl_history a JOIN library_nodes an ON an.node_id = a.node_id WHERE a.principal_id = ? "
-                + "AND a.permission = 'READ' AND a.effect = 'DENY' AND n.ltree_path <@ an.ltree_path AND a.valid_from <= " + t + " AND (a.valid_to IS NULL "
-                + "OR a.valid_to > " + t + ") AND a.tx_from <= " + t + " AND (a.tx_to IS NULL OR a.tx_to > " + t + "))";
-        return withDeny ? "(" + role + " AND NOT " + denied + ")" : role;
+                + "AND a.permission = 'READ' AND a.effect = 'DENY' AND n.ltree_path <@ an.ltree_path" + when.formatted("a") + ")";
+        String granted = "(" + role + " OR " + allowed + ")";
+        return withDeny ? "(" + granted + " AND NOT " + denied + ")" : granted;
     }
 
     /** The oracle's lines for a case: members ({@code callNumber@editionNo:cardId}), cards on the table, cards in scope, Edition graphs. */
@@ -393,14 +433,57 @@ class LeakageV8DifferentialTest {
 
     // ----------------------------------------------------------------------------------------------------------------------------- server
 
-    /** The case being compared reads nothing now (see {@link #readsNothingNow}); its 404s then stand for empty answers. */
-    boolean nothing;
+    /**
+     * Fable's v8 ruling 3: a Study Table's owner sees it whatever their scope, so 200 with nothing is expected on every door. A 404 is allowed
+     * only on the two doors that name the table (members, search on the table), only where the oracle has nothing, and only if that reader gets
+     * the same status on that door at every instant tried, now included ({@link #consistency}); a status that changes with the instant is a
+     * finding. The statuses seen, by reader and door; and how many cases took the allowance.
+     */
+    final java.util.Map<String, java.util.Set<Integer>> statuses = new java.util.concurrent.ConcurrentHashMap<>();
+    int allowances;
+
+    /** Records a status of a door that names the table; true when it is the allowed 404 (to be confirmed by {@link #consistency}). */
+    boolean allowed(Case k, String door, int status, boolean expectEmpty) {
+        statuses.computeIfAbsent(k.w().readers().get(k.reader()) + " " + door + " " + k.w().k(), x -> new java.util.TreeSet<>()).add(status);
+        if (status == 404 && expectEmpty) {
+            allowances++;
+            return true;
+        }
+        return false;
+    }
+
+    /** Every reader that took the allowance on a door must get one status there at every instant, now included. */
+    List<String> consistency() throws Exception {
+        List<String> findings = new ArrayList<>();
+        for (World w : worlds) {
+            for (int i = 0; i < READERS; i++) {
+                String who = w.readers().get(i);
+                Case now = new Case(w, i, null, null);
+                for (String door : List.of("members", "table")) {
+                    java.util.Set<Integer> seen = statuses.get(who + " " + door + " " + w.k());
+                    if (seen == null || !seen.contains(404)) {
+                        continue;
+                    }
+                    List<String> ignored = new ArrayList<>();
+                    if (door.equals("members")) {
+                        members(now, ignored, true);
+                    } else {
+                        hits(now, true, ignored, true);
+                    }
+                    if (seen.size() > 1) {
+                        findings.add("world " + w.k() + " reader " + who + ": the " + door + " door's status changes with the instant: " + seen);
+                    }
+                }
+            }
+        }
+        return findings;
+    }
 
     V8Fixture.Answer call(String who, MockHttpServletRequestBuilder r, String body) throws Exception {
         return F.call(mvc, who, r, body);
     }
 
-    List<String> members(Case k, List<String> findings) throws Exception {
+    List<String> members(Case k, List<String> findings, boolean expectEmpty) throws Exception {
         String who = k.w().readers().get(k.reader());
         List<String> out = new ArrayList<>();
         String cursor = null;
@@ -413,10 +496,10 @@ class LeakageV8DifferentialTest {
                 r = r.param("cursor", cursor);
             }
             V8Fixture.Answer a = call(who, r, null);
+            if (page == 0 && !allowed(k, "members", a.status(), expectEmpty) && a.status() != 200) {
+                findings.add(k.label() + ": members answered " + a.status() + " " + a.raw());
+            }
             if (a.status() != 200) {
-                if (!(nothing && a.status() == 404)) {
-                    findings.add(k.label() + ": members answered " + a.status() + " " + a.raw());
-                }
                 return out;
             }
             a.body().path("members").forEach(m -> out.add(m.path("callNumber").asText() + "@" + m.path("editionNo").asInt() + ":" + m.path("cardId").asText()));
@@ -429,7 +512,7 @@ class LeakageV8DifferentialTest {
         return out;
     }
 
-    List<String> hits(Case k, boolean onTable, List<String> findings) throws Exception {
+    List<String> hits(Case k, boolean onTable, List<String> findings, boolean expectEmpty) throws Exception {
         String who = k.w().readers().get(k.reader());
         ObjectNode body = F.json.createObjectNode().put("query", k.w().word()).put("limit", 50).put("perEdition", 1);
         body.putArray("modes").add("lexical");
@@ -441,8 +524,9 @@ class LeakageV8DifferentialTest {
         }
         V8Fixture.Answer a = call(who, post("/api/v1/search").contentType(MediaType.APPLICATION_JSON), body.toString());
         List<String> out = new ArrayList<>();
+        boolean allowance = onTable && allowed(k, "table", a.status(), expectEmpty);
         if (a.status() != 200) {
-            if (!(nothing && a.status() == 404)) {
+            if (!allowance) {
                 findings.add(k.label() + ": search" + (onTable ? " on the table" : "") + " answered " + a.status() + " " + a.raw());
             }
             return out;
@@ -463,9 +547,7 @@ class LeakageV8DifferentialTest {
         }
         V8Fixture.Answer a = call(who, post("/api/v1/graph/query").contentType(MediaType.APPLICATION_JSON), body.toString());
         if (a.status() != 200) {
-            if (!(nothing && a.status() == 404)) {
-                findings.add(k.label() + ": graph query answered " + a.status() + " " + a.raw());
-            }
+            findings.add(k.label() + ": graph query answered " + a.status() + " " + a.raw());
             return List.of();
         }
         TreeSet<String> out = new TreeSet<>();
@@ -479,30 +561,19 @@ class LeakageV8DifferentialTest {
         return new ArrayList<>(out);
     }
 
-    /**
-     * Whether the reader may read no Volume of the world now: such a reader holds nothing, sees no Shelf (not even their own table) and may be
-     * answered the one 404 where the oracle has nothing to show; that 404 says nothing (there is nothing they could have been shown).
-     */
-    boolean readsNothingNow(Case k) throws Exception {
-        String who = k.w().readers().get(k.reader());
-        return "false".equals(V8Fixture.one(ds, "SELECT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_type = 'VOLUME' AND n.ltree_path <@ '"
-                + k.w().library().ltree() + "'::ltree AND " + covered("now()", true).replace("?", "'" + who + "'") + ")::text"));
-    }
-
     /** The disagreements of one case with the oracle ({@code planted}: the oracle planted wrong). */
     List<String> compare(Case k, boolean planted) throws Exception {
         List<String> findings = new ArrayList<>();
         Expected e = oracle(k, planted);
-        nothing = readsNothingNow(k);
-        List<String> m = members(k, findings);
+        List<String> m = members(k, findings, e.members().isEmpty());
         if (!m.equals(e.members())) {
             findings.add(k.label() + ": members " + m + " where the oracle has " + e.members());
         }
-        List<String> onTable = hits(k, true, findings);
+        List<String> onTable = hits(k, true, findings, e.tableCards().isEmpty());
         if (!onTable.equals(e.tableCards())) {
             findings.add(k.label() + ": hits on the table " + onTable + " where the oracle has " + e.tableCards());
         }
-        List<String> inScope = hits(k, false, findings);
+        List<String> inScope = hits(k, false, findings, false);
         if (!inScope.equals(e.scopeCards())) {
             findings.add(k.label() + ": hits in scope " + inScope + " where the oracle has " + e.scopeCards());
         }
@@ -521,6 +592,8 @@ class LeakageV8DifferentialTest {
         world();
         assertEquals(CASES, cases.size(), "the cases asked for");
         List<String> findings = new ArrayList<>();
+        statuses.clear();
+        allowances = 0;
         int nonEmpty = 0, hidden = 0;
         for (Case k : cases) {
             findings.addAll(compare(k, false));
@@ -531,14 +604,17 @@ class LeakageV8DifferentialTest {
                 break;
             }
         }
+        findings.addAll(consistency());
         System.out.println("Leakage v8 differential: " + cases.size() + " cases in " + worlds.size() + " worlds; " + nonEmpty + " with something to read, "
-                + hidden + " where a DENY or a withdrawal hid something");
+                + hidden + " where a DENY or a withdrawal hid something; " + allowances + " door answers took the 404 allowance (ruling 3)");
+        LeakageV8Recorder.measured("differential", "404 allowance", "doors naming the table answered 404 where the oracle had nothing, at every "
+                + "instant for that reader (Fable's v8 ruling 3)", java.util.Map.<String, Object>of("allowances", allowances, "cases", cases.size()));
         assertEquals(List.of(), findings.size() > 20 ? findings.subList(0, 20) : findings);
         assertTrue(nonEmpty >= cases.size() / 10, "the worlds give readers something to read: " + nonEmpty);
         assertTrue(hidden >= cases.size() / 20, "the worlds hide something often enough to test: " + hidden);
     }
 
-    /** The control: the same comparison against an oracle planted wrong (no DENY, no "readable now") must disagree. */
+    /** The control: the same comparison against an oracle planted wrong (no READ DENY, no "readable now") must disagree. */
     @Test
     @Order(20)
     @V8(control = true)
