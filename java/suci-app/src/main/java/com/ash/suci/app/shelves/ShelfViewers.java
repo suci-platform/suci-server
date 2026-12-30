@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.shelves;
 
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.access.Permission;
@@ -58,6 +59,19 @@ public class ShelfViewers {
             throw new IllegalStateException("the principal could not be read", e);
         }
         return new PgShelves.Grantee(principal, kind, scope(authority.read(), principal, Permission.READ));
+    }
+
+    /**
+     * The scope a member read at {@code at} is cut to (S14 §5): the viewer's READ scope now, met, when the pair reaches back, with their scope
+     * as of {@code knownAt} ({@link AsOfScope#scope}). Never wider than {@code v.read()}; whether the Shelf is there stays decided by
+     * {@code v.read()}.
+     */
+    public NodeScope memberScope(Viewer v, AsOfScope.Pair at) {
+        if (!at.then() || authority.standIn(v.principal()) || v.read().empty()) {
+            return v.read();
+        }
+        SubtreeScope s = AsOfScope.scope(authority, authority.read(), v.principal(), Permission.READ, at);
+        return s.allowed().isEmpty() ? NodeScope.NONE : NodeScope.of(s.allowed(), s.denied());
     }
 
     private NodeScope scope(Reading r, String principal, Permission permission) {

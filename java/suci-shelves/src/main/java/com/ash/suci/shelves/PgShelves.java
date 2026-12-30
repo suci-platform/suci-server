@@ -110,13 +110,22 @@ public final class PgShelves {
      * previous page; null from the start).
      */
     public MemberPage members(Viewer v, UUID id, Instant validAt, Instant knownAt, String cursor, int limit) {
+        return members(v, v.read(), id, validAt, knownAt, cursor, limit);
+    }
+
+    /**
+     * {@link #members(Viewer, UUID, Instant, Instant, String, int)} with the members cut to {@code memberRead} (S14 §5: as of a time, the
+     * reader's scope then met with their scope now, which the caller passes; never wider than {@code v.read()}). Whether the Shelf is there
+     * for the viewer is still decided by their scope now.
+     */
+    public MemberPage members(Viewer v, NodeScope memberRead, UUID id, Instant validAt, Instant knownAt, String cursor, int limit) {
         int n = Math.clamp(limit, 1, MAX_PAGE);
         String after = cursor == null ? null : decodeCursor(cursor);
         Instant va = validAt == null ? Instant.now() : validAt, ka = knownAt == null ? Instant.now() : knownAt;
         return read(v, "shelf.members.read", id, c -> {
             Shelf s = visibleAt(c, v, id, ka);
             MembershipSql.Target t = target(c, s, va, ka);
-            String sql = MembershipSql.members(t, v.read(), v.curate(), va, ka, after, n + 1);
+            String sql = MembershipSql.members(t, memberRead, v.curate(), va, ka, after, n + 1);
             List<Member> out = new ArrayList<>();
             String last = null;
             boolean more = false;

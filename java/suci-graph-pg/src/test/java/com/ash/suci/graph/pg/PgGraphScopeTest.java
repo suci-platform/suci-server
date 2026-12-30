@@ -397,6 +397,67 @@ class PgGraphScopeTest {
                 "named, but not committed as of the scope's time");
     }
 
+    /**
+     * S14 §5, the Time Machine: as of any instant a reader sees the Edition the rule gave then only while it is still readable now. A quarantine
+     * or a shred since hides it at every instant and does not bring back the Edition before it; a quarantine released since hides nothing.
+     */
+    @Test
+    void anEditionWithdrawnSinceIsHiddenAtEveryInstant() throws Exception {
+        CallNumber lib = CallNumber.parse("o=AsOf");
+        CallNumber stack = lib.child("ou", "Docs");
+        fx.node(lib, NodeType.LIBRARY);
+        fx.node(stack, NodeType.STACK);
+        Instant t0 = Instant.parse("2026-07-01T00:00:00Z");
+        Map<String, CatalogFixture.Card> cards = new LinkedHashMap<>();
+        String pub = fx.node(stack.child("cn", "Pub"), NodeType.VOLUME);
+        cards.put("pub1", fx.card(pub, 1, t0, null, null));
+        fx.event(cards.get("pub1"), "PUBLISHED", t0.plusSeconds(60));
+        cards.put("pub2", fx.card(pub, 2, t0.plus(DAY), null, null));
+        fx.event(cards.get("pub2"), "PUBLISHED", t0.plus(DAY).plusSeconds(60));
+        fx.event(cards.get("pub2"), "QUARANTINED", t0.plus(DAY.multipliedBy(3)));          // never released
+        String gone = fx.node(stack.child("cn", "Gone"), NodeType.VOLUME);
+        cards.put("gone1", fx.card(gone, 1, t0, null, null));
+        fx.event(cards.get("gone1"), "PUBLISHED", t0.plusSeconds(60));
+        fx.event(cards.get("gone1"), "SHREDDED", t0.plus(DAY.multipliedBy(5)));
+        String back = fx.node(stack.child("cn", "Back"), NodeType.VOLUME);
+        cards.put("back1", fx.card(back, 1, t0, null, null));
+        fx.event(cards.get("back1"), "PUBLISHED", t0.plusSeconds(60));
+        cards.put("back2", fx.card(back, 2, t0.plus(DAY), null, null));
+        fx.event(cards.get("back2"), "PUBLISHED", t0.plus(DAY).plusSeconds(60));
+        fx.event(cards.get("back2"), "QUARANTINED", t0.plus(DAY.multipliedBy(2)));
+        fx.event(cards.get("back2"), "RELEASED", t0.plus(DAY.multipliedBy(4)));
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(false);
+            for (Map.Entry<String, CatalogFixture.Card> e : cards.entrySet()) {
+                Term.Iri g = new Term.Iri(e.getValue().graphIri);
+                writer.apply(c, List.of(new GraphChange.CreateGraph("asof-" + e.getKey(), g, GraphTier.EDITION, List.of(
+                        new Quad(g, new Term.Iri("urn:asof:" + e.getKey()), new Term.Iri(EX + "in"), Term.Literal.of("asof"))))));
+            }
+            c.commit();
+        }
+        String markers = P + "SELECT ?m WHERE { ?m ex:in \"asof\" }";
+        Map<Instant, Set<String>> expected = new LinkedHashMap<>();
+        expected.put(t0.plus(Duration.ofHours(12)), Set.of("urn:asof:pub1", "urn:asof:back1"));        // gone1 then, shredded since
+        expected.put(t0.plus(Duration.ofHours(36)), Set.of("urn:asof:back2"));       // pub2 then, quarantined since: pub1 does not come back
+        expected.put(t0.plus(DAY.multipliedBy(10)), Set.of("urn:asof:pub1", "urn:asof:back2"));  // pub2 already quarantined then: the rule gave pub1
+        for (Map.Entry<Instant, Set<String>> e : expected.entrySet()) {
+            Instant at = e.getKey();
+            GraphScope s = new GraphScope(new GraphScope.Rule.Subtrees(List.of(lib), List.of(), at, at), at, "asof", null);
+            assertEquals(e.getValue(), seen(markers, s), "as of " + at);
+            for (String v : List.of(pub, gone, back)) {
+                CatalogFixture.Card seenByOracle = fx.readerEdition(v, at, at);
+                assertTrue(seenByOracle == null || e.getValue().contains("urn:asof:" + cards.entrySet().stream()
+                        .filter(c -> c.getValue() == seenByOracle).findFirst().orElseThrow().getKey()), "the oracle agrees as of " + at);
+            }
+        }
+        // the rule alone would have shown both withdrawn Editions then: the readable-now condition is what hides them
+        assertEquals(cards.get("pub2"), fx.ruleThen(pub, t0.plus(Duration.ofHours(36)), t0.plus(Duration.ofHours(36))));
+        assertEquals(cards.get("gone1"), fx.ruleThen(gone, t0.plus(Duration.ofHours(36)), t0.plus(Duration.ofHours(36))));
+        // naming a withdrawn Edition's graph does not get round it either
+        GraphScope byName = new GraphScope(Set.of(new Term.Iri(cards.get("pub2").graphIri)), t0.plus(Duration.ofHours(36)), "asof", null);
+        assertEquals(Set.of(), seen(markers, byName));
+    }
+
     static Set<String> seen(String query, GraphScope scope) {
         Set<String> out = new TreeSet<>();
         Oracle.rows(reader.select(SparqlParser.parse(query).plan(), scope, QueryLimits.DEFAULT)).forEach(m -> out.add(((Term.Iri) m.get("m")).value()));

@@ -175,7 +175,8 @@ public final class PgFacts {
             sql.append(" AND NOT (").append(q.denied().stream().map(a -> "n.ltree_path <@ ?::ltree").collect(Collectors.joining(" OR "))).append(")");
         }
         if (q.shelf() == null) {
-            sql.append(" AND ").append(ReaderSql.published("f", q.validAt(), q.knownAt()));
+            // S14 §5: the Edition the reader saw then, still readable now (at now the same as the rule of now)
+            sql.append(" AND ").append(ReaderSql.publishedAsOf("f", q.validAt(), q.knownAt()));
         }
         sql.append(" AND f.recorded_at <= ").append(ReaderSql.ts(q.knownAt()));
         List<Object> args = new ArrayList<>();

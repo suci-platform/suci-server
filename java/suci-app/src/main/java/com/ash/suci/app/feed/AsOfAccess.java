@@ -25,9 +25,9 @@ import java.util.Set;
  * changed: the stretches are cut at every time one of their ACL lines, role assignments or group memberships (and those of the people behind
  * an agent) starts or ends, in either time axis. Inside a stretch the answer cannot differ, so it is asked at the first event that falls there.
  *
- * <p>One page's, on one thread: not shared.
+ * <p>One page's, on one thread: not shared. The Time Machine's ticks (S14 §5) use it the same way, one request's, for one Volume's marks.
  */
-final class AsOfAccess {
+public final class AsOfAccess {
 
     /** Above this many points in one page, every event's time is asked on its own (correct, only slower; it needs a very busy grant history). */
     static final int MOST_POINTS = 512;
@@ -50,7 +50,7 @@ final class AsOfAccess {
     private final Map<String, SubtreeScope> cards = new HashMap<>();
     private final Map<String, Boolean> permissions = new HashMap<>();
 
-    AsOfAccess(Authority authority, AccessControl access, String principal, List<String> behind) {
+    public AsOfAccess(Authority authority, AccessControl access, String principal, List<String> behind) {
         this.authority = authority;
         this.access = access;
         this.principal = principal;
@@ -58,7 +58,7 @@ final class AsOfAccess {
     }
 
     /** Reads where the stretches are cut between {@code from} (exclusive) and {@code to}. */
-    void load(Connection c, Instant from, Instant to) throws SQLException {
+    public void load(Connection c, Instant from, Instant to) throws SQLException {
         List<String> ids = new ArrayList<>();
         ids.add(principal);
         ids.addAll(behind);
@@ -78,7 +78,7 @@ final class AsOfAccess {
     }
 
     /** Whether the subscriber's Library Card for {@code permission} covered {@code node} at {@code t}. */
-    boolean covers(Permission permission, CallNumber node, Instant t) {
+    public boolean covers(Permission permission, CallNumber node, Instant t) {
         return card(permission, t).covers(node);
     }
 

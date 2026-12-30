@@ -223,7 +223,7 @@ final class WordsLane {
                         + " i WHERE i.volume_node_id = docs.node_id AND (i.window_to IS NULL OR i.window_to > now())").collect(java.util.stream.Collectors.joining(" UNION ALL "))
                         + ") u OFFSET 0) i WHERE TRUE"
                 : scope.editions() != null ? "FROM catalog_chunks i WHERE i.card_id = ANY (?)"
-                : "FROM docs JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionOf("docs.node_id", ReaderSql.ts(scope.validAt()), ReaderSql.ts(scope.knownAt()))
+                : "FROM docs JOIN catalog_cards cc ON cc.card_id = " + ReaderSql.editionAsOf("docs.node_id", scope.validAt(), scope.knownAt())
                         + " JOIN catalog_chunks i ON i.card_id = cc.card_id WHERE TRUE";
         sql.append(", m AS MATERIALIZED (SELECT i.chunk_id, ").append(g).append(" AS g, ").append(r).append(" AS r ").append(from)
                 .append(" AND (").append(match).append(")) SELECT g, chunk_id FROM (");

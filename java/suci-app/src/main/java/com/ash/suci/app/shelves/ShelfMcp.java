@@ -48,6 +48,10 @@ public class ShelfMcp implements McpShelves {
             Viewer v = viewers.viewer(principal);
             UUID id = id(shelf);
             Instant at = validAt == null || validAt.isBlank() ? null : Instant.parse(validAt.strip());
+            if (at != null && at.isAfter(Instant.now())) {
+                // S14 §5 (S11's rule): a reader sees the Editions already in effect
+                throw new McpCatalog.Refused("validAt may not be later than now.");
+            }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("shelf", view(shelves.get(v, id)));
             PgShelves.MemberPage page = shelves.members(v, id, at, null, cursor, limit);

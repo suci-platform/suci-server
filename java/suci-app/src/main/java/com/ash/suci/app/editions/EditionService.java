@@ -178,6 +178,11 @@ public final class EditionService {
         return editions.readerSees(cardId);
     }
 
+    /** The Edition a reader sees of a document as of (validAt, knownAt) by the Time Machine's rule (S14 §5); empty when none. */
+    public java.util.Optional<UUID> readerEditionAt(UUID volumeId, Instant validAt, Instant knownAt) {
+        return editions.readerEditionAt(volumeId, validAt, knownAt);
+    }
+
     /** Publishes the next Edition of {@code volume}, acquired by {@code who}. */
     public PgEditions.Card publish(String who, PgEditions.Volume volume, Upload given) {
         return publish(who, volume, given, (c, card) -> {

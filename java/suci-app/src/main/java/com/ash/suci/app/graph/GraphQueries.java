@@ -3,6 +3,7 @@ package com.ash.suci.app.graph;
 
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
@@ -61,8 +62,10 @@ import org.springframework.stereotype.Component;
  * the error rules and the audit are the same whichever way a question comes in.
  *
  * <ul>
- * <li><b>Scope.</b> The reader's Library Card, narrowed (never widened) by {@code under}, {@code graphs} and {@code kg}. A hidden node
- * and one that does not exist give the same 404; an empty scope answers with no rows.</li>
+ * <li><b>Scope.</b> The reader's Library Card, narrowed (never widened) by {@code under}, {@code graphs}, {@code kg} and {@code shelf}. A
+ * hidden node and one that does not exist give the same 404; an empty scope answers with no rows. As of a time (S14 §5, the Time Machine)
+ * the card is also met with the reader's card then ({@link AsOfScope}), and an Edition withdrawn since is hidden at every instant: the SPARQL
+ * door and the explorer's three doors alike.</li>
  * <li><b>Limits.</b> Plans of at most 48 patterns and 1000 VALUES rows; rows and time capped per query; at most two queries per principal
  * at once (429), and a node-wide cap shared by everyone.</li>
  * <li><b>Errors.</b> A parse error gives its position only; an unsupported operator is named; anything else is one fixed sentence and a
@@ -138,10 +141,12 @@ public class GraphQueries {
     private final LensRouter lens;
     private final ConcurrentHashMap<String, AtomicInteger> running = new ConcurrentHashMap<>();
     private final ShelfScopes shelves;
+    private final AsOfScope asOf;
 
     public GraphQueries(GraphStores stores, GraphScopes scopes, PgStacks stacks, Authority authority, DataSource ds, SuciConfig config,
-            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency, LensRouter lens, ShelfScopes shelves) {
+            @Value("${suci.graph.query.node-concurrency:16}") int nodeConcurrency, LensRouter lens, ShelfScopes shelves, AsOfScope asOf) {
         this.shelves = shelves;
+        this.asOf = asOf;
         this.lens = lens;
         this.stores = stores;
         this.scopes = scopes;
@@ -158,12 +163,15 @@ public class GraphQueries {
     public Map<String, Object> query(String who, Request req) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        Instant validAt = req.validAt() == null ? now : req.validAt();
-        Instant knownAt = req.knownAt() == null ? now : req.knownAt();
+        // the Time Machine's pair (S14 §5); the per-reader as-of cap is left to the doors that call here (search, the Librarian), which hold
+        // one place for the whole of their request, and to this door's own two places per principal
+        AsOfScope.Pair at = AsOfScope.Pair.of(req.validAt(), req.knownAt(), now);
+        Instant validAt = at.validAt();
+        Instant knownAt = at.knownAt();
         Audit audit = new Audit(who, req.via(), queryId, "sha256:" + sha256(req.query()), validAt, knownAt);
         GraphScopes.Reader reader = null;
         try {
-            reader = scopes.forReader(who, validAt, knownAt);      // first, so even a refusal is audited with the agent's human
+            reader = scopes.forReader(who, at);      // first, so even a refusal is audited with the agent's human
             notLater(audit, "validAt", validAt, now);
             notLater(audit, "knownAt", knownAt, now);
             SparqlParser.Parsed parsed = parse(req.query());
@@ -176,7 +184,7 @@ public class GraphQueries {
                 rule = rule.map(r -> r.narrowShelf(selector));
                 audit.shelf = shelf;
             }
-            notAsOfDomain(rule, knownAt, now);
+            notAsOfDomain(rule, knownAt, now, AS_OF_DOMAIN);
             Map<String, Object> out = new LinkedHashMap<>();
             try (Permit p = permit(who, req.timeoutMs())) {
                 QueryLimits limits = new QueryLimits(req.limit(), Duration.ofMillis(req.timeoutMs()));
@@ -251,14 +259,22 @@ public class GraphQueries {
 
     // ----------------------------------------------------------------------------------------------------------------------- explorer
 
+    /** {@link #node(String, String, String, Instant, Instant, CallNumber, UUID, int, String)} known now, on no Shelf (before S14). */
+    public Map<String, Object> node(String who, String iriText, String dir, Instant validAtGiven, CallNumber under, int limit, String cursor) {
+        return node(who, iriText, dir, validAtGiven, null, under, null, limit, cursor);
+    }
+
     /**
      * A node of the graph and its edges, a page at a time: out-edges first, then in-edges ({@code dir=both}). A node with no statement the
-     * reader may see answers 404, as one that does not exist.
+     * reader may see answers 404, as one that does not exist. {@code shelf}, {@code validAt} and {@code knownAt} (S14 §4, §5) narrow the read
+     * to the Shelf's members the reader sees at that pair, by the S13 selector.
      */
-    public Map<String, Object> node(String who, String iriText, String dir, Instant validAtGiven, CallNumber under, int limit, String cursor) {
+    public Map<String, Object> node(String who, String iriText, String dir, Instant validAtGiven, Instant knownAtGiven, CallNumber under, UUID shelf,
+            int limit, String cursor) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        Instant validAt = validAtGiven == null ? now : validAtGiven;
+        AsOfScope.Pair at = AsOfScope.Pair.of(validAtGiven, knownAtGiven, now);
+        Instant validAt = at.validAt(), knownAt = at.knownAt();
         Term.Iri iri;
         try {
             iri = new Term.Iri(iriText == null ? "" : iriText);
@@ -281,13 +297,14 @@ public class GraphQueries {
             phase = m.group(1);
             offset = Long.parseLong(m.group(2));
         }
-        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("node\n" + dir + "\n" + iri.value() + "\n" + cursor), validAt, now);
+        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("node\n" + dir + "\n" + iri.value() + "\n" + cursor), validAt, knownAt);
         GraphScopes.Reader reader = null;
         try {
-            reader = scopes.forReader(who, validAt, now);
+            reader = scopes.forReader(who, at);
             notLater(audit, "validAt", validAt, now);
-            Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), validAt, now);
-            try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
+            notLater(audit, "knownAt", knownAt, now);
+            Optional<GraphScope.Rule.Subtrees> rule = explorerRule(who, reader, under, shelf, at, now, audit);
+            try (AsOfScope.Permit a = asOf.permit(who, at); Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
                 QueryLimits limits = new QueryLimits(NODE_MAX_LIMIT + 1, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
                 GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
                 Expr.Const self = new Expr.Const(iri);
@@ -304,7 +321,7 @@ public class GraphQueries {
                     LOG.log(System.Logger.Level.INFO, "Graph query " + queryId + " ran out of time");
                     audit.truncated = true;
                     audit.write("ALLOWED", reader.privileged(), reader.onBehalfOf());
-                    return cutNode(iri, validAt, queryId);
+                    return cutNode(iri, validAt, at.asOf() ? knownAt : null, queryId);
                 }
                 if (!there) {
                     throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + iri.value());
@@ -358,6 +375,9 @@ public class GraphQueries {
                 out.put("truncated", truncated);
                 out.put("truncatedBy", truncated ? "TIME" : null);
                 out.put("validAt", validAt.toString());
+                if (at.asOf()) {
+                    out.put("knownAt", knownAt.toString());      // as of a time, the answer names its pair (S14 §5); now, as before S14
+                }
                 out.put("queryId", queryId);
                 audit.rows = edges.size();
                 audit.truncated = truncated;
@@ -381,22 +401,36 @@ public class GraphQueries {
      * node the caller cannot see answers as one that does not exist, after the same work.
      */
     public Map<String, Object> neighbourhood(String who, String iriText, String hopsText, String limitText, CallNumber under) {
+        return neighbourhood(who, iriText, hopsText, limitText, under, null, null, null);
+    }
+
+    /**
+     * {@link #neighbourhood(String, String, String, String, CallNumber)} on a Shelf and at a pair of instants (S14 §4, §5): every read is
+     * narrowed to the Shelf's members the reader sees at that pair, so expanding can never walk off the Shelf or out of the instant. The
+     * explorer's caps are unchanged.
+     */
+    public Map<String, Object> neighbourhood(String who, String iriText, String hopsText, String limitText, CallNumber under, UUID shelf,
+            Instant validAtGiven, Instant knownAtGiven) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
+        AsOfScope.Pair at = AsOfScope.Pair.of(validAtGiven, knownAtGiven, now);
         Term.Iri iri = explorerIri(iriText);
         int hops = explorerInt("hops", hopsText, 1, 1, Explorer.MAX_HOPS);
         int limit = explorerInt("limit", limitText, Explorer.DEFAULT_LIMIT, 1, Explorer.MAX_LIMIT);
-        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("neighbourhood\n" + hops + "\n" + limit + "\n" + iri.value()), now, now);
+        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("neighbourhood\n" + hops + "\n" + limit + "\n" + iri.value()),
+                at.validAt(), at.knownAt());
         GraphScopes.Reader reader = null;
         try {
-            reader = scopes.forReader(who, now, now);
-            Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), now, now);
-            try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
+            reader = scopes.forReader(who, at);
+            notLater(audit, "validAt", at.validAt(), now);
+            notLater(audit, "knownAt", at.knownAt(), now);
+            Optional<GraphScope.Rule.Subtrees> rule = explorerRule(who, reader, under, shelf, at, now, audit);
+            try (AsOfScope.Permit a = asOf.permit(who, at); Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
                 GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
                 if (!explorerNodeThere(scope, iri, queryId, audit, reader)) {
-                    return cutExplorer(iri, now, queryId, "neighbourhood");
+                    return cutExplorer(iri, at, queryId, "neighbourhood");
                 }
-                Explorer.Neighbourhood n = neighbourhood(scope, iri, hops, limit);
+                Explorer.Neighbourhood n = neighbourhood(scope, iri, hops, limit, !at.asOf() && shelf == null);
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("root", iri.value());
                 out.put("nodes", nodesJson(n.nodes()));
@@ -416,6 +450,7 @@ public class GraphQueries {
                 // a cut answer is continued by asking again with a larger limit or under a narrower node, or by expanding a node of it; no
                 // cursor is given, because one would have to say how much lies beyond what was read
                 out.put("next", null);
+                pair(out, at);
                 out.put("queryId", queryId);
                 audit.rows = n.nodes().size();
                 audit.truncated = n.truncated();
@@ -427,17 +462,23 @@ public class GraphQueries {
         }
     }
 
+    /** {@link #neighbourhood(GraphScope, Term.Iri, int, int, boolean)} of a read of now on no Shelf. */
+    Explorer.Neighbourhood neighbourhood(GraphScope scope, Term.Iri iri, int hops, int limit) {
+        return neighbourhood(scope, iri, hops, limit, true);
+    }
+
     /**
      * The neighbourhood's nodes and edges. Routing (Sprint 10, §4) is decided by the request's shape alone: a neighbourhood of two or three
-     * hops, "now" (as every explorer request is), may have its edges read by the Lens, which answers only while it is ready and current;
-     * {@link LensReads} confirms the answer in one statement and anything else is computed here in SQL. A node the caller cannot see never
-     * gets here (it has had its 404), so whether the Lens was asked tells nothing about hidden data.
+     * hops, "now" and on no Shelf ({@code lensMay}), may have its edges read by the Lens, which answers only while it is ready and current;
+     * {@link LensReads} confirms the answer in one statement and anything else is computed here in SQL. A read as of a time, or on a Shelf
+     * (S14), is always SQL: the Lens holds only now, and confirms no Shelf scope. A node the caller cannot see never gets here (it has had its
+     * 404), so whether the Lens was asked tells nothing about hidden data.
      */
-    Explorer.Neighbourhood neighbourhood(GraphScope scope, Term.Iri iri, int hops, int limit) {
+    Explorer.Neighbourhood neighbourhood(GraphScope scope, Term.Iri iri, int hops, int limit, boolean lensMay) {
         Explorer.Source sql = explorerSource(scope);
         // one budget for the whole answer: a fallback to SQL after a Lens attempt has what is left of it, not a fresh one
         Instant deadline = Instant.now().plus(EXPLORER_BUDGET);
-        if (hops >= 2 && lens != LensRouter.SQL_ONLY) {
+        if (lensMay && hops >= 2 && lens != LensRouter.SQL_ONLY) {
             Optional<Explorer.Neighbourhood> viaLens = LensReads.run(lens, sql, ds, scope, deadline,
                     src -> new Explorer(src, deadline, Instant::now).neighbourhood(iri.value(), hops, limit));
             if (viaLens.isPresent()) {
@@ -449,8 +490,15 @@ public class GraphQueries {
 
     /** One group of a node's leaves (see {@link #neighbourhood}), a page at a time: {@code cursor} is the {@code next} of the page before. */
     public Map<String, Object> expand(String who, String iriText, String group, String cursor, String limitText, CallNumber under) {
+        return expand(who, iriText, group, cursor, limitText, under, null, null, null);
+    }
+
+    /** {@link #expand(String, String, String, String, String, CallNumber)} on a Shelf and at a pair of instants (S14 §4, §5). */
+    public Map<String, Object> expand(String who, String iriText, String group, String cursor, String limitText, CallNumber under, UUID shelf,
+            Instant validAtGiven, Instant knownAtGiven) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
+        AsOfScope.Pair at = AsOfScope.Pair.of(validAtGiven, knownAtGiven, now);
         Term.Iri iri = explorerIri(iriText);
         int limit = explorerInt("limit", limitText, Explorer.LEAVES_DEFAULT, 1, Explorer.LEAVES_MAX);
         if (!Explorer.wellFormed(group)) {
@@ -464,15 +512,18 @@ public class GraphQueries {
             }
             offset = Integer.parseInt(cursor.substring(2));
         }
-        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("expand\n" + group + "\n" + cursor + "\n" + limit + "\n" + iri.value()), now, now);
+        Audit audit = new Audit(who, "explorer", queryId, "sha256:" + sha256("expand\n" + group + "\n" + cursor + "\n" + limit + "\n" + iri.value()),
+                at.validAt(), at.knownAt());
         GraphScopes.Reader reader = null;
         try {
-            reader = scopes.forReader(who, now, now);
-            Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), now, now);
-            try (Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
+            reader = scopes.forReader(who, at);
+            notLater(audit, "validAt", at.validAt(), now);
+            notLater(audit, "knownAt", at.knownAt(), now);
+            Optional<GraphScope.Rule.Subtrees> rule = explorerRule(who, reader, under, shelf, at, now, audit);
+            try (AsOfScope.Permit a = asOf.permit(who, at); Permit p = permit(who, DEFAULT_TIMEOUT_MS)) {
                 GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
                 if (!explorerNodeThere(scope, iri, queryId, audit, reader)) {
-                    return cutExplorer(iri, now, queryId, "expand");
+                    return cutExplorer(iri, at, queryId, "expand");
                 }
                 Explorer.Leaves l = new Explorer(explorerSource(scope), Instant.now().plus(EXPLORER_BUDGET), Instant::now).leaves(iri.value(), group, offset,
                         limit);
@@ -488,6 +539,7 @@ public class GraphQueries {
                 out.put("truncated", l.truncated());
                 out.put("truncatedBy", l.truncatedBy());
                 out.put("next", l.next());
+                pair(out, at);
                 out.put("queryId", queryId);
                 audit.rows = l.nodes().size();
                 audit.truncated = l.truncated();
@@ -497,6 +549,23 @@ public class GraphQueries {
         } catch (RuntimeException e) {
             throw refused(e, audit, reader);
         }
+    }
+
+    /**
+     * The explorer's rule for a read: the reader's, narrowed by {@code under} (a node they may see now, else 404) and then by the Shelf (S13's
+     * selector at the read's pair; a hidden, missing or expired Shelf is the one 404, resolved whatever the reader's scope holds). A Domain KG
+     * on a store with no history is refused as of an earlier known time, with one sentence.
+     */
+    private Optional<GraphScope.Rule.Subtrees> explorerRule(String who, GraphScopes.Reader reader, CallNumber under, UUID shelf, AsOfScope.Pair at,
+            Instant now, Audit audit) {
+        Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, under, Graphs.ALL, List.of(), at.validAt(), at.knownAt());
+        if (shelf != null) {
+            GraphScope.Rule.Shelf selector = shelves.selector(who, reader, shelf, at.validAt(), at.knownAt());
+            rule = rule.map(r -> r.narrowShelf(selector));
+            audit.shelf = shelf;
+        }
+        notAsOfDomain(rule, at.knownAt(), now, EXPLORER_AS_OF_DOMAIN);
+        return rule;
     }
 
     private static Term.Iri explorerIri(String iriText) {
@@ -566,7 +635,7 @@ public class GraphQueries {
         };
     }
 
-    private static Map<String, Object> cutExplorer(Term.Iri iri, Instant at, String queryId, String kind) {
+    private static Map<String, Object> cutExplorer(Term.Iri iri, AsOfScope.Pair at, String queryId, String kind) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("root", iri.value());
         if (kind.equals("expand")) {
@@ -580,8 +649,17 @@ public class GraphQueries {
         out.put("truncated", true);
         out.put("truncatedBy", "TIME");
         out.put("next", null);
+        pair(out, at);
         out.put("queryId", queryId);
         return out;
+    }
+
+    /** As of a time (S14 §5), an explorer answer names the pair it was read at; an answer of now is as it was before S14. */
+    private static void pair(Map<String, Object> out, AsOfScope.Pair at) {
+        if (at.asOf()) {
+            out.put("validAt", at.validAt().toString());
+            out.put("knownAt", at.knownAt().toString());
+        }
     }
 
     private static List<Map<String, Object>> nodesJson(List<Explorer.Node> nodes) {
@@ -763,7 +841,7 @@ public class GraphQueries {
     }
 
     /** The answer for a node whose existence was not settled in time: nothing about it, cut by time. */
-    private static Map<String, Object> cutNode(Term.Iri iri, Instant validAt, String queryId) {
+    private static Map<String, Object> cutNode(Term.Iri iri, Instant validAt, Instant knownAt, String queryId) {
         Map<String, Object> node = new LinkedHashMap<>();
         node.put("iri", iri.value());
         node.put("labels", List.of());
@@ -775,6 +853,9 @@ public class GraphQueries {
         out.put("truncated", true);
         out.put("truncatedBy", "TIME");
         out.put("validAt", validAt.toString());
+        if (knownAt != null) {
+            out.put("knownAt", knownAt.toString());
+        }
         out.put("queryId", queryId);
         return out;
     }
@@ -876,15 +957,18 @@ public class GraphQueries {
      * read as of any time through the scope. Asked only of a reader whose scope admits something, so a refusal says nothing about hidden
      * graphs.
      */
-    private void notAsOfDomain(Optional<GraphScope.Rule.Subtrees> rule, Instant knownAt, Instant now) {
+    private void notAsOfDomain(Optional<GraphScope.Rule.Subtrees> rule, Instant knownAt, Instant now, String sentence) {
         if (rule.isEmpty() || !knownAt.isBefore(now) || !rule.get().tiers().contains(GraphTier.DOMAIN)) {
             return;
         }
         GraphCapabilities caps = stores.capabilities();
         if (!caps.sameTransactionAsCatalog() && !caps.history()) {
-            throw bad("This graph store cannot read Domain KG graphs as they were known earlier; ask with graphs=editions, or without knownAt.");
+            throw bad(sentence);
         }
     }
+
+    static final String AS_OF_DOMAIN = "This graph store cannot read Domain KG graphs as they were known earlier; ask with graphs=editions, or without knownAt.";
+    static final String EXPLORER_AS_OF_DOMAIN = "This graph store cannot read Domain KG graphs as they were known earlier; ask without knownAt.";
 
     private boolean visible(String who, CallNumber node) {
         boolean exists = stacks.exists(node);                   // an index probe: no counts, so a hidden node costs what a missing one does
@@ -1068,7 +1152,8 @@ public class GraphQueries {
                 return g;
             }
             if (e instanceof SuciException s) {
-                boolean denied = audit.denied || s.errorCode() == ErrorCode.NOT_FOUND || s.errorCode() == ErrorCode.FORBIDDEN;
+                boolean denied = audit.denied || s.errorCode() == ErrorCode.NOT_FOUND || s.errorCode() == ErrorCode.FORBIDDEN
+                        || s.errorCode() == ErrorCode.TOO_MANY;
                 audit.write(denied ? "DENIED" : "FAILED", privileged, onBehalfOf);
                 return s;
             }

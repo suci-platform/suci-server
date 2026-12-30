@@ -4,6 +4,7 @@ package com.ash.suci.app.editions;
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.RolesController;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.security.Authority;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
@@ -16,6 +17,7 @@ import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -34,6 +36,10 @@ import org.springframework.web.bind.annotation.RestController;
  * Editions: publish the next Edition of a Volume (content.write there), read one (content.read, and a reader sees only the Edition in
  * effect; curators see every one), and verify one (content.read, or audit.read: an auditor's check never opens the document). Every
  * call is in the audit log; a read through system-admin is flagged.
+ *
+ * <p>Reads take {@code validAt} and {@code knownAt} (S14 §5, the Time Machine): a reader then sees the Edition in effect at that pair, by the
+ * as-of rule (still readable now), where their scope then and their scope now both reach. A superseded Edition so opens from the scrubber or
+ * an as-of citation; one quarantined or shredded since never does. Curators see what they see now.
  */
 @RestController
 public class EditionsController {
@@ -44,9 +50,11 @@ public class EditionsController {
     private final PgAudit audit;
     private final com.ash.suci.app.dock.DockService dock;
     private final com.ash.suci.app.graph.GraphShreds shreds;
+    private final AsOfScope asOf;
 
     public EditionsController(EditionService editions, Authority authority, Entitlements entitlements, PgAudit audit,
-            com.ash.suci.app.dock.DockService dock, com.ash.suci.app.graph.GraphShreds shreds) {
+            com.ash.suci.app.dock.DockService dock, com.ash.suci.app.graph.GraphShreds shreds, AsOfScope asOf) {
+        this.asOf = asOf;
         this.dock = dock;
         this.shreds = shreds;
         this.editions = editions;
@@ -94,19 +102,28 @@ public class EditionsController {
 
     /** A Volume's Editions as cards (no content): readers get the one in effect; curators every one. */
     @GetMapping("/api/v1/editions")
-    public List<Map<String, Object>> list(@RequestParam("volume") String volume, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public List<Map<String, Object>> list(@RequestParam("volume") String volume, @RequestParam(name = "validAt", required = false) String validAt,
+            @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         CallNumber at = node(volume);
+        AsOfScope.Pair when = pair(validAt, knownAt);
         authority.require(who, "content.read", at);
         boolean curator = authority.holds(who, "content.curate", at);
         PgEditions.Volume v = editions.volume(at);
-        return editionsOf(v).stream().filter(c -> curator || editions.readerSees(c.cardId())).map(EditionsController::view).toList();
+        if (!when.asOf()) {
+            return editionsOf(v).stream().filter(c -> curator || editions.readerSees(c.cardId())).map(EditionsController::view).toList();
+        }
+        try (AsOfScope.Permit permit = asOf.permit(who, when)) {
+            Optional<UUID> seen = asOf.covers(who, at, when) ? editions.readerEditionAt(v.nodeId(), when.validAt(), when.knownAt()) : Optional.empty();
+            return editionsOf(v).stream().filter(c -> curator || seen.map(c.cardId()::equals).orElse(false)).map(EditionsController::view).toList();
+        }
     }
 
     @GetMapping("/api/v1/editions/{card}/content")
-    public ResponseEntity<byte[]> content(@PathVariable("card") String cardId, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public ResponseEntity<byte[]> content(@PathVariable("card") String cardId, @RequestParam(name = "validAt", required = false) String validAt,
+            @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        PgEditions.Card card = visible(who, cardId);
+        PgEditions.Card card = visible(who, cardId, pair(validAt, knownAt));
         boolean privileged = authority.rolesAt(who, card.volume()).contains("system-admin");
         EditionService.Opened opened;
         try {
@@ -131,9 +148,10 @@ public class EditionsController {
 
     /** What extraction found in an Edition (Tier 1 now): the same reach as its content. */
     @GetMapping("/api/v1/editions/{card}/extracts")
-    public Map<String, Object> extracts(@PathVariable("card") String cardId, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public Map<String, Object> extracts(@PathVariable("card") String cardId, @RequestParam(name = "validAt", required = false) String validAt,
+            @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        PgEditions.Card card = visible(who, cardId);
+        PgEditions.Card card = visible(who, cardId, pair(validAt, knownAt));
         boolean privileged = authority.rolesAt(who, card.volume()).contains("system-admin");
         audit.record(who, "content.read", card.editionDn() + " extracts", "ALLOWED", privileged);
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
@@ -175,8 +193,19 @@ public class EditionsController {
         return out;
     }
 
-    /** The card if this person may read its content: unknown and hidden Editions look the same. */
-    private PgEditions.Card visible(String who, String cardId) {
+    /** The instants a read names (either missing: now); neither may be later than now. */
+    private static AsOfScope.Pair pair(String validAt, String knownAt) {
+        Instant now = Instant.now();
+        AsOfScope.Pair at = AsOfScope.Pair.of(instant("validAt", validAt), instant("knownAt", knownAt), now);
+        at.notLater(now);
+        return at;
+    }
+
+    /**
+     * The card if this person may read its content at {@code when}: unknown and hidden Editions look the same. As of a time, a reader reads the
+     * Edition the as-of rule gives of its document at that pair, where their scope then and now both reach.
+     */
+    private PgEditions.Card visible(String who, String cardId, AsOfScope.Pair when) {
         PgEditions.Card card = editions.card(uuid(cardId)).orElse(null);
         if (card == null || !authority.holds(who, "content.read", card.volume())) {
             if (card != null) {
@@ -184,7 +213,16 @@ public class EditionsController {
             }
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no such Edition");
         }
-        if (!editions.readerSees(card.cardId()) && !authority.holds(who, "content.curate", card.volume())) {
+        boolean readerSees;
+        if (when.asOf()) {
+            try (AsOfScope.Permit permit = asOf.permit(who, when)) {
+                readerSees = asOf.covers(who, card.volume(), when)
+                        && editions.readerEditionAt(card.volumeId(), when.validAt(), when.knownAt()).map(card.cardId()::equals).orElse(false);
+            }
+        } else {
+            readerSees = editions.readerSees(card.cardId());
+        }
+        if (!readerSees && !authority.holds(who, "content.curate", card.volume())) {
             audit.record(who, "content.read", card.editionDn(), "DENIED", false);
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no such Edition");
         }

@@ -3,6 +3,7 @@ package com.ash.suci.app.facts;
 
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.editions.EditionService;
 import com.ash.suci.app.graph.GraphScopes;
 import com.ash.suci.app.graph.ShelfScopes;
@@ -151,7 +152,9 @@ public class FactsController {
         CallNumber at = callNumber(under);
         String target = "sha256:" + sha256(String.join("\n", String.valueOf(concept), String.valueOf(currency), String.valueOf(kind),
                 String.valueOf(min), String.valueOf(max), String.valueOf(under)) + (shelf == null ? "" : "\n" + shelf));
-        GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
+        // as of a time (S14 §5): the reader's card now met with their card then
+        boolean named = validAtText != null && !validAtText.isBlank() || knownAtText != null && !knownAtText.isBlank();
+        GraphScopes.Reader reader = scopes.forReader(who, new AsOfScope.Pair(validAt, knownAt, named, named && knownAt.isBefore(now)));
         if (at != null && !visible(who, reader, at)) {
             write(who, reader, target, "DENIED", Map.of("validAt", validAt.toString(), "knownAt", knownAt.toString()));
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + at);
