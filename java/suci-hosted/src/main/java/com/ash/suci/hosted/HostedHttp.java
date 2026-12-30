@@ -13,6 +13,8 @@ import java.util.Objects;
  * <ul>
  * <li>{@code https} with TLS 1.2 or later; the JDK's trust store plus {@link HostedSettings#caFile()}; the client certificate when one is set.
  * Plain {@code http} only to a loopback address ({@link HostedSettings#from} refuses anything else at start).</li>
+ * <li>Plain {@code http} only when the host's resolved address {@code isLoopbackAddress()} (a name such as {@code localhost} is not taken on
+ * its word); anything else is {@link HostedException.Kind#CONFIG}.</li>
  * <li>Redirects are never followed: a 3xx is {@link HostedException.Kind#REFUSED} and nothing is sent to the address it names.</li>
  * <li>No proxy unless {@link HostedSettings#proxy()} names one (never the system's default selector).</li>
  * <li>The key goes in {@link HostedSettings#authHeader()} and nowhere else; no user, session or principal identifier is ever sent.</li>

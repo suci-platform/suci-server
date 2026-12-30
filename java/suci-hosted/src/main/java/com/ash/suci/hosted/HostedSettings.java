@@ -59,13 +59,48 @@ public record HostedSettings(URI endpoint, String residency, Secret apiKey, Stri
     private static final Set<String> NOT_FOR_THE_KEY = Set.of("host", "connection", "content-length", "content-type", "expect", "upgrade", "accept",
             "transfer-encoding", "te", "trailer", "via", "proxy-authorization");
 
+    /**
+     * Every rule on where a text may go is kept here, so a record built in code is held to them as one read from the settings (S15 §5);
+     * {@link #from} parses, and names the setting in its sentence.
+     */
     public HostedSettings {
         Objects.requireNonNull(endpoint, "endpoint");
         residency = Residencies.of(residency);
         Objects.requireNonNull(authHeader, "authHeader");
+        switch (fault(endpoint)) {
+            case SCHEME -> throw new IllegalArgumentException("A hosted endpoint is an https URL with a host.");
+            case PARTS -> throw new IllegalArgumentException("A hosted endpoint carries no user or fragment.");
+            case PLAIN_HTTP -> throw new IllegalArgumentException("A hosted endpoint uses plain http to " + bare(endpoint.getHost())
+                    + ", which is not this host; only https may leave it.");
+            case NONE -> {
+            }
+        }
+        if (!header(authHeader)) {
+            throw new IllegalArgumentException("A hosted endpoint's key goes in a header of its own, such as Authorization, api-key or x-api-key.");
+        }
         if ((clientCertFile == null) != (clientKeyFile == null)) {
             throw new IllegalArgumentException("A client certificate and its key go together.");
         }
+    }
+
+    /** What is wrong with an endpoint. A query may come from the path (Azure's {@code api-version}): only {@link #from} refuses one in the base URL. */
+    enum Fault { NONE, SCHEME, PARTS, PLAIN_HTTP }
+
+    static Fault fault(URI uri) {
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost();
+        if (!(scheme.equals("https") || scheme.equals("http")) || host == null || host.isEmpty()) {
+            return Fault.SCHEME;
+        }
+        if (uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
+            return Fault.PARTS;
+        }
+        return scheme.equals("http") && !loopback(host) ? Fault.PLAIN_HTTP : Fault.NONE;
+    }
+
+    /** A plain header token that HTTP or the JDK does not own. */
+    static boolean header(String name) {
+        return name.matches("[A-Za-z0-9][A-Za-z0-9-]{0,63}") && !NOT_FOR_THE_KEY.contains(name.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -90,16 +125,18 @@ public record HostedSettings(URI endpoint, String residency, Secret apiKey, Stri
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException(prefix + BASE_URL + " is not a URL.");
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost();
-        if (!(scheme.equals("https") || scheme.equals("http")) || host == null || host.isEmpty()) {
-            throw new IllegalArgumentException(prefix + BASE_URL + " is an https URL with a host.");
+        Fault fault = fault(uri);
+        if (fault == Fault.NONE && uri.getRawQuery() != null) {
+            fault = Fault.PARTS;                                  // a query belongs to the path, never the base URL
         }
-        if (uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
-            throw new IllegalArgumentException(prefix + BASE_URL + " carries no user, query or fragment (the key goes in " + prefix + API_KEY + ").");
-        }
-        if (scheme.equals("http") && !loopback(host)) {
-            throw new IllegalArgumentException(prefix + BASE_URL + " uses plain http to " + bare(host) + ", which is not this host; only https may leave it.");
+        switch (fault) {
+            case SCHEME -> throw new IllegalArgumentException(prefix + BASE_URL + " is an https URL with a host.");
+            case PARTS -> throw new IllegalArgumentException(prefix + BASE_URL + " carries no user, query or fragment (the key goes in " + prefix + API_KEY
+                    + ").");
+            case PLAIN_HTTP -> throw new IllegalArgumentException(prefix + BASE_URL + " uses plain http to " + bare(uri.getHost())
+                    + ", which is not this host; only https may leave it.");
+            case NONE -> {
+            }
         }
         String path = Optional.ofNullable(at.apply(PATH)).orElse(defaultPath);
         URI endpoint;
@@ -113,10 +150,15 @@ public record HostedSettings(URI endpoint, String residency, Secret apiKey, Stri
             throw new IllegalArgumentException(prefix + RESIDENCY + " is required, and is local, bank-cloud or external.");
         }
         String header = Optional.ofNullable(at.apply(AUTH_HEADER)).orElse(DEFAULT_AUTH_HEADER);
-        if (!header.matches("[A-Za-z0-9][A-Za-z0-9-]{0,63}") || NOT_FOR_THE_KEY.contains(header.toLowerCase(Locale.ROOT))) {
+        if (!header(header)) {
             throw new IllegalArgumentException(prefix + AUTH_HEADER + " is a header name of its own, such as Authorization, api-key or x-api-key.");
         }
-        Secret key = Secret.of(Secrets.secret(at, prefix, API_KEY));
+        String written = Secrets.secret(at, prefix, API_KEY);
+        if (at.apply(API_KEY + "-file") != null && (written == null || written.isBlank())) {
+            // an empty mounted secret would send every request without its key
+            throw new IllegalArgumentException(prefix + API_KEY + "-file names a file whose first line is empty.");
+        }
+        Secret key = Secret.of(written);
         Path cert = path(prefix, CLIENT_CERT_FILE, at), clientKey = path(prefix, CLIENT_KEY_FILE, at);
         if ((cert == null) != (clientKey == null)) {
             throw new IllegalArgumentException(prefix + CLIENT_CERT_FILE + " and " + prefix + CLIENT_KEY_FILE + " are set together or not at all.");
@@ -142,7 +184,10 @@ public record HostedSettings(URI endpoint, String residency, Secret apiKey, Stri
         return authHeader.equalsIgnoreCase(DEFAULT_AUTH_HEADER) ? "Bearer " + apiKey.reveal() : apiKey.reveal();
     }
 
-    /** Whether {@code host} (a name or an address, IPv6 with or without brackets) is this host by a loopback address or {@code localhost}. */
+    /**
+     * Whether {@code host} (a name or an address, IPv6 with or without brackets) is this host by a loopback address or {@code localhost}. By the
+     * name only: {@link HostedHttp} connects over plain http only when the resolved address {@code isLoopbackAddress()} too.
+     */
     public static boolean loopback(String host) {
         String h = bare(host).toLowerCase(Locale.ROOT);
         return h.equals("localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1") || h.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");

@@ -114,6 +114,47 @@ class HostedSettingsTest {
     }
 
     @Test
+    void anEmptyKeyFileIsRefusedNotSentWithout(@TempDir Path dir) throws Exception {
+        Path empty = Files.writeString(dir.resolve("empty.key"), "\nsk-on-line-two\n", StandardCharsets.UTF_8);
+        assertEquals(P + "api-key-file names a file whose first line is empty.", refusal(with("base-url", "https://gw.example", "residency", "external",
+                "api-key-file", empty.toString())));
+        assertNull(settings(with("base-url", "https://gw.example", "residency", "local")).orElseThrow().apiKey(), "no key named: none, as a loopback server");
+    }
+
+    /** B1: the record built in code is held to the same rules as one read from the settings (HostedHttp.open takes any HostedSettings). */
+    @Test
+    void theRecordItselfKeepsTheRules() {
+        Secret key = Secret.of("sk-direct");
+        assertEquals("A hosted endpoint uses plain http to anywhere.example, which is not this host; only https may leave it.",
+                assertThrows(IllegalArgumentException.class, () -> direct("http://anywhere.example/v1/embeddings", "Authorization")).getMessage());
+        assertEquals("A hosted endpoint is an https URL with a host.", assertThrows(IllegalArgumentException.class, () -> direct("ftp://gw.example/x",
+                "Authorization")).getMessage());
+        assertEquals("A hosted endpoint is an https URL with a host.", assertThrows(IllegalArgumentException.class, () -> direct("https:///x",
+                "Authorization")).getMessage());
+        assertEquals("A hosted endpoint carries no user or fragment.", assertThrows(IllegalArgumentException.class, () -> direct("https://u:p@gw.example/x",
+                "Authorization")).getMessage());
+        assertEquals("A hosted endpoint carries no user or fragment.", assertThrows(IllegalArgumentException.class, () -> direct("https://gw.example/x#f",
+                "Authorization")).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> direct("https://gw.example/x", "Host")).getMessage()
+                .startsWith("A hosted endpoint's key"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> direct("https://gw.example/x", "x api key")).getMessage().startsWith("A hosted"));
+        assertThrows(IllegalArgumentException.class, () -> new HostedSettings(URI.create("https://gw.example/x"), "cloud", key, "Authorization", null, null,
+                null, null));
+        assertThrows(IllegalArgumentException.class, () -> new HostedSettings(URI.create("https://gw.example/x"), "local", key, "Authorization", null,
+                Path.of("c.pem"), null, null));
+        assertEquals("127.0.0.1", direct("http://127.0.0.1:8000/v1/embeddings", "Authorization").host(), "plain http to this host");
+        assertFalse(direct("http://[::1]:8000/v1/embeddings", "Authorization").leavesHost());
+        HostedSettings azure = direct("https://bank.openai.azure.com/openai/deployments/te3/embeddings?api-version=2024-10-21", "api-key");
+        assertEquals("api-version=2024-10-21", azure.endpoint().getRawQuery(), "a query that comes with the path is the endpoint's own");
+        assertTrue(azure.leavesHost());
+        assertFalse(azure.toString().contains("sk-direct"), azure.toString());
+    }
+
+    static HostedSettings direct(String endpoint, String header) {
+        return new HostedSettings(URI.create(endpoint), "bank-cloud", Secret.of("sk-direct"), header, null, null, null, null);
+    }
+
+    @Test
     void headersFilesAndProxy(@TempDir Path dir) {
         assertTrue(refusal(with("base-url", "https://gw.example", "residency", "local", "auth-header", "Host")).startsWith(P + "auth-header"));
         assertTrue(refusal(with("base-url", "https://gw.example", "residency", "local", "auth-header", "x api key")).startsWith(P + "auth-header"));

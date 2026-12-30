@@ -435,6 +435,19 @@ class SearchRoutesLeakageTest {
                 assertEquals(MeaningLane.Route.UNFILTERED, MeaningLane.route(all));
                 assertEquals(WordsLane.Route.STOP, WordsLane.route(all));
                 assertFalse(MeaningLane.nearest(c, all, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK).isEmpty());
+                // S15: the unfiltered route reads the model's own HNSW index (on the vector cast to its size), not another index and a sort
+                MeaningLane.Sql sql = MeaningLane.statement(c, all, query, MODEL, MeaningLane.Route.UNFILTERED, MeaningLane.RERANK);
+                SearchDb.run(c, "SET LOCAL enable_seqscan = off");
+                StringBuilder plan = new StringBuilder();
+                try (java.sql.PreparedStatement ps = c.prepareStatement("EXPLAIN " + sql.text())) {
+                    MeaningLane.bind(c, ps, sql.args());
+                    try (java.sql.ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            plan.append(rs.getString(1)).append('\n');
+                        }
+                    }
+                }
+                assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_expr_idx\\d* .*"), plan.toString());
                 c.rollback();
             }
         }

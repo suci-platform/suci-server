@@ -175,14 +175,16 @@ class ChunkVectorsTest {
             store(c, card);
             PgVectors.finish(c, UUID.fromString(card), UUID.fromString(vol), PgVectors.model(c));
             run(c, "SET enable_seqscan = off");
-            String near = "SELECT chunk_id FROM chunk_index WHERE model_id = 'multilingual-e5-small' ORDER BY embedding <#> '" + unit(1) + "'::halfvec LIMIT 1";
+            String near = "SELECT chunk_id FROM chunk_index WHERE model_id = 'multilingual-e5-small' ORDER BY embedding::halfvec(384) <#> '" + unit(1)
+                    + "'::halfvec(384) LIMIT 1";
             StringBuilder plan = new StringBuilder();
             try (Statement st = c.createStatement(); var rs = st.executeQuery("EXPLAIN " + near)) {
                 while (rs.next()) {
                     plan.append(rs.getString(1)).append('\n');
                 }
             }
-            assertTrue(plan.toString().contains("embedding"), plan.toString());
+            // S15: the model's own index is on the vector cast to its size; the same cast in the query is what lets the planner use it
+            assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_expr_idx\\d* .*"), plan.toString());
             assertEquals("1", one(c, "SELECT ordinal FROM catalog_chunks WHERE chunk_id = (" + near + ")"));
         }
     }

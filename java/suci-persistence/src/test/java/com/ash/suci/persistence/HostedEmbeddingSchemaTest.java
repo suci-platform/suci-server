@@ -158,6 +158,27 @@ class HostedEmbeddingSchemaTest {
         }
     }
 
+    /** L1, L2: what a model row pins never changes, and the model in use is switched, never removed. */
+    @Test
+    void aModelIsNeverRepinnedAndTheModelInUseNeverRemoved() throws SQLException {
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            String where = " WHERE model_id = '" + E5 + "'";
+            for (String set : List.of("dimensions = 512", "sha256 = repeat('f', 64)", "kind = 'hosted'", "model_id = 'renamed'",
+                    "identity = '" + IDENTITY_512 + "'", "canary = '[]'")) {
+                String refused = state(c, "UPDATE embed_models SET " + set + where);
+                // a BEFORE row trigger runs before the table's checks, so each is refused by the pin, in its words
+                assertTrue(refused.startsWith("42501 ") && refused.contains("never changed in what it pins"), set + ": " + refused);
+            }
+            assertEquals("ok", state(c, "UPDATE embed_models SET licence = 'MIT (see suci-ml)', model_card_id = NULL" + where), "its card and licence may change");
+            assertEquals("42501", code(c, "DELETE FROM embed_model_in_use"));
+            assertEquals("42501", code(c, "TRUNCATE embed_model_in_use"));
+            assertEquals("ok", state(c, "UPDATE embed_model_in_use SET since = now()"), "changed, as a switch does");
+            assertEquals(E5, one(c, "SELECT embed_model_used()"));
+            c.rollback();
+        }
+    }
+
     @Test
     void eachModelHasItsOwnIndexOnTheVectorCastToItsSize() throws SQLException {
         try (Connection c = open()) {

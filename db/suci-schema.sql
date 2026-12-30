@@ -1228,6 +1228,17 @@ CREATE TABLE embed_models (
                                               ELSE FALSE END));
 -- one row for one model: the same file or identity under two names would make two sets of vectors that mean the same
 CREATE UNIQUE INDEX embed_models_sha ON embed_models (sha256);
+-- what a row pins never changes (its index, the vectors' size check and every vector stored under it depend on it); its card, licence and
+-- change may (CardApproveChange sets model_card_id)
+CREATE FUNCTION embed_models_pinned() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (NEW.model_id, NEW.kind, NEW.sha256, NEW.identity, NEW.canary, NEW.dimensions)
+     IS DISTINCT FROM (OLD.model_id, OLD.kind, OLD.sha256, OLD.identity, OLD.canary, OLD.dimensions) THEN
+    RAISE EXCEPTION 'suci: an embedding model is never changed in what it pins; add a new one' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER embed_models_pinned BEFORE UPDATE ON embed_models FOR EACH ROW EXECUTE FUNCTION embed_models_pinned();
 -- The model the owner approved for Release 1 (2026-12-21; its card and hashes are in suci-ml). The worker is asked for exactly this file.
 INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by)
   VALUES ('multilingual-e5-small', 'ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665', 384, 'MIT', 'owner');
@@ -1240,6 +1251,13 @@ CREATE TABLE embed_model_in_use (
   since          TIMESTAMPTZ NOT NULL DEFAULT now(),
   change_id      UUID REFERENCES admin_changes(change_id));
 INSERT INTO embed_model_in_use (model_id) VALUES ('multilingual-e5-small');
+-- the row is changed, never removed: without it no model is in use, every Edition looks due and the embedder cannot start
+CREATE FUNCTION embed_model_in_use_stays() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'suci: the embedding model in use is switched, never removed' USING ERRCODE = 'insufficient_privilege';
+END $$;
+CREATE TRIGGER embed_model_in_use_no_delete BEFORE DELETE ON embed_model_in_use FOR EACH ROW EXECUTE FUNCTION embed_model_in_use_stays();
+CREATE TRIGGER embed_model_in_use_no_truncate BEFORE TRUNCATE ON embed_model_in_use FOR EACH STATEMENT EXECUTE FUNCTION embed_model_in_use_stays();
 
 -- The one place that says which model is in use. Qualified rather than SET search_path, so a call stays cheap; a statement that compares it
 -- row by row writes (SELECT embed_model_used()), which PostgreSQL then evaluates once.
