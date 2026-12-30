@@ -12,8 +12,6 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-diff</artifactId><version>${project.version}</version></dependency>
     <!-- OutboxCursor over publication_log, ReaderSql, the pool, and the schema file for tests -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
-    <!-- the matcher keeps its position in a work_queue row's JSON, as the Shelf matcher does -->
-    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
     <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
   </dependencies>

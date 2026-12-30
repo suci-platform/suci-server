@@ -22,7 +22,7 @@ class RippleTypesTest {
     static final UUID DIFF = UUID.fromString("d1ff0000-0000-4000-8000-000000000001"), CARD = UUID.fromString("ca4d0000-0000-4000-8000-000000000001"),
             NODE = UUID.fromString("0de00000-0000-4000-8000-000000000001"), SHELF = UUID.fromString("5e1f0000-0000-4000-8000-000000000001");
     /** refs_only's string and key rules, as db/suci-schema.sql has them. */
-    static final Pattern STRING = Pattern.compile("[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9_]{0,31}"),
+    static final Pattern STRING = Pattern.compile("[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|NUMBERS|TRIPLES|TEXT|ADDED|REMOVED|CHANGED|MOVED|CONTENT|EXTRACTOR"),
             KEY = Pattern.compile("[a-z][a-zA-Z0-9]{0,31}");
 
     @Test

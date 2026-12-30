@@ -25,7 +25,8 @@ public interface SemanticDiff {
     String algo();
 
     /**
-     * The diff of side a (the earlier Edition, when the caller asks in order) to side b. Answers {@link DiffResult#tooLarge()} past
+     * The diff of side a (the earlier Edition: a stored diff always names it first, and the other order is its {@link DiffItem#mirror()
+     * mirror}, made at read time) to side b. Answers {@link DiffResult#tooLarge()} past
      * {@link Caps#MAX_PASSAGES} passages on either side. Holds nothing of either side after it returns.
      */
     DiffResult diff(Side a, Side b, Terms terms);

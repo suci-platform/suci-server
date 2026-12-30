@@ -8,12 +8,14 @@ import java.util.UUID;
 
 /**
  * One dependent of a changed Edition (one hop, current Editions only): the document that depends, how, and the references behind it. An edge
- * becomes a task only if it counts ({@link Boundary}); one that does not is never stored, written to an audit line or shown, only counted.
+ * becomes a task only if it counts ({@link Boundary}); one that does not is never stored, written to an audit line or shown, only counted. A pin
+ * task has no assignee: it is for the Shelf's editors, worked out at read time through its Shelf.
  *
  * @param kind      how it depends
  * @param node      the dependent document (a Volume); for a pin, the pinned Volume
  * @param shelf     for a pin, the Shelf that pins; otherwise null
- * @param card      the dependent's current Edition the references are in; for a pin, the pinned (previous) Edition
+ * @param card      the dependent's current Edition the references are in ({@code tasks.dependent_card}, which a shred of it empties); for a
+ *                  pin, the pinned (previous) Edition
  * @param items     the diff items behind it
  * @param facts     for a quote, the dependent's facts that quote the old value
  * @param quads     for a citation, the dependent's statements that cite

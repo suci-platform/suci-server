@@ -11,7 +11,8 @@ import java.util.UUID;
 /**
  * A task's references ({@code tasks.detail}): the diff, the diff items behind the task, and the dependent's own facts or statements. Ids,
  * ordinals and section names only, as the schema's refs_only check requires; the task's text is made at read time from these, for the reader
- * then. Its JSON is canonical (keys sorted, lists in order), so the same references always give the same text.
+ * then. Its JSON is canonical (keys sorted, lists in order), so the same references always give the same text. The facts are in Java's
+ * {@code UUID} order, which is not PostgreSQL's {@code uuid} order: never compare it with an {@code ORDER BY}.
  *
  * @param diff the diff the items are in, or null once a shred took it away
  */

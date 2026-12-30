@@ -953,21 +953,6 @@ CREATE TRIGGER search_off_deletes AFTER INSERT ON search_off FOR EACH ROW EXECUT
 -- Edition leaves with the commit that hides it. What changes by the clock alone is bounded by window_to: a query must ask for
 -- (window_to IS NULL OR window_to > now()), and chunk_index_sweep then brings the document up to date. The Library Card is applied by the
 -- query, and it confirms its hits against the publication rule as every reader query does. 16 fixed partitions, so no DDL at run time.
--- (S16, GIN-first words for carved scopes, S16 contract §7) A passage's terms keyed by scope: each term once for each of the row's scope keys,
--- with its language group, as '<group>/<key>/<term>' (en/9c1d...-.../ledger). The keyword index over these (chunk_index_scope_terms) keeps one
--- posting list per language, scope key and term, so a carved reader's scan, given its cover's keys and its terms, reads the postings of its own
--- Libraries, Wings, shelves and Volumes only: its cost follows what it may read, never the term's matches elsewhere in the partition (the S12
--- GIN-first index kept one list per term, which is why it failed its timing gate; LIMITS.md). Exact terms only, no prefixes. The group is
--- lang_group's rule, repeated here because a generated column cannot read another. A row's entries are about four times its terms (fewer when
--- the Wing or the shelf is the Library): the size and the cost of a write are recorded in LIMITS.md by the s16-ginfirst lane.
-CREATE FUNCTION chunk_scope_terms(lang TEXT, lex TSVECTOR, library UUID, wing UUID, shelf UUID, volume UUID) RETURNS TEXT[]
-  LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT coalesce(array_agg(DISTINCT g.grp || '/' || k::text || '/' || t), '{}')
-    FROM (SELECT CASE WHEN lang IN ('en', 'fr', 'de') THEN lang ELSE 'und' END AS grp) g,
-         unnest(ARRAY[library, wing, shelf, volume]) k, unnest(tsvector_to_array(lex)) t
-   WHERE k IS NOT NULL
-$$;
-
 CREATE TABLE chunk_index (
   chunk_id       BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,   -- a shred deletes the passage, and this with it
   library_id     UUID NOT NULL,
@@ -989,16 +974,11 @@ CREATE TABLE chunk_index (
   -- (S12) the row's scope keys as one array, so the keyword index tests a carved scope in the same scan as the terms (GIN-first words):
   -- the index intersects them itself and only rows in scope reach the table
   scope_keys     UUID[] NOT NULL GENERATED ALWAYS AS (ARRAY[library_id, wing_node_id, shelf_node_id, volume_node_id]) STORED,
-  -- (S16) the terms keyed by scope (chunk_scope_terms), for the GIN-first route; rewritten with the row when a move changes its keys
-  scope_terms    TEXT[] NOT NULL GENERATED ALWAYS AS (chunk_scope_terms(lang, lex, library_id, wing_node_id, shelf_node_id, volume_node_id)) STORED,
   PRIMARY KEY (chunk_id, library_id)) PARTITION BY HASH (library_id);
 CREATE INDEX chunk_index_volume ON chunk_index (volume_node_id);
 -- fastupdate off (S12): no pending list, which every scan reads whole, so a carved reader's GIN-first scan would take longer for
 -- passages written lately anywhere in the partition, hidden ones included; each write updates the index at once instead
 CREATE INDEX chunk_index_lex ON chunk_index USING GIN (lang_group, lex_terms, scope_keys) WITH (fastupdate = off);
--- (S16) GIN-first words: one posting list per language, scope key and term (chunk_scope_terms), read as scope_terms && the cover's keys times
--- the query's terms. No pending list, for the reason above. Built and off until suci.search.words-gin-first passes its timing probes CLEAN.
-CREATE INDEX chunk_index_scope_terms ON chunk_index USING GIN (scope_terms) WITH (fastupdate = off);
 DO $$ BEGIN
   FOR i IN 0..15 LOOP
     EXECUTE format('CREATE TABLE chunk_index_p%s PARTITION OF chunk_index FOR VALUES WITH (MODULUS 16, REMAINDER %s)', lpad(i::text, 2, '0'), i);
@@ -2340,13 +2320,17 @@ CREATE INDEX room_visits_recent ON room_visits (principal, last_at DESC, shelf_i
 -- publication_log after the publish, never inside it, reaches direct dependents only (owner decision 6), and makes no task across a read
 -- boundary: an edge whose dependent's owner cannot read the changed Edition is not stored at all, and only its count is kept (ruling 2).
 
--- Whether a JSON value holds references only (tasks.detail): every string is a SHA-256 (64 hex), a UUID or an upper-case name (ADDED,
--- NUMBERS), every key is a short camelCase name, and numbers (ordinals, tiers, term ids), booleans and nulls are what else it may hold. A
--- guard, not the proof: leakage v10 searches every row for passage text, values and labels.
+-- Whether a JSON value holds references only (tasks.detail): every string is a SHA-256 (64 hex), a UUID or one of the diff's section, kind
+-- and cause names; every number is whole (ordinals, tiers, term ids, which may be negative); every key is a short camelCase name; booleans and
+-- nulls are what else it may hold. No fraction (a fact's value) and no free word (a currency, a ticker, a label). A guard, not the proof:
+-- leakage v10 searches every row for passage text, values and labels.
 CREATE FUNCTION refs_only(j JSONB) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT NOT EXISTS (SELECT 1 FROM jsonb_path_query(j, 'strict $.**') v
      WHERE (jsonb_typeof(v) = 'string'
-            AND (v #>> '{}') !~ '^([0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9_]{0,31})$')
+            AND (v #>> '{}') !~ '^([0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+            AND (v #>> '{}') NOT IN ('NUMBERS','TRIPLES','TEXT','ADDED','REMOVED','CHANGED','MOVED','CONTENT','EXTRACTOR'))
+        OR (jsonb_typeof(v) = 'number'
+            AND CASE WHEN jsonb_typeof(v) = 'number' THEN (v #>> '{}')::numeric <> trunc((v #>> '{}')::numeric) ELSE FALSE END)
         OR (jsonb_typeof(v) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(v) = 'object' THEN v ELSE '{}' END) k
                                                     WHERE k !~ '^[a-z][a-zA-Z0-9]{0,31}$')))
 $$;
@@ -2363,9 +2347,19 @@ CREATE FUNCTION diff_counts_only(c JSONB) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE
                                ELSE (k.value)::numeric < 0 OR (k.value)::numeric <> trunc((k.value)::numeric) END))
 $$;
 
--- A diff of two Editions of one Volume, either way round, by one algorithm: semantic-diff-1 is pure Java with no model and no setting that
--- changes its result, so a pair gives the same diff_sha256 on every run and every node; a changed algorithm is a new name, and old rows are
--- worked out again on demand under it. state: PENDING (a diff.compute job makes it), DONE (items written; diff_sha256 and counts set), FAILED
+-- Whether any of these cards has been shredded: its key DESTROYED (the key row held FOR SHARE, so a shred waits for the caller's transaction
+-- or the caller sees it), or a SHREDDED event. A diff or ripple job that read an Edition before its shred must not write its hashes after
+-- ripple_forget has run: edition_diffs_check and tasks_check refuse then (S16 review L1).
+CREATE FUNCTION cards_shredded(cards UUID[]) RETURNS BOOLEAN LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  PERFORM 1 FROM edition_keys k JOIN catalog_cards c ON c.key_id = k.key_id WHERE c.card_id = ANY (cards) ORDER BY k.key_id FOR SHARE OF k;
+  RETURN EXISTS (SELECT 1 FROM edition_keys k JOIN catalog_cards c ON c.key_id = k.key_id WHERE c.card_id = ANY (cards) AND k.state = 'DESTROYED')
+      OR EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = ANY (cards) AND e.kind = 'SHREDDED');
+END $$;
+
+-- A diff of two Editions of one Volume, the earlier first (the diff the other way round is its mirror, made at read time), by one algorithm:
+-- semantic-diff-1 is pure Java with no model and no setting that changes its result, so a pair gives the same diff_sha256 on every run and
+-- every node; a changed algorithm is a new name, and old rows are worked out again on demand under it. state: PENDING (a diff.compute job makes it), DONE (items written; diff_sha256 and counts set), FAILED
 -- (the job's error says why), TOO_LARGE (over 100,000 passages an Edition: no items, one sentence). coarse: past a cap (20,000 passages an
 -- Edition, 2,000 changed passage pairs with word marks, 100,000 blank-node labelling steps a graph) the text is compared by passage only, or a
 -- graph's blank-node parts are reported as replaced. ontologies_differ: the two Editions were validated against different ontology versions,
@@ -2399,6 +2393,12 @@ BEGIN
     IF (SELECT count(*) FROM catalog_cards c WHERE c.card_id IN (NEW.card_a, NEW.card_b) AND c.volume_node_id = NEW.volume_node_id) <> 2 THEN
       RAISE EXCEPTION 'suci: a diff compares two Editions of its own Volume' USING ERRCODE = 'check_violation';
     END IF;
+    IF (SELECT a.version_num FROM catalog_cards a WHERE a.card_id = NEW.card_a) > (SELECT b.version_num FROM catalog_cards b WHERE b.card_id = NEW.card_b) THEN
+      RAISE EXCEPTION 'suci: a diff names the earlier Edition first' USING ERRCODE = 'check_violation';
+    END IF;
+    IF cards_shredded(ARRAY[NEW.card_a, NEW.card_b]) THEN
+      RAISE EXCEPTION 'suci: a shredded Edition is never compared' USING ERRCODE = 'insufficient_privilege';
+    END IF;
     RETURN NEW;
   END IF;
   IF (NEW.diff_id, NEW.volume_node_id, NEW.card_a, NEW.card_b, NEW.algo, NEW.requested_at)
@@ -2407,6 +2407,9 @@ BEGIN
   END IF;
   IF OLD.state IN ('DONE','TOO_LARGE') THEN
     RAISE EXCEPTION 'suci: a finished diff never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.state = 'DONE' AND cards_shredded(ARRAY[NEW.card_a, NEW.card_b]) THEN
+    RAISE EXCEPTION 'suci: a shredded Edition is never compared' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
 END $$;
@@ -2468,7 +2471,7 @@ CREATE TABLE volume_owners (
   principal_id  TEXT REFERENCES principals(principal_id),
   group_id      TEXT REFERENCES principals(principal_id),
   set_by        TEXT NOT NULL REFERENCES principals(principal_id),
-  change_id     UUID NOT NULL,
+  change_id     UUID NOT NULL,                       -- the id of the volume.owner.set audit line; no admin_changes row (no maker-checker)
   valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
   tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
   PRIMARY KEY (node_id, tx_from),
@@ -2542,13 +2545,15 @@ CREATE TRIGGER ripple_runs_no_truncate BEFORE TRUNCATE ON ripple_runs FOR EACH S
 -- Tasks: work about one document (node_id, a Volume), for its owner (assignee_principal or assignee_group, from volume_owners) or, with no
 -- owner, for whoever holds a permission there (by_permission: content.curate). General, so S17's workflow adds kinds, not a table; S16 owns
 -- the ripple kinds: ripple.quote (the document quotes a fact the source changed or removed), ripple.citation (its graph cites the source, or an
--- entity the new Edition no longer states), ripple.pin (a Shelf, shelf_id, pins the source's previous Edition; node_id is the pinned Volume and
--- the assignee the Shelf's owner). A ripple task names its run, the source Volume and Edition, and in detail the references behind it (diff
--- items, the dependent's fact keys or quads): refs_only, never text. One open task per document, source Volume, kind and Shelf: a later
+-- entity the new Edition no longer states), ripple.pin (a Shelf, shelf_id, pins the source's previous Edition; node_id is the pinned Volume).
+-- A pin task has no assignee: it is for the Shelf's editors, worked out at read time through shelf_id (no fan-out rows). A ripple task names
+-- its run, the source Volume and Edition (source_card, the run's card), the dependent Edition its references are in (dependent_card; for a pin,
+-- the pinned Edition), and in detail the references behind it (diff items, the dependent's fact keys or quads): refs_only, never text. One open task per document, source Volume, kind and Shelf: a later
 -- ripple replaces its references. Who may see a task is decided at read time, from the reader's scope now (ruling 5), and its text is made
 -- then from the references. DONE and DISMISSED take one sentence of note from the person closing it (closed_why PERSON), sealed: note_enc is
--- AES-256-GCM under the task's own data key, bound to task_id, and key_enc that key wrapped by a key ring's master key. A shred of the source's
--- card (or of the Edition its run came from) empties detail and the note and dismisses an open task (closed_why SHREDDED); the row stays.
+-- AES-256-GCM under the task's own data key, bound to task_id, and key_enc that key wrapped by a key ring's master key. A shred of the source
+-- card, of either card of its run, or of the dependent Edition empties detail and the note and dismisses an open task (closed_why SHREDDED);
+-- the row stays.
 CREATE TABLE tasks (
   task_id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   kind                TEXT NOT NULL CONSTRAINT tasks_kind CHECK (kind IN ('ripple.quote','ripple.citation','ripple.pin')),
@@ -2561,6 +2566,7 @@ CREATE TABLE tasks (
   state               TEXT NOT NULL DEFAULT 'OPEN' CHECK (state IN ('OPEN','DONE','DISMISSED')),
   source_run          UUID REFERENCES ripple_runs(run_id),
   source_card         UUID REFERENCES catalog_cards(card_id),
+  dependent_card      UUID REFERENCES catalog_cards(card_id),
   detail              JSONB CONSTRAINT tasks_detail CHECK (detail IS NULL OR (jsonb_typeof(detail) = 'object' AND refs_only(detail))),
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
   replaced_at         TIMESTAMPTZ,                     -- when a later ripple last replaced its references
@@ -2570,9 +2576,10 @@ CREATE TABLE tasks (
   note_enc            BYTEA,
   key_enc             BYTEA,
   shredded_at         TIMESTAMPTZ,
-  CONSTRAINT tasks_assignee CHECK (num_nonnulls(assignee_principal, assignee_group, by_permission) = 1),
+  CONSTRAINT tasks_assignee CHECK ((kind = 'ripple.pin' AND num_nonnulls(assignee_principal, assignee_group, by_permission) = 0)
+                                   OR (kind <> 'ripple.pin' AND num_nonnulls(assignee_principal, assignee_group, by_permission) = 1)),
   CONSTRAINT tasks_ripple CHECK (kind NOT LIKE 'ripple.%' OR (source_volume IS NOT NULL AND source_run IS NOT NULL AND source_card IS NOT NULL
-                                 AND (detail IS NOT NULL OR shredded_at IS NOT NULL))),
+                                 AND dependent_card IS NOT NULL AND (detail IS NOT NULL OR shredded_at IS NOT NULL))),
   CONSTRAINT tasks_pin CHECK ((kind = 'ripple.pin') = (shelf_id IS NOT NULL)),
   CONSTRAINT tasks_open CHECK ((state = 'OPEN') = (closed_at IS NULL) AND (closed_at IS NULL) = (closed_why IS NULL)),
   CONSTRAINT tasks_closed_by CHECK ((closed_why IS NOT DISTINCT FROM 'PERSON') = (closed_by IS NOT NULL)),
@@ -2587,10 +2594,14 @@ CREATE INDEX tasks_node ON tasks (node_id, state);
 CREATE INDEX tasks_source_volume ON tasks (source_volume, state) WHERE source_volume IS NOT NULL;   -- the Edition page's affected documents
 CREATE INDEX tasks_source_card ON tasks (source_card) WHERE source_card IS NOT NULL;                -- for a shred
 CREATE INDEX tasks_source_run ON tasks (source_run) WHERE source_run IS NOT NULL;
+CREATE INDEX tasks_dependent_card ON tasks (dependent_card) WHERE dependent_card IS NOT NULL;          -- for a shred
+CREATE INDEX tasks_shelf ON tasks (shelf_id, state) WHERE shelf_id IS NOT NULL;                       -- a pin task, read through its Shelf
 
 -- What may change of a task. Never deleted. What it is about (its document, kind, source Volume, Shelf, creation) never changes. An open task
 -- may have its references and assignee replaced by a later ripple, be closed once, or be emptied by a shred. A closed task never changes
 -- again, except that a shred empties its detail and note. A task's assignee is a person or a group, never an agent (an agent owns no task).
+-- A ripple task's source card is its run's card. References are never written about a shredded Edition (cards_shredded, S16 review L1): a
+-- job that read one before its shred cannot write after ripple_forget has run.
 CREATE FUNCTION tasks_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE
   emptied CONSTANT TEXT[] := ARRAY['detail','note_enc','key_enc','shredded_at'];
@@ -2621,6 +2632,16 @@ BEGIN
   IF (NEW.assignee_principal IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.assignee_principal AND p.kind = 'USER'))
      OR (NEW.assignee_group IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.assignee_group AND p.kind = 'GROUP')) THEN
     RAISE EXCEPTION 'suci: a task belongs to a person or a group' USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' OR (NEW.source_run, NEW.source_card, NEW.dependent_card, NEW.detail)
+                          IS DISTINCT FROM (OLD.source_run, OLD.source_card, OLD.dependent_card, OLD.detail) THEN
+    IF NEW.source_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ripple_runs r WHERE r.run_id = NEW.source_run AND r.card_id = NEW.source_card) THEN
+      RAISE EXCEPTION 'suci: a ripple task''s source is its run''s Edition' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.detail IS NOT NULL AND cards_shredded(ARRAY(SELECT x FROM unnest(ARRAY[NEW.source_card, NEW.dependent_card,
+                                    (SELECT r.previous_card_id FROM ripple_runs r WHERE r.run_id = NEW.source_run)]) x WHERE x IS NOT NULL)) THEN
+      RAISE EXCEPTION 'suci: a task never refers to a shredded Edition' USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -2663,8 +2684,9 @@ BEGIN
 END $$;
 
 -- The shred rule (S16 §0): for these cards, deletes every diff either is in (its items with it; a run keeps its ids and loses its diff), the
--- notices of every run from or to them, and empties the detail and note of every task whose source card is one of them or whose run came from
--- one (chunk_sha256 of shredded text is a fingerprint of it, and a task's references point into the diff); an open one is dismissed, with one
+-- notices of every run from or to them, and empties the detail and note of every task whose source card, either card of whose run, or whose
+-- dependent Edition is one of them (chunk_sha256 of shredded text is a fingerprint of it, a term id is a hash of its term, and a task's
+-- references point into the diff and the dependent Edition); an open one is dismissed, with one
 -- sentence made at read time from closed_why. Returns how many rows it changed. Called by PgEditionKeys.eraseDerived, in the shred's own
 -- transaction.
 CREATE FUNCTION ripple_forget(cards UUID[]) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
@@ -2679,7 +2701,8 @@ BEGIN
          state = CASE WHEN t.state = 'OPEN' THEN 'DISMISSED' ELSE t.state END,
          closed_at = coalesce(t.closed_at, now()), closed_why = coalesce(t.closed_why, 'SHREDDED')
    WHERE t.shredded_at IS NULL
-     AND (t.source_card = ANY (cards) OR t.source_run IN (SELECT r.run_id FROM ripple_runs r WHERE r.previous_card_id = ANY (cards)));
+     AND (t.source_card = ANY (cards) OR t.dependent_card = ANY (cards)
+          OR t.source_run IN (SELECT r.run_id FROM ripple_runs r WHERE r.card_id = ANY (cards) OR r.previous_card_id = ANY (cards)));
   GET DIAGNOSTICS n = ROW_COUNT;
   total := total + n;
   PERFORM shred_vacuum_ask('tasks', n);

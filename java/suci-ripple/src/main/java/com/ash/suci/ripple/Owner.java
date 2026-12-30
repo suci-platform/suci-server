@@ -5,7 +5,8 @@ import java.util.Objects;
 
 /**
  * Who a document's tasks belong to (owner decision 2): the person or group named in {@code volume_owners}, or, with none, whoever holds
- * {@code content.curate} at the Volume. An agent is never an owner. Owning grants nothing: who sees a task is decided at read time.
+ * {@code content.curate} at the Volume. An agent is never an owner. Owning grants nothing: who sees a task is decided at read time. A pin task
+ * has no owner here: it is for its Shelf's editors.
  */
 public sealed interface Owner permits Owner.Person, Owner.Group, Owner.Curators {
 

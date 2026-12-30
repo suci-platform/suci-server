@@ -23,8 +23,8 @@ import org.junit.jupiter.api.Test;
  * a value or a label, and the references of each section's shape); a finished diff never changes; a Volume names at most one owner, a person or
  * a group; a ripple runs once per Edition, from an earlier Edition of its Volume, and a finished run never changes; tasks are about documents,
  * belong to people or groups, hold references only, are closed once with a sealed note, and are never deleted; a notice is seen once; a shred
- * takes the card's diffs and notices and empties its tasks; the permissions edition.compare, task.work and ripple.oversee; and the S16 GIN-first
- * keys (terms keyed by scope).
+ * takes the card's diffs and notices and empties its tasks, and nothing refers to a shredded Edition afterwards; the permissions
+ * edition.compare, task.work and ripple.oversee.
  */
 class DiffRippleSchemaTest {
 
@@ -118,7 +118,7 @@ class DiffRippleSchemaTest {
             assertEquals("23514", state(item + "'TEXT', 90, 'ADDED', NULL, NULL, NULL, NULL, NULL, 0, " + text + ", NULL)"), "a hash, never text: " + text);
         }
         String insert = "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, diff_sha256, counts, computed_at) VALUES ('" + nodeV + "', '"
-                + V2 + "', '" + V1 + "', 'counts-only', 'DONE', '" + H1 + "', ";
+                + V1 + "', '" + V2 + "', 'counts-only', 'DONE', '" + H1 + "', ";
         for (String counts : List.of("'{\"NUMBERS\":{\"CHANGED\":\"VaR 12m\"}}'", "'{\"NUMBERS\":{\"VaR\":1}}'", "'{\"Limits\":{\"ADDED\":1}}'",
                 "'{\"TEXT\":{\"ADDED\":-1}}'", "'{\"TEXT\":{\"ADDED\":1.5}}'", "'[1]'", "'{\"TEXT\":3}'")) {
             assertEquals("23514", state(insert + counts + ", now())"), "counts are numbers only: " + counts);
@@ -161,17 +161,17 @@ class DiffRippleSchemaTest {
         assertEquals("23514", state(insert + "'" + V1 + "', '" + V1 + "', 'pair-test')"), "one Edition twice");
         assertEquals("23505", state(insert + "'" + V1 + "', '" + V2 + "', 'semantic-diff-1')"), "one diff per pair and algorithm");
         assertEquals("23514", state(insert + "'" + V1 + "', '" + V2 + "', 'Semantic Diff')"), "an algorithm is a name");
-        inRollback(insert + "'" + V2 + "', '" + V1 + "', 'semantic-diff-1')");      // either way round
-        assertEquals("23514", state("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, computed_at) VALUES ('" + nodeV + "', '" + V2
-                + "', '" + V1 + "', 'done-test', 'DONE', now())"), "DONE has its hash and counts");
-        assertEquals("23514", state("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, coarse) VALUES ('" + nodeV + "', '" + V2 + "', '" + V1
+        assertEquals("23514", state(insert + "'" + V2 + "', '" + V1 + "', 'later-first')"), "the earlier Edition first; the other way is its mirror");
+        assertEquals("23514", state("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, computed_at) VALUES ('" + nodeV + "', '" + V1
+                + "', '" + V2 + "', 'done-test', 'DONE', now())"), "DONE has its hash and counts");
+        assertEquals("23514", state("INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, coarse) VALUES ('" + nodeV + "', '" + V1 + "', '" + V2
                 + "', 'coarse-test', true)"), "only a finished diff is coarse");
         String where = " WHERE diff_id = '" + diffV + "'";
         assertEquals("42501", state("UPDATE edition_diffs SET coarse = true" + where), "a finished diff never changes");
         assertEquals("42501", state("UPDATE edition_diffs SET card_b = '" + W1 + "'" + where));
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
-            st.execute(insert + "'" + V2 + "', '" + V1 + "', 'retry-test')");
+            st.execute(insert + "'" + V1 + "', '" + V2 + "', 'retry-test')");
             st.execute("UPDATE edition_diffs SET state = 'FAILED', computed_at = now() WHERE algo = 'retry-test'");
             st.execute("UPDATE edition_diffs SET state = 'PENDING', computed_at = NULL WHERE algo = 'retry-test'");     // tried again
             st.execute("UPDATE edition_diffs SET state = 'DONE', computed_at = now(), diff_sha256 = '" + H2 + "', counts = '" + COUNTS + "' WHERE algo = 'retry-test'");
@@ -204,10 +204,15 @@ class DiffRippleSchemaTest {
         assertEquals("23514", state(insert + "'" + V1 + "', '" + V2 + "', 1)"), "from an earlier Edition");
         assertEquals("23514", state(insert + "'" + Y2 + "', '" + V1 + "', 1)"), "of the same Volume");
         assertEquals("23505", state(insert + "'" + V2 + "', '" + V1 + "', 2)"), "one run per Edition");
-        String backwards = doneDiff(V2, V1, "backwards");
-        assertEquals("23514", state("INSERT INTO ripple_runs (card_id, previous_card_id, diff_id, log_position) VALUES ('" + Y2 + "', '" + Y1 + "', '" + backwards
+        assertEquals("23514", state("INSERT INTO ripple_runs (card_id, previous_card_id, diff_id, log_position) VALUES ('" + Y2 + "', '" + Y1 + "', '" + diffV
                 + "', 1)"), "its diff is its own pair's");
-        assertEquals("42501", state("UPDATE ripple_runs SET diff_id = '" + backwards + "' WHERE run_id = '" + run + "'"), "a finished run's diff is never replaced");
+        try (Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(false);
+            String other = strings(c, "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo) VALUES ('" + nodeY + "', '" + Y1 + "', '" + Y2
+                    + "', 'other-pair') RETURNING diff_id").getFirst();
+            assertEquals("42501", state(c, "UPDATE ripple_runs SET diff_id = '" + other + "' WHERE run_id = '" + run + "'"), "a finished run's diff is never replaced");
+            c.rollback();
+        }
         assertEquals("23514", state("INSERT INTO ripple_runs (card_id, previous_card_id, log_position, state, started_at, withheld) VALUES ('" + Y2 + "', '" + Y1
                 + "', 1, 'RUNNING', now(), 3)"), "only a finished run has counted what it withheld");
         String where = " WHERE run_id = '" + run + "'";
@@ -220,31 +225,39 @@ class DiffRippleSchemaTest {
     @Test
     void aTaskIsAboutADocumentForAPersonOrAGroupWithReferencesOnly() throws SQLException {
         String insert = "INSERT INTO tasks (kind, node_id, source_volume, shelf_id, assignee_principal, assignee_group, by_permission, source_run, source_card, "
-                + "detail) VALUES (";
-        String tail = ", '" + run + "', '" + V2 + "', '" + detail(diffV) + "')";
+                + "dependent_card, detail) VALUES (";
+        String tail = ", '" + run + "', '" + V2 + "', '" + W1 + "', '" + detail(diffV) + "')";
         inRollback(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL" + tail);
         inRollback(insert + "'ripple.citation', '" + nodeW + "', '" + nodeV + "', NULL, NULL, 'team', NULL" + tail);
         inRollback(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, NULL, NULL, 'content.curate'" + tail);
-        inRollback(insert + "'ripple.pin', '" + nodeV + "', '" + nodeV + "', '" + SHELF + "', 'u1', NULL, NULL" + tail);
+        inRollback(insert + "'ripple.pin', '" + nodeV + "', '" + nodeV + "', '" + SHELF + "', NULL, NULL, NULL" + tail);
+        assertEquals("23514", state(insert + "'ripple.pin', '" + nodeV + "', '" + nodeV + "', '" + SHELF + "', 'u1', NULL, NULL" + tail),
+                "a pin task has no assignee: it is read through its Shelf's editors");
+        assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, NULL, NULL, NULL" + tail), "another task has one");
+        assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V1 + "', '" + W1
+                + "', '" + detail(diffV) + "')"), "its source is its run's Edition");
+        assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V2 + "', NULL, '"
+                + detail(diffV) + "')"), "it names the dependent Edition");
         assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'bot', NULL, NULL" + tail), "an agent owns no task");
         assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'svc', NULL, NULL" + tail));
         assertEquals("23514", state(insert + "'ripple.quote', '" + stack + "', '" + nodeV + "', NULL, 'u1', NULL, NULL" + tail), "a task is about a document");
         assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', 'team', NULL" + tail), "one assignee");
-        assertEquals("23514", state(insert + "'ripple.pin', '" + nodeV + "', '" + nodeV + "', NULL, 'u1', NULL, NULL" + tail), "a pin names its Shelf");
+        assertEquals("23514", state(insert + "'ripple.pin', '" + nodeV + "', '" + nodeV + "', NULL, NULL, NULL, NULL" + tail), "a pin names its Shelf");
         assertEquals("23514", state(insert + "'review', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL" + tail), "S16 owns the ripple kinds only");
-        assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V2 + "', NULL)"),
+        assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V2 + "', '" + W1 + "', NULL)"),
                 "a ripple task has its references");
         for (String text : List.of("{\"value\":\"EUR 12m\"}", "{\"label\":\"Value at Risk\"}", "{\"VaR limit\":1}", "{\"items\":[{\"text\":\"the limit is\"}]}",
-                "{\"concept\":\"urn:concept:var\"}", "[1,2]")) {
-            assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V2 + "', '"
-                    + text + "')"), "references only: " + text);
+                "{\"concept\":\"urn:concept:var\"}", "[1,2]", "{\"ordinal\":12.5}", "{\"ccy\":\"EUR\"}",
+                "{\"rule\":\"BASEL_III\"}")) {
+            assertEquals("23514", state(insert + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', NULL, 'u1', NULL, NULL, '" + run + "', '" + V2 + "', '" + W1
+                    + "', '" + text + "')"), "references only: " + text);
         }
     }
 
     @Test
     void oneOpenTaskPerDocumentSourceAndKindIsReplacedThenClosedOnceAndNeverDeleted() throws SQLException {
-        String insert = "INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, detail) VALUES ('ripple.quote', '" + nodeW
-                + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + detail(diffV) + "') RETURNING task_id";
+        String insert = "INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, dependent_card, detail) VALUES ("
+                + "'ripple.quote', '" + nodeW + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + W1 + "', '" + detail(diffV) + "') RETURNING task_id";
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             String id = strings(c, insert).getFirst();
@@ -289,13 +302,16 @@ class DiffRippleSchemaTest {
         String diffY = doneDiff(Y1, Y2, "semantic-diff-1");
         exec("INSERT INTO edition_diff_items (diff_id, section, ordinal, kind, a_ordinal, a_sha256) VALUES ('" + diffY + "', 'TEXT', 0, 'REMOVED', 0, '" + H3 + "')");
         String runY = doneRun(Y2, Y1, diffY);
-        String open = strings("INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, detail) VALUES ('ripple.quote', '"
-                + nodeZ + "', '" + nodeY + "', 'u1', '" + runY + "', '" + Y2 + "', '" + detail(diffY) + "') RETURNING task_id").getFirst();
-        String closed = strings("INSERT INTO tasks (kind, node_id, source_volume, assignee_group, source_run, source_card, detail, state, closed_at, closed_why, "
-                + "closed_by, note_enc, key_enc) VALUES ('ripple.citation', '" + nodeZ + "', '" + nodeY + "', 'team', '" + runY + "', '" + Y2 + "', '" + detail(diffY)
-                + "', 'DONE', now(), 'PERSON', 'u2', '\\x01', '\\x02') RETURNING task_id").getFirst();
-        String other = strings("INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, detail) VALUES ('ripple.citation', '"
-                + nodeW + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + detail(diffV) + "') RETURNING task_id").getFirst();
+        String cols = "INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, dependent_card, detail) VALUES (";
+        String open = strings(cols + "'ripple.quote', '" + nodeZ + "', '" + nodeY + "', 'u1', '" + runY + "', '" + Y2 + "', '" + Z1 + "', '" + detail(diffY)
+                + "') RETURNING task_id").getFirst();
+        String closed = strings("INSERT INTO tasks (kind, node_id, source_volume, assignee_group, source_run, source_card, dependent_card, detail, state, closed_at, "
+                + "closed_why, closed_by, note_enc, key_enc) VALUES ('ripple.citation', '" + nodeZ + "', '" + nodeY + "', 'team', '" + runY + "', '" + Y2 + "', '" + Z1
+                + "', '" + detail(diffY) + "', 'DONE', now(), 'PERSON', 'u2', '\\x01', '\\x02') RETURNING task_id").getFirst();
+        String dependent = strings(cols + "'ripple.quote', '" + nodeY + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + Y2 + "', '" + detail(diffV)
+                + "') RETURNING task_id").getFirst();
+        String other = strings(cols + "'ripple.citation', '" + nodeW + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + W1 + "', '" + detail(diffV)
+                + "') RETURNING task_id").getFirst();
         String answer = answer("shred-notice"), kept = answer("kept-notice");
         exec("INSERT INTO answer_notices (answer_id, run_id) VALUES ('" + answer + "', '" + runY + "'), ('" + kept + "', '" + run + "')");
         String vacuums = "SELECT count(*) FROM work_queue WHERE kind = 'shred-vacuum' AND state = 'READY' AND payload->>'table' = ";
@@ -313,6 +329,8 @@ class DiffRippleSchemaTest {
         assertEquals(List.of("DONE|PERSON|t|t|t"), strings("SELECT state || '|' || closed_why || '|' || (detail IS NULL)::text::char || '|' "
                 + "|| (note_enc IS NULL AND key_enc IS NULL)::text::char || '|' || (shredded_at IS NOT NULL)::text::char FROM tasks WHERE task_id = '" + closed + "'"),
                 "a closed task keeps how it closed and loses its references and note");
+        assertEquals(List.of("DISMISSED|SHREDDED|t"), strings("SELECT state || '|' || closed_why || '|' || (detail IS NULL)::text::char FROM tasks WHERE task_id = '"
+                + dependent + "'"), "a task whose references are in the shredded Edition, as the dependent, is emptied too (Fable B2)");
         assertEquals(List.of("0"), strings("SELECT count(*) FROM answer_notices WHERE run_id = '" + runY + "'"), "its notices are gone");
         assertEquals(List.of("1"), strings("SELECT count(*) FROM answer_notices WHERE answer_id = '" + kept + "'"), "another Edition's notice stays");
         assertEquals(List.of("OPEN|f"), strings("SELECT state || '|' || (detail IS NULL)::text::char FROM tasks WHERE task_id = '" + other + "'"),
@@ -331,22 +349,21 @@ class DiffRippleSchemaTest {
         assertEquals(List.of("0"), strings(vacuums + "'tasks'"), "a second erase changes nothing");
     }
 
-    /** S16 §7, through the foundation: each term keyed by each scope key and its language group, one GIN posting list each, no pending list. */
+    /** S16 review L1: a job that read an Edition before its shred cannot write its diff or a task's references after it. */
     @Test
-    void theGinFirstKeysAreTermsKeyedByScope() throws SQLException {
-        String lib = UUID.randomUUID().toString(), shelf = UUID.randomUUID().toString(), vol = UUID.randomUUID().toString();
-        String terms = "chunk_scope_terms('en', to_tsvector('simple', 'ledger limit ledger'), '" + lib + "', '" + lib + "', '" + shelf + "', '" + vol + "')";
-        assertEquals(List.of("t|6"), strings("SELECT (" + terms + " @> ARRAY['en/" + lib + "/ledger', 'en/" + lib + "/limit', 'en/" + shelf + "/ledger', 'en/" + shelf
-                + "/limit', 'en/" + vol + "/ledger', 'en/" + vol + "/limit'])::text::char || '|' || cardinality(" + terms + ")"),
-                "every term under every key, once (the Wing is the Library here)");
-        assertEquals(List.of("und/" + vol + "/x"), strings("SELECT t FROM unnest(chunk_scope_terms('xx', 'x'::tsvector, NULL, NULL, NULL, '" + vol + "')) t"),
-                "a language without a stemmer is und, as lang_group says");
-        assertEquals(List.of("0"), strings("SELECT cardinality(chunk_scope_terms('en', ''::tsvector, '" + lib + "', '" + lib + "', '" + shelf + "', '" + vol + "'))"));
-        assertEquals(List.of("ALWAYS"), strings("SELECT is_generated FROM information_schema.columns WHERE table_schema = 'suci' AND table_name = 'chunk_index' "
-                + "AND column_name = 'scope_terms'"));
-        assertEquals(List.of("16"), strings("SELECT count(*) FROM pg_index x JOIN pg_class k ON k.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid "
-                + "JOIN pg_am a ON a.oid = k.relam WHERE t.relname LIKE 'chunk_index_p%' AND a.amname = 'gin' AND pg_get_indexdef(k.oid) LIKE '%(scope_terms)%' "
-                + "AND coalesce(k.reloptions, '{}') @> '{fastupdate=off}'"), "in every partition, with no pending list");
+    void nothingIsWrittenAboutAShreddedEdition() throws SQLException {
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + X1 + "', 'SHREDDED', 'custodian'), ('" + V1 + "', 'SHREDDED', 'custodian')");
+            assertEquals("42501", state(c, "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo) VALUES ('" + nodeV + "', '" + V1 + "', '" + V2
+                    + "', 'after-shred')"), "no new diff of a shredded Edition");
+            String task = "INSERT INTO tasks (kind, node_id, source_volume, assignee_principal, source_run, source_card, dependent_card, detail) VALUES ('ripple.quote', '";
+            assertEquals("42501", state(c, task + nodeX + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + X1 + "', '" + detail(diffV) + "')"),
+                    "no task referring to a shredded dependent");
+            assertEquals("42501", state(c, task + nodeW + "', '" + nodeV + "', 'u1', '" + run + "', '" + V2 + "', '" + W1 + "', '" + detail(diffV) + "')"),
+                    "nor to a run from a shredded Edition");
+            c.rollback();
+        }
     }
 
     private static String detail(String diff) {
