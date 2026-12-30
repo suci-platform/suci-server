@@ -317,11 +317,9 @@ public class GraphQueries {
                 QueryLimits limits = new QueryLimits(NODE_MAX_LIMIT + 1, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
                 GraphScope scope = rule.map(r -> scope(r, who)).orElse(null);
                 Expr.Const self = new Expr.Const(iri);
-                Expr.Var g = new Expr.Var("g"), p1 = new Expr.Var("p"), x = new Expr.Var("x");
                 boolean there;
                 try {
-                    there = scope != null && stores.reader().ask(new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x),
-                            new QueryPlan.Pattern(g, x, p1, self)), scope, limits);
+                    there = scope != null && stores.reader().ask(nodeProbe(iri), scope, limits);
                 } catch (GraphException e) {
                     if (!outOfTime(e)) {
                         throw e;
@@ -605,13 +603,10 @@ public class GraphQueries {
      * runs out of time is the same cut answer for both.
      */
     private boolean explorerNodeThere(GraphScope scope, Term.Iri iri, String queryId, Audit audit, GraphScopes.Reader reader) {
-        Expr.Var g = new Expr.Var("g"), p1 = new Expr.Var("p"), x = new Expr.Var("x");
-        Expr.Const self = new Expr.Const(iri);
         QueryLimits limits = new QueryLimits(NODE_MAX_LIMIT + 1, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
         boolean there;
         try {
-            there = scope != null && stores.reader().ask(new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x), new QueryPlan.Pattern(g, x, p1, self)),
-                    scope, limits);
+            there = scope != null && stores.reader().ask(nodeProbe(iri), scope, limits);
         } catch (GraphException e) {
             if (!outOfTime(e)) {
                 throw e;
@@ -625,6 +620,22 @@ public class GraphQueries {
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + iri.value());
         }
         return true;
+    }
+
+    /**
+     * Whether a node is there for the explorer's doors, as one ask. An Edition's IRI ({@code urn:dn:}, no fragment) names its graph: it is there when that
+     * graph is read at this pair, never because another graph names it (a successor's {@code prov:wasRevisionOf}); a hidden Edition and a
+     * missing one so run the same single-pattern ask (s14-batch graph door ruling). Any other IRI is there as subject or object of a quad in
+     * scope.
+     */
+    private static QueryPlan nodeProbe(Term.Iri iri) {
+        Expr.Const self = new Expr.Const(iri);
+        Expr.Var g = new Expr.Var("g"), p1 = new Expr.Var("p"), x = new Expr.Var("x"), y = new Expr.Var("y");
+        // an Edition's IRI names its graph: it is there when that graph is read at this pair, never because another graph names it
+        // a node inside an Edition's graph (urn:dn:...@n#a) is no graph's name: it keeps the union
+        return iri.value().startsWith("urn:dn:") && iri.value().indexOf('#') < 0
+                ? new QueryPlan.Pattern(self, x, p1, y)
+                : new QueryPlan.Union(new QueryPlan.Pattern(g, self, p1, x), new QueryPlan.Pattern(g, x, p1, self));
     }
 
     private Explorer.Source explorerSource(GraphScope scope) {

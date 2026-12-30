@@ -213,6 +213,43 @@ class TimeMachineServerTest {
         assertFalse(now.body().has("knownAt"), "an answer of now is as before S14");
     }
 
+    static final String WAS_REVISION_OF = "http://www.w3.org/ns/prov#wasRevisionOf";
+
+    @Test
+    void theSuccessorStillNamesTheSupersededEditionAsABareIri() throws Exception {
+        world();
+        // (a) the node door of @2 now still lists the wasRevisionOf edge to @1's graph (s14-batch graph door ruling)
+        Answer now = node("priya", graph(p2), null, null);
+        assertEquals(200, now.status(), now.body().toString());
+        boolean edge = false;
+        for (JsonNode e : now.body().path("edges")) {
+            edge |= WAS_REVISION_OF.equals(e.path("predicate").asText()) && graph(p1).equals(e.path("other").path("value").asText());
+        }
+        assertTrue(edge, "the successor's statement stays: " + now.body());
+        // (b) in the neighbourhood @1 is a bare IRI: no label, no types (its own graph is not read now)
+        Answer around = neighbourhood("priya", graph(p2), null, null);
+        assertEquals(200, around.status(), around.body().toString());
+        JsonNode bare = null;
+        for (JsonNode n : around.body().path("nodes")) {
+            if (graph(p1).equals(n.path("iri").asText())) {
+                bare = n;
+            }
+        }
+        assertTrue(bare != null, "the named predecessor is a node of the neighbourhood: " + around.body());
+        assertTrue(bare.path("label").isNull() || bare.path("label").isMissingNode() || bare.path("label").asText().isEmpty(), bare.toString());
+        assertEquals(0, bare.path("types").size(), bare.toString());
+        // (c) the SPARQL door now returns that triple and no other quad of @1's graph
+        JsonNode q = F.read(F.query(mvc, "priya", F.body(ALL)).andExpect(status().isOk()));
+        List<String> naming = new ArrayList<>();
+        for (JsonNode b : q.path("results").path("bindings")) {
+            String g = b.path("g").path("value").asText(), sub = b.path("s").path("value").asText(), obj = b.path("o").path("value").asText();
+            if (g.equals(graph(p1)) || sub.equals(graph(p1)) || obj.equals(graph(p1))) {
+                naming.add(g + " " + sub + " " + b.path("p").path("value").asText() + " " + obj);
+            }
+        }
+        assertEquals(List.of(graph(p2) + " " + graph(p2) + " " + WAS_REVISION_OF + " " + graph(p1)), naming, q.toString());
+    }
+
     @Test
     void anEditionWithdrawnSinceIsHiddenAtEveryInstant() throws Exception {
         world();

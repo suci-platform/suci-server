@@ -83,11 +83,15 @@ public class EditionsController {
         CallNumber at = node(volume);
         if (!authority.holds(who, "content.write", at)) {
             audit.record(who, "edition.publish", at.toString(), "DENIED", false);
+            // a Volume the caller cannot read (behind a wall, or outside their card) is the missing Volume, word for word (S17 review B2)
+            if (!authority.holds(who, "content.read", at) || !authority.exists(at)) {
+                throw new SuciException(ErrorCode.NOT_FOUND, missingVolume(at));
+            }
             throw new SuciException(ErrorCode.FORBIDDEN, "your Library Card does not let you add Editions to " + at);
         }
+        PgEditions.Volume v = editions.volume(at);
         // read only now, after the right was checked, and never more than an Edition may hold (Spring would buffer any size first)
         byte[] body = com.ash.suci.app.api.Bodies.read(request, editions.maxBytes(), "an Edition");
-        PgEditions.Volume v = editions.volume(at);
         var acquired = dock.acquire(who, v, new EditionService.Upload(body, contentType, fileName, instant("effectiveAt", effectiveAt),
                 instant("expiresAt", expiresAt), encrypt, personalData, subject, classification), idemKey);
         PgEditions.Card card = acquired.card();
@@ -107,7 +111,10 @@ public class EditionsController {
         String who = entitlements.requireUser(p);
         CallNumber at = node(volume);
         AsOfScope.Pair when = pair(validAt, knownAt);
-        authority.require(who, "content.read", at);
+        // a Volume the caller cannot read answers as one that is not there (S17 review B2)
+        if (!authority.holds(who, "content.read", at)) {
+            throw new SuciException(ErrorCode.NOT_FOUND, missingVolume(at));
+        }
         boolean curator = authority.holds(who, "content.curate", at);
         PgEditions.Volume v = editions.volume(at);
         if (!when.asOf()) {
@@ -274,6 +281,11 @@ public class EditionsController {
         m.put("lake", Map.of("format", c.lakeFormat(), "ref", c.lakeSnapshotRef()));
         m.put("graph", c.editionGraphUri());
         return m;
+    }
+
+    /** The sentence of a missing Volume, the same as {@link EditionService#volume} gives. */
+    static String missingVolume(CallNumber at) {
+        return "there is no Volume " + at;
     }
 
     private static CallNumber node(String text) {

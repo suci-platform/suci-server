@@ -345,7 +345,7 @@ class SuciServerTest {
                 .content(grant("nina", "reader", "ou=Risk,o=Bank"))).andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.state").value("PROPOSED")).andReturn().getResponse().getContentAsString();
         String id = json.readTree(body).get("changeId").asText();
-        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("nina"))).andExpect(status().isNotFound());
         mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("nina"))).andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/admin/roles/changes/" + id + "/approve").header("Authorization", bearer("omar"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("APPLIED"));
@@ -360,7 +360,7 @@ class SuciServerTest {
                 .andExpect(jsonPath("$[0].extractedMeta").doesNotExist());
         mvc.perform(get("/api/v1/admin/directory").header("Authorization", bearer("root"))).andExpect(jsonPath("$[0].name").value("Bank"));
         mvc.perform(get("/api/v1/admin/directory").param("under", "o=Bank").header("Authorization", bearer("priya"))).andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("root"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/catalog/editions").param("volume", VOLUME).header("Authorization", bearer("root"))).andExpect(status().isNotFound());
     }
 
     @Test
@@ -872,7 +872,7 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertFalse(view.get("store").get("objectLock").asBoolean(), "the test lake is a folder");
         String lock = "{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"OBJECT_LOCK\",\"retainDays\":2555}";
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON).content(lock))
-                .andExpect(status().isForbidden());                                       // retention.manage
+                .andExpect(status().isNotFound());                                        // retention.manage, over a Wing Wes cannot see
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON).content(lock))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("no Object Lock")));
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
@@ -1041,7 +1041,7 @@ class SuciServerTest {
         stacksPost("sys", "/api/v1/stacks/move", "{\"node\":\"" + moved + "\",\"newParent\":\"ou=Ledgers,ou=Records,o=Vault\"}")
                 .andExpect(status().isBadRequest());
         stacksPost("nina", "/api/v1/stacks/move", "{\"node\":\"cn=General Ledger,ou=Ledgers,ou=Records,o=Vault\",\"newParent\":\"ou=Rates,ou=Market,ou=Risk,o=Bank\"}")
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());                                   // a node Nina cannot see
 
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/stacks").header("Authorization", bearer("nina"))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"node\":\"" + moved + "\",\"name\":\"Mover (rates)\"}"))

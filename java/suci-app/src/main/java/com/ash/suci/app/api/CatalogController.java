@@ -64,9 +64,10 @@ public class CatalogController {
             throw new SuciException(ErrorCode.BAD_REQUEST, "name the Volume");
         }
         // through Authority, so an agent reads only where every person behind it may (its own card alone could be wider)
-        if (!authority.holds(who, "content.read", node)) {
+        // a Volume the caller cannot read, or one that is not there, is the same 404 (S17 review B2)
+        if (!authority.holds(who, "content.read", node) || !authority.exists(node)) {
             audit.record(who, "content.read", node.toString(), "DENIED", false);
-            throw new SuciException(ErrorCode.FORBIDDEN, "your Library Card does not reach " + node);
+            throw new SuciException(ErrorCode.NOT_FOUND, "there is no Volume " + node);
         }
         boolean privileged = authority.rolesAt(who, node).contains("system-admin");
         audit.record(who, "content.read", node.toString(), "ALLOWED", privileged);
