@@ -40,10 +40,11 @@ import java.util.UUID;
 public final class R2Gate {
 
     /** What the gate holds a release to, hashed into the report as the exam's own SHA-256: a change to a rule is a new gate. */
-    static final String RULES = "r2-gate/3: S12 contract, \"R2 gate without benches\": no bench is read; search by the signed search exam on in-server "
+    static final String RULES = "r2-gate/4: S12 contract, \"R2 gate without benches\": no bench is read; search by the signed search exam on in-server "
             + "embeddings, recall@10 >= " + GateChecks.RECALL + " of the index route and 8 searches at once by test, the leakage gate, as of and the limits by "
             + "test, five deferred lines and no claim past the evidence; feed over " + GateChecks.FEED_POSITIONS + " positions; suites "
-            + GateChecks.CONFORMANCE + "; builds " + GateChecks.BUILDS.keySet() + "; timed figures deferred; every item blocking";
+            + GateChecks.CONFORMANCE + " with no skip but the shelf cases of the store with no Shelf scope, run on the three stores with one; "
+            + "models of models.lock carded, any other folder under models/ held; builds " + GateChecks.BUILDS.keySet() + "; timed figures deferred; every item blocking";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
