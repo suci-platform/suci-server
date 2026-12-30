@@ -59,4 +59,35 @@ class EmbedSettingsTest {
         assertEquals("suci.search.embed.query-threads must be a whole number from 1 to 8: 0",
                 assertThrows(IllegalArgumentException.class, () -> of(Map.of("suci.search.embed.query-threads", "0"))).getMessage());
     }
+
+    @Test
+    void nothingIsHostedUntilAnEndpointIsNamedAndTheKeyIsNeverPrinted() {
+        assertFalse(of(Map.of()).hostedOn(), "off by default");
+        assertFalse(of(Map.of("suci.search.embed.hosted.api-key", "sk-1", "suci.search.embed.hosted.residency", "external")).hostedOn());
+        EmbedSettings h = of(Map.of("suci.search.embed.hosted.base-url", "https://gw.bank.example", "suci.search.embed.hosted.residency", "bank-cloud",
+                "suci.search.embed.hosted.api-key", "sk-never-printed-77", "suci.search.embed.hosted.tokens-per-day", "5000000",
+                "suci.search.embed.batch", "16"));
+        assertTrue(h.hostedOn());
+        assertEquals("https://gw.bank.example/v1/embeddings", h.hosted().endpoint().endpoint().toString());
+        assertEquals(new com.ash.suci.embed.hosted.RateGate.Caps(300, 1_000_000, 5_000_000), h.hosted().caps());
+        assertEquals(100_000, h.hosted().batchChars());
+        assertFalse(h.hosted().allowExternal());
+        assertEquals(16, h.hostedSettings().maxBatch());
+        assertEquals(3, h.hostedSettings().attempts());
+        assertFalse(h.toString().contains("sk-never-printed-77"), h.toString());
+        assertFalse(h.hosted().endpoint().toString().contains("sk-never-printed-77"));
+        assertEquals(EmbedSettings.Mode.IN_SERVER, h.mode(), "the file model still runs as its mode says");
+    }
+
+    @Test
+    void aHostedEndpointOffThisHostIsHttpsAndHasAResidency() {
+        assertThrows(IllegalArgumentException.class, () -> of(Map.of("suci.search.embed.hosted.base-url", "http://gw.bank.example",
+                "suci.search.embed.hosted.residency", "bank-cloud")));
+        assertThrows(IllegalArgumentException.class, () -> of(Map.of("suci.search.embed.hosted.base-url", "https://gw.bank.example")));
+        String m = assertThrows(IllegalArgumentException.class, () -> of(Map.of("suci.search.embed.hosted.base-url", "https://gw.bank.example",
+                "suci.search.embed.hosted.residency", "local", "suci.search.embed.hosted.requests-per-minute", "0"))).getMessage();
+        assertEquals("suci.search.embed.hosted.requests-per-minute must be a whole number from 1 to 100000.", m);
+        assertTrue(of(Map.of("suci.search.embed.hosted.base-url", "http://127.0.0.1:8080", "suci.search.embed.hosted.residency", "local")).hostedOn(),
+                "a model server on this host");
+    }
 }

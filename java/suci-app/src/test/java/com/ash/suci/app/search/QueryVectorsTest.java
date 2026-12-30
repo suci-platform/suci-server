@@ -71,7 +71,8 @@ class QueryVectorsTest {
 
     @Test
     void offMeansNoEmbedder() {
-        QueryVectors q = new QueryVectors(EmbedSettings.from(java.util.Map.of("suci.search.embed.mode", "off")::get), null);
+        EmbedSettings off = EmbedSettings.from(java.util.Map.of("suci.search.embed.mode", "off")::get);
+        QueryVectors q = new QueryVectors(new NodeEmbedders(off, null, null, null, null, new EmbedStatus("off"), null, false, "n"));
         assertFalse(q.on());
         assertEquals(Optional.empty(), q.of("x", MODEL));
         q.close();

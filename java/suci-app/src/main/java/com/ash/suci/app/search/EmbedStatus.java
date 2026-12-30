@@ -1,19 +1,44 @@
 // Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 package com.ash.suci.app.search;
 
+import com.ash.suci.llm.store.Jdbc;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
+import javax.sql.DataSource;
 
-/** The embedder as the node's status shows it (health {@code /ready}): reported, never DOWN, since search answers by words and concepts without it. */
+/**
+ * The embedder as the node's status shows it (health {@code /ready}): reported, never DOWN, since search answers by words and concepts without it.
+ *
+ * <p>S15: also the hosted embedder's path, residency, endpoint host, model and last failure sentence, in {@link #report()}; and, for
+ * administrators only ({@link #administrators()}), the backlog of embed jobs and the count of Editions kept inside by policy. Those counts are
+ * never in the health answer, which anyone may read: a hidden burst of publishing must not show in it (design §6). Never a key, a header or a
+ * text.
+ *
+ * <p>Thread-safe: each field is volatile and written whole (an immutable map or a string); the count is a {@link LongAdder}.
+ */
 public final class EmbedStatus {
 
     private final String mode;
+    private final DataSource ds;
     private volatile String state;
     private volatile Map<String, Object> facts = Map.of();
     private volatile String problem;
+    private volatile Map<String, Object> hosted = Map.of();
+    private final LongAdder keptInside = new LongAdder();
 
     public EmbedStatus(String mode) {
+        this(mode, null);
+    }
+
+    /** @param ds where the backlog is counted for administrators, or null (none shown) */
+    public EmbedStatus(String mode, DataSource ds) {
         this.mode = mode;
+        this.ds = ds;
         this.state = "loading";
     }
 
@@ -31,6 +56,35 @@ public final class EmbedStatus {
         this.state = "off";
     }
 
+    /** The hosted embedder's facts (path, residency, host, model), set when it is built. */
+    void hosted(Map<String, Object> facts) {
+        this.hosted = Map.copyOf(facts);
+    }
+
+    /** The hosted embedder's last failure, in Sūci's one sentence. A race between two writers loses one sentence, never a key or a text. */
+    void hostedFailed(String sentence) {
+        Map<String, Object> m = new LinkedHashMap<>(hosted);
+        m.put("problem", sentence);
+        m.put("problemAt", Instant.now().toString());
+        this.hosted = Map.copyOf(m);
+    }
+
+    /** The hosted embedder's canary passed again: the last problem is cleared. */
+    void hostedWell() {
+        Map<String, Object> m = hosted;
+        if (m.containsKey("problem")) {
+            Map<String, Object> n = new LinkedHashMap<>(m);
+            n.remove("problem");
+            n.remove("problemAt");
+            this.hosted = Map.copyOf(n);
+        }
+    }
+
+    /** An Edition whose passages policy keeps inside: not queued, not audited one by one, counted here. */
+    void keptInside() {
+        keptInside.increment();
+    }
+
     public String state() {
         return state;
     }
@@ -42,6 +96,38 @@ public final class EmbedStatus {
         m.putAll(facts);
         if (problem != null) {
             m.put("problem", problem);
+        }
+        Map<String, Object> h = hosted;
+        if (!h.isEmpty()) {
+            m.put("hosted", h);
+        }
+        return m;
+    }
+
+    /**
+     * What administrators see besides {@link #report()} (S15 §1): the backlog of embed jobs, installation-wide (the count and the age of the
+     * oldest), and the Editions this node kept inside by policy since it started. The search status route shows this to administrators only.
+     */
+    public Map<String, Object> administrators() {
+        Map<String, Object> m = report();
+        m.put("keptInside", keptInside.sum());
+        if (ds != null) {
+            try {
+                Jdbc.tx(ds, c -> {
+                    try (PreparedStatement ps = c.prepareStatement("SELECT count(*), min(created_at) FROM work_queue WHERE kind = 'embed' "
+                            + "AND state IN ('READY','CLAIMED')"); ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        m.put("backlog", rs.getLong(1));
+                        Timestamp oldest = rs.getTimestamp(2);
+                        if (oldest != null) {
+                            m.put("backlogOldest", oldest.toInstant().toString());
+                        }
+                    }
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                m.put("backlog", "unknown");
+            }
         }
         return m;
     }
