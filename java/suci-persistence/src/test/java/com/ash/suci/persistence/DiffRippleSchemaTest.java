@@ -103,17 +103,17 @@ class DiffRippleSchemaTest {
     void theDiffTablesHaveNoColumnThatCouldHoldText() throws SQLException {
         assertEquals(List.of("edition_diff_items.a_quad|_int8", "edition_diff_items.a_sha256|text", "edition_diff_items.b_quad|_int8",
                 "edition_diff_items.b_sha256|text", "edition_diff_items.cause|text", "edition_diff_items.kind|text", "edition_diff_items.section|text",
-                "edition_diffs.algo|text", "edition_diffs.counts|jsonb", "edition_diffs.diff_sha256|text", "edition_diffs.state|text"),
+                "edition_diffs.algo|text", "edition_diffs.counts|jsonb", "edition_diffs.diff_sha256|text", "edition_diffs.readings_a|text", "edition_diffs.readings_b|text", "edition_diffs.state|text"),
                 strings("SELECT table_name || '.' || column_name || '|' || udt_name FROM information_schema.columns WHERE table_schema = 'suci' "
                         + "AND table_name IN ('edition_diffs', 'edition_diff_items') AND udt_name NOT IN ('uuid', 'int2', 'int4', 'int8', 'bool', 'timestamptz') "
-                        + "ORDER BY 1 COLLATE \"C\""));
+                        + "ORDER BY (table_name || '.' || column_name) COLLATE \"C\""));
         assertEquals(List.of("answer_notices.state|text", "ripple_runs.state|text"),
                 strings("SELECT table_name || '.' || column_name || '|' || udt_name FROM information_schema.columns WHERE table_schema = 'suci' "
                         + "AND table_name IN ('ripple_runs', 'answer_notices') AND udt_name NOT IN ('uuid', 'int2', 'int4', 'int8', 'bool', 'timestamptz') "
-                        + "ORDER BY 1 COLLATE \"C\""), "runs and notices: ids, counts and states");
+                        + "ORDER BY (table_name || '.' || column_name) COLLATE \"C\""), "runs and notices: ids, counts and states");
         String item = "INSERT INTO edition_diff_items (diff_id, section, ordinal, kind, a_tier, a_ordinal, a_sha256, a_quad, b_tier, b_ordinal, b_sha256, b_quad) "
                 + "VALUES ('" + diffV + "', ";
-        for (String text : List.of("'VaR EUR 12m'", "'" + H1.toUpperCase() + "'", "'" + H1 + " '")) {
+        for (String text : List.of("'VaR EUR 12m'", "'" + "AB".repeat(32) + "'", "'" + H1 + " '")) {
             assertEquals("23514", state(item + "'TEXT', 90, 'ADDED', NULL, NULL, NULL, NULL, NULL, 0, " + text + ", NULL)"), "a hash, never text: " + text);
         }
         String insert = "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, readings_a, readings_b, diff_sha256, counts, computed_at) "

@@ -874,7 +874,10 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertFalse(view.get("store").get("objectLock").asBoolean(), "the test lake is a folder");
         String lock = "{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"OBJECT_LOCK\",\"retainDays\":2555}";
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON).content(lock))
-                .andExpect(status().isForbidden());                                       // retention.manage
+                .andExpect(status().isNotFound());                                        // wes cannot see the Archive: it is a missing node (S17 B2)
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON)
+                        .content(lock.replace("ou=Archive,o=Vault", "ou=Records,o=Vault")))
+                .andExpect(status().isForbidden());                                       // seen, but it needs retention.manage
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON).content(lock))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("no Object Lock")));
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
@@ -1043,7 +1046,7 @@ class SuciServerTest {
         stacksPost("sys", "/api/v1/stacks/move", "{\"node\":\"" + moved + "\",\"newParent\":\"ou=Ledgers,ou=Records,o=Vault\"}")
                 .andExpect(status().isBadRequest());
         stacksPost("nina", "/api/v1/stacks/move", "{\"node\":\"cn=General Ledger,ou=Ledgers,ou=Records,o=Vault\",\"newParent\":\"ou=Rates,ou=Market,ou=Risk,o=Bank\"}")
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());                                        // nina cannot see where it comes from (S17 B2)
 
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/stacks").header("Authorization", bearer("nina"))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"node\":\"" + moved + "\",\"name\":\"Mover (rates)\"}"))

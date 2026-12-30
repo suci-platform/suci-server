@@ -58,7 +58,7 @@ public final class PgShredVacuum {
                         + "FROM pg_stat_activity a WHERE a.datname = current_database() OR a.datname IS NULL), "
                         + "(SELECT max(age(r.xmin)) FROM pg_replication_slots r), 0) AS age) "
                         + "SELECT q.work_id, format('chunk_index_p%s', lpad(p::text, 2, '0')), q.payload->>'table' FROM work_queue q CROSS JOIN oldest "
-                        + "LEFT JOIN generate_series(0, 15) p ON q.payload ? 'library' "
+                        + "LEFT JOIN generate_series(0, 15) p ON q.payload ?? 'library' "
                         + "AND satisfies_hash_partition('chunk_index'::regclass, 16, p, (q.payload->>'library')::uuid) "
                         + "WHERE q.kind = 'shred-vacuum' AND q.state = 'READY' AND age((q.payload->>'xid')::xid8::xid) > oldest.age");
                         ResultSet rs = ps.executeQuery()) {

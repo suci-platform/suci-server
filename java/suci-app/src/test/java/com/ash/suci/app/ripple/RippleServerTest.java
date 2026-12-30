@@ -306,11 +306,11 @@ class RippleServerTest {
         Answer notAnId = get("wally", "/api/v1/tasks/nope");
         assertEquals(404, hidden.status(), hidden.text());
         assertEquals("There is no such task.", hidden.body().path("detail").asText(), hidden.text());
-        assertEquals(hidden.text(), missing.text(), "a task the caller may not see answers as one that is not there");
-        assertEquals(hidden.text(), notAnId.text());
+        assertEquals(bare(hidden), bare(missing), "a task the caller may not see answers as one that is not there");
+        assertEquals(bare(hidden), bare(notAnId));
         assertEquals(0, get("wally", "/api/v1/tasks").body().path("items").size(), "the walled owner has no task");
         Answer closing = post("wally", "/api/v1/tasks/" + task + "/close", "{\"state\":\"DONE\",\"note\":\"Not mine.\"}");
-        assertEquals(hidden.text(), closing.text(), "nor may they close it");
+        assertEquals(bare(hidden), bare(closing), "nor may they close it");
     }
 
     @Test
@@ -353,7 +353,7 @@ class RippleServerTest {
         Answer missing = get("hana", "/api/v1/editions/" + UUID.randomUUID() + "/affected");
         assertEquals(404, hidden.status());
         assertEquals("There is no such Edition.", hidden.body().path("detail").asText(), hidden.text());
-        assertEquals(hidden.text(), missing.text());
+        assertEquals(bare(hidden), bare(missing));
     }
 
     @Test
@@ -368,7 +368,7 @@ class RippleServerTest {
         Answer missing = get("rita", "/api/v1/ripples/" + UUID.randomUUID());
         assertEquals(404, rita.status(), rita.text());
         assertEquals("There is no such ripple.", rita.body().path("detail").asText());
-        assertEquals(rita.text(), missing.text(), "anyone else gets the 404 of a missing run");
+        assertEquals(bare(rita), bare(missing), "anyone else gets the 404 of a missing run");
         assertFalse(rita.text().contains("withheld"));
     }
 
@@ -381,7 +381,7 @@ class RippleServerTest {
         Answer notAnId = post("owen", "/api/v1/notices/nope/seen", "{}");
         assertEquals(404, missing.status(), missing.text());
         assertEquals("There is no such notice.", missing.body().path("detail").asText());
-        assertEquals(missing.text(), notAnId.text());
+        assertEquals(bare(missing), bare(notAnId));
     }
 
     @Test
@@ -397,7 +397,7 @@ class RippleServerTest {
         Answer missing = put("hana", "/api/v1/volumes/" + UUID.randomUUID() + "/owner", "{\"person\":\"hana\"}");
         assertEquals(404, hidden.status(), hidden.text());
         assertEquals("There is no such Volume.", hidden.body().path("detail").asText());
-        assertEquals(hidden.text(), missing.text());
+        assertEquals(bare(hidden), bare(missing));
         Answer both = put("cara", "/api/v1/volumes/" + volume + "/owner", "{\"person\":\"owen\",\"group\":\"g\"}");
         assertEquals(400, both.status(), both.text());
         Answer set = put("cara", "/api/v1/volumes/" + volume + "/owner", "{\"person\":\"owen\"}");
@@ -419,5 +419,10 @@ class RippleServerTest {
             }
         }
         assertTrue(readers.of("cara").taskWork().covers(CallNumber.parse(PROC)), "a curator holds task.work where they curate");
+    }
+
+    /** A problem without its instance, which only echoes the path asked: what is left must not tell a hidden thing from a missing one. */
+    private static String bare(Answer a) {
+        return ((com.fasterxml.jackson.databind.node.ObjectNode) a.body().deepCopy()).without("instance").toString();
     }
 }

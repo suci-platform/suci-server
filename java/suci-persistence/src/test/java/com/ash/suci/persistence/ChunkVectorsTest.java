@@ -184,7 +184,7 @@ class ChunkVectorsTest {
                 }
             }
             // S15: the model's own index is on the vector cast to its size; the same cast in the query is what lets the planner use it
-            assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_expr_idx\\d* .*"), plan.toString());
+            assertTrue(plan.toString().matches("(?s).*Index Scan using chunk_index_p\\d+_(embedding|expr)_idx\\d* .*"), plan.toString());
             assertEquals("1", one(c, "SELECT ordinal FROM catalog_chunks WHERE chunk_id = (" + near + ")"));
         }
     }

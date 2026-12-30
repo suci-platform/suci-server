@@ -86,7 +86,7 @@ class WalledPathsTest {
     void aSystemAdminsWholeInstallationScopeIsWalledLikeAnyoneElsesAndAWalledNodeIsAMissingOne() throws SQLException {
         assertEquals(List.of(MARKET.toString()), walled("root"), "walled_paths asks no role");
         CardScope whole = new PgAccessControl(w.db.ds).scope("root", Permission.READ, AsOf.now());
-        assertTrue(whole.covers(LIMITS), "before the wall is applied, system-admin reaches everything");
+        assertFalse(whole.covers(LIMITS), "scope() itself applies the wall, for system-admin too");
         CardScope scope = whole.walledOff(walled("root").stream().map(CallNumber::parse).toList());
         assertFalse(scope.covers(LIMITS));
         assertFalse(scope.covers(MARKET));

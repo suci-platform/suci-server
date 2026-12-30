@@ -117,8 +117,8 @@ class WallsServerTest {
                 // the curator asked the Librarian about the desk's Volume before the wall: a recorded answer resting on its passage
                 exec(c, "INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT '" + READING_ROOM + "', 'READING_ROOM', node_id, 'cara', 'cara' "
                         + "FROM library_nodes WHERE call_number = '" + WALL + "'");
-                answer(c, CARAS_ANSWER, "cara");
-                answer(c, IVYS_ANSWER, "ivy");
+                answer(c, CARAS_ANSWER, "cara", desk1);
+                answer(c, IVYS_ANSWER, "ivy", desk2);        // ivy only reads: the current Edition
             }
         }
         testHome = Files.createDirectories(Path.of("target", "suci-wserver-home-" + UUID.randomUUID())).toAbsolutePath();
@@ -189,12 +189,12 @@ class WallsServerTest {
         return card;
     }
 
-    /** A recorded Librarian answer (no support found) resting on the desk's first Edition's passage. */
-    static void answer(Connection c, UUID id, String who) throws Exception {
+    /** A recorded Librarian answer (no support found) resting on the passage of that Edition of the desk's Volume. */
+    static void answer(Connection c, UUID id, String who, UUID card) throws Exception {
         exec(c, "INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, question_key_id, "
                 + "search_request, result) VALUES ('" + id + "', 'k-" + id + "', '" + who + "', '" + READING_ROOM + "', 1, now(), now(), repeat('b', 64), 'q1', '{}', "
                 + "'NO_SUPPORT')");
-        exec(c, "INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + id + "', 1, '" + desk1 + "', 0, '"
+        exec(c, "INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + id + "', 1, '" + card + "', 0, '"
                 + sha(SENTENCE) + "', TRUE)");
     }
 
@@ -329,7 +329,8 @@ class WallsServerTest {
         assertEquals(200, ticks.status(), ticks.text());
         Answer shelves = get("ivy", "/api/v1/shelves?under={u}", DESK);
         assertEquals(200, shelves.status(), shelves.text());
-        Answer tables = get("ivy", "/api/v1/editions/{c}/tables", desk1);
+        // the current Edition: a reader has no door to a superseded one, wall or no wall
+        Answer tables = get("ivy", "/api/v1/editions/{c}/tables", desk2);
         assertEquals(200, tables.status(), "the insider reaches the Edition: " + tables.text());
         Answer hers = get("ivy", "/api/v1/reading-rooms/answers/{id}", IVYS_ANSWER);
         assertEquals(200, hers.status(), hers.text());
@@ -430,7 +431,7 @@ class WallsServerTest {
 
         Answer emergency = post("ada", "/api/v1/break-glass", "{\"node\":\"" + POLICY + "\",\"reason\":\"Nobody is awake.\",\"mode\":\"EMERGENCY\"}");
         assertEquals(409, emergency.status(), emergency.text());
-        assertEquals(PgBreakGlass.EMERGENCY_OFF, emergency.detail());
+        assertEquals("Emergency break-glass is off.", emergency.detail());
         Answer early = post("cole", "/api/v1/break-glass/" + grant + "/review", "{\"outcome\":\"JUSTIFIED\",\"note\":\"Needed.\"}");
         assertEquals(409, early.status(), "reviewed after it ends: " + early.text());
         assertEquals(200, post("ada", "/api/v1/break-glass/" + grant + "/close", "{}").status());

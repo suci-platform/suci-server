@@ -134,7 +134,7 @@ final class RecordsWorld implements AutoCloseable {
 
     /** SQL that writes a certificate for {@code card}, already shredded (a body of what a certificate may hold), and returns its id. */
     static String certificateSql(UUID card) {
-        String body = "{\"v\":1,\"cardId\":\"" + card + "\",\"edition\":1,\"keyId\":\"k\",\"removed\":{\"chunks\":3,\"facts\":0},\"at\":\"2026-12-30T10:00:00Z\"}";
+        String body = "{\"v\":1,\"cardId\":\"" + card + "\",\"removed\":{\"chunks\":3,\"facts\":0},\"at\":\"2026-12-30T10:00:00Z\"}";
         return "INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) SELECT '" + card + "', b, "
                 + "encode(sha256(convert_to(b, 'UTF8')), 'hex'), '\\x00', 'sk-test' FROM (SELECT '" + body + "'::text AS b) x RETURNING certificate_id";
     }

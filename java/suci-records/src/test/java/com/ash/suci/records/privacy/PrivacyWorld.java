@@ -172,7 +172,7 @@ final class PrivacyWorld implements AutoCloseable {
         // Market Risk behind a wall, olga inside it (approved by a second person), and olga the Limits Policy's owner
         UUID wall = walls.open("W-MARKET", List.of(MARKET), "The rates desk works a deal.", "ada");
         changes.approve(walls.proposeInsiders(wall, List.of(new Insider.Person("olga")), "Olga owns the limits.", "ada"), "cora", null, null);
-        exec("INSERT INTO volume_owners (node_id, principal_id, set_by, change_id) SELECT node_id, 'olga', 'setup', gen_random_uuid() FROM library_nodes "
+        exec("INSERT INTO volume_owners (node_id, principal_id, set_by, change_id) SELECT node_id, 'olga', 'ada', gen_random_uuid() FROM library_nodes "
                 + "WHERE call_number = '" + LIMITS + "'");
     }
 
@@ -218,7 +218,7 @@ final class PrivacyWorld implements AutoCloseable {
         }
         exec("INSERT INTO catalog_chunks (card_id, card_no, ordinal, kind, lang, heading, span_ref, words, chunk_sha256, chunker_version, content_enc, lex, "
                 + "lex_length) SELECT card_id, card_no, " + ordinal + ", 'TEXT', 'en', '', 'char=0,10', " + terms.length + ", repeat('b', 64), 'c1', '\\x01'::bytea, '"
-                + lex + "'::tsvector, " + terms.length + " FROM catalog_cards WHERE card_id = '" + card + "'");
+                + lex.toString().replace("'", "''") + "'::tsvector, " + terms.length + " FROM catalog_cards WHERE card_id = '" + card + "'");
     }
 
     /** A Tier 2 entity mention of the card. */

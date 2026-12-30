@@ -160,14 +160,17 @@ class PrivacyTest {
                 HitReview.INCLUDED, "olga"), "the owner reviews her own document's hits only");
         w.cases.review(walledHit, HitReview.INCLUDED, "olga");
         assertEquals("DONE", w.one("SELECT state FROM tasks WHERE task_id = '" + task + "'"), "the task is done once its Edition's hits are reviewed");
-        assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class, () -> w.cases.review(walledHit, HitReview.EXCLUDED, "olga")).kind(),
-                "reviewed once");
+        assertEquals(RecordsException.Kind.MISSING, assertThrows(RecordsException.class, () -> w.cases.review(walledHit, HitReview.EXCLUDED, "olga")).kind(),
+                "the task is done, so she is no longer its reviewer");
         for (DsarHit h : hits) {
             if (h.readable()) {
                 w.cases.review(h.id(), HitReview.INCLUDED, "priya");
             }
         }
         assertTrue(w.cases.hits(id, "priya").stream().allMatch(h -> h.review() == HitReview.INCLUDED));
+        DsarHit done = hits.stream().filter(DsarHit::readable).findFirst().orElseThrow();
+        assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class, () -> w.cases.review(done.id(), HitReview.EXCLUDED, "priya")).kind(),
+                "reviewed once");
         assertEquals(0, w.count("SELECT count(*) FROM tasks WHERE kind = 'dsar.review' AND subject_id = '" + id + "' AND state = 'OPEN'"));
     }
 

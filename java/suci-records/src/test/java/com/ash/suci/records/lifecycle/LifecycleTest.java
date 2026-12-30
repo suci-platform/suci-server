@@ -217,7 +217,7 @@ class LifecycleTest {
         CallNumber volume = w.volume("Asked Policy");
         UUID card = w.edition(volume, 1, 2);
         String shelf = w.one("INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT gen_random_uuid(), 'SHELF', node_id, 'desk', 'desk' "
-                + "FROM library_nodes WHERE call_number = '" + LifecycleWorld.MARKET + "' RETURNING shelf_id");
+                + "FROM library_nodes WHERE call_number = '" + LifecycleWorld.RISK + "' RETURNING shelf_id");
         String answer = w.one("INSERT INTO librarian_answers (answer_id, ask_key, principal, shelf_id, shelf_version, valid_at, known_at, question_mac, "
                 + "question_key_id, question_enc, key_enc, search_request, result, at) VALUES (gen_random_uuid(), 'old-question', 'desk', '" + shelf + "', 1, "
                 + "now() - interval '300 days', now() - interval '300 days', repeat('a', 64), 'r/librarian-question/1', '\\x01', '\\x02', '{}', 'NO_SUPPORT', "

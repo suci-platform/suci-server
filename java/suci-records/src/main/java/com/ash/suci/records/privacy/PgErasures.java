@@ -90,7 +90,7 @@ public final class PgErasures implements Erasures {
             if (basis == null) {
                 throw new RecordsException(Kind.INVALID, "An erasure's basis is DSAR, RETENTION or ORDER.");
             }
-            if (cards == null || cards.isEmpty() || cards.size() > MOST || cards.contains(null)) {
+            if (cards == null || cards.isEmpty() || cards.size() > MOST || cards.stream().anyMatch(java.util.Objects::isNull)) {
                 throw new RecordsException(Kind.INVALID, "An erasure names 1 to " + MOST + " Editions.");
             }
             if ((basis == ErasureBasis.DSAR) != (caseId != null)) {

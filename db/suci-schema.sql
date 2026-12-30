@@ -3400,7 +3400,7 @@ BEGIN
     RETURN FALSE;
   END IF;
   FOR k, v IN SELECT key, value FROM jsonb_each(j) LOOP
-    IF NOT CASE k
+    IF NOT (CASE k
       WHEN 'v' THEN v = '1'::jsonb
       WHEN 'certificateId' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ uuid_re
       WHEN 'cardId' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ uuid_re
@@ -3427,7 +3427,7 @@ BEGIN
                            OR r.key ~* '(title|text|hash|sha|digest|content|passage|body)'
                            OR jsonb_typeof(r.value) <> 'number' OR (r.value #>> '{}') !~ '^(0|[1-9][0-9]{0,17})$')
       WHEN 'limits' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') <= 300
-      ELSE FALSE END THEN
+      ELSE FALSE END) THEN
       RETURN FALSE;
     END IF;
   END LOOP;
