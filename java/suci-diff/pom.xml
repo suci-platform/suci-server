@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-diff</artifactId>
+  <name>Sūci Server: semantic diff</name>
+  <description>Semantic Diff (S16, F-DIFF-01): two Editions of one Volume compared, numbers first, then triples, then text; semantic-diff-1 is pure
+    Java with no model and no setting that changes its result, and a stored diff holds references only, never text.</description>
+  <dependencies>
+    <!-- the diff job reads the two Editions' facts, quads and passages, and writes edition_diffs; the schema file for tests -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
+  </dependencies>
+</project>

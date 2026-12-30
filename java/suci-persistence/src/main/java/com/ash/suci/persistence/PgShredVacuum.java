@@ -22,12 +22,18 @@ import javax.sql.DataSource;
  * <p>Sprint 14: forgetting a Librarian answer's sealed text (a shred, or retention) leaves the old row version, text and wrapped key included,
  * until a vacuum; {@code librarian_forget} and {@code librarian_expire} ask for one with {@code {"table": "librarian_answers"}} instead of a
  * Library, and that table is then vacuumed too.
+ *
+ * <p>Sprint 16: a shred deletes the card's diffs and notices and empties its ripple tasks; {@code ripple_forget} asks, through
+ * {@code shred_vacuum_ask}, for {@code tasks}, {@code answer_notices}, {@code edition_diffs} and {@code edition_diff_items} by name, and those
+ * named are vacuumed too.
  */
 public final class PgShredVacuum {
 
     /** What VACUUM VERBOSE says of rows it had to keep. */
     private static final Pattern KEPT = Pattern.compile("(\\d+) are dead but not yet removable");
     private static final String LOCK = "hashtextextended('suci-shred-vacuum', 0)";
+    /** The tables a request may name: a name from the queue is only ever looked up here, never put in a statement as it came. */
+    private static final List<String> NAMED = List.of("librarian_answers", "tasks", "answer_notices", "edition_diffs", "edition_diff_items");
 
     private PgShredVacuum() {
     }
@@ -60,8 +66,9 @@ public final class PgShredVacuum {
                         if (rs.getObject(2) != null && rs.getString(2).startsWith("chunk_index_p") && !"chunk_index_p".equals(rs.getString(2))) {
                             tables.add(rs.getString(2));
                         }
-                        if ("librarian_answers".equals(rs.getString(3))) {
-                            tables.add("librarian_answers");        // the one table a request may name: never text from the queue in the statement
+                        int named = rs.getString(3) == null ? -1 : NAMED.indexOf(rs.getString(3));   // List.of refuses a null
+                        if (named >= 0) {
+                            tables.add(NAMED.get(named));           // the constant, never text from the queue in the statement
                         }
                     }
                 }

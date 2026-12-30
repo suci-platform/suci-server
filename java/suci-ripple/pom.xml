@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>suci-ripple</artifactId>
+  <name>Sūci Server: impact ripple</name>
+  <description>Impact Ripple (S16, F-TRU-05): after a publish, from publication_log, one hop, the documents that depend on a changed Edition get a task
+    for their owners; no task crosses a read boundary, and the publisher sees no count of what they cannot read.</description>
+  <dependencies>
+    <!-- the diff's items and references: what changed is what ripples -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-diff</artifactId><version>${project.version}</version></dependency>
+    <!-- OutboxCursor over publication_log, ReaderSql, the pool, and the schema file for tests -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <!-- the matcher keeps its position in a work_queue row's JSON, as the Shelf matcher does -->
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
+  </dependencies>
+</project>
