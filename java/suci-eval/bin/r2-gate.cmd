@@ -2,6 +2,8 @@
 rem Copyright (c) 2026 Ashutosh Sinha. All rights reserved. Sūci Server. Proprietary: see LICENSE.
 rem The R2 gate on Windows: the same steps and options as r2-gate.sh (read it for what each step runs and needs), through mvnw.cmd,
 rem without heavy.sh. Docker volumes are listed when docker is on the PATH.
+rem Items 3 and 6 (step fresh): every model in models.lock has a matching shipped card, approved with its signed exam report from
+rem --exam-evidence; any other folder under models\ is held; a swap without a card is refused.
 rem   suci-eval\bin\r2-gate.cmd --exam-evidence DIR [--out DIR] [--steps leakage,fresh,feed,conformance,search,tests,report] ...
 rem Exit status: 0 every item passed, 1 an item failed or did not run, 2 the gate could not run.
 setlocal EnableDelayedExpansion
