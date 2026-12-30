@@ -43,6 +43,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * <li>A re-extraction with a new Tier 2 fingerprint and unchanged text: extractor-only items, no ripple.</li>
  * <li>A pin to @4 when @5 is published: one {@code ripple.pin} task, for the Shelf's editors.</li>
  * <li>A notice for an answer that used a changed passage; none for one that used an unchanged passage of the same Edition.</li>
+ * <li>A subject local to its own Edition (the Dock's {@code <edition graph>#t<table>r<row>}) counts as no subject in the quote rule; a global
+ * subject of another desk still keeps two documents apart (leakage v10 review, ruling 3).</li>
  * </ul>
  */
 @SpringBootTest
@@ -55,9 +57,11 @@ class S16CorrectnessServerTest {
     static final String BANK = "o=Bank", RISK = "ou=Risk,o=Bank", OPS = "ou=Ops,o=Bank", WALL = "ou=Wall,o=Bank";
     static final String POL = "ou=Pol," + RISK, PROCS = "ou=Proc," + OPS, DESKS = "ou=Desk," + WALL;
     static final String POLICY = "cn=Market Risk Limits Policy," + POL, RE = "cn=Reread," + POL;
+    static final String LOCAL = "cn=Local," + POL, PROC_L = "cn=ProcLocal," + PROCS, PROC_G = "cn=ProcGlobal," + PROCS, LOCAL_C = "urn:concept:local",
+            GLOBAL_C = "urn:concept:global";
     static final String PROC1 = "cn=Proc1," + PROCS, PROC2 = "cn=Proc2," + PROCS, PROC_RE = "cn=ProcRe," + PROCS, DESK = "cn=Desk," + DESKS;
     static final String TITLE = "Market Risk Limits Policy", SAME = "Limits are reviewed by the risk committee every quarter.";
-    static UUID p4, p5, re1, re2, shelf, changedAnswer, unchangedAnswer;
+    static UUID p4, p5, re1, re2, l2, shelf, changedAnswer, unchangedAnswer;
 
     @Autowired
     MockMvc mvc;
@@ -77,7 +81,7 @@ class S16CorrectnessServerTest {
             for (String s : List.of(POL, PROCS, DESKS)) {
                 dir.add(CallNumber.parse(s), NodeType.STACK, s.substring(3, s.indexOf(',')));
             }
-            for (String v : List.of(POLICY, RE, PROC1, PROC2, PROC_RE, DESK)) {
+            for (String v : List.of(POLICY, RE, PROC1, PROC2, PROC_RE, DESK, LOCAL, PROC_L, PROC_G)) {
                 dir.add(CallNumber.parse(v), NodeType.VOLUME, v.substring(3, v.indexOf(',')));
             }
             PgAccessControl ac = new PgAccessControl(ds);
@@ -94,8 +98,6 @@ class S16CorrectnessServerTest {
             try (Connection c = ds.getConnection()) {
                 c.setAutoCommit(true);
                 V10Bank.signingKey(c, "s16-correct-1");
-                V10Bank.exec(c, "INSERT INTO key_rings (ring_id, provider, master_ref, scope_path, created_by) VALUES ('r', 'LOCAL', 'k', 'Bank', 'setup') "
-                        + "ON CONFLICT DO NOTHING");
                 for (String[] q : List.of(new String[] {PROC1, "owen"}, new String[] {PROC2, "olga"}, new String[] {DESK, "wally"})) {
                     V10Bank.edition(c, q[0], 1, "Desk procedure", "The desk keeps its VaR under the EUR 12m limit set by the policy.", null, "12000000", true);
                     owner(c, q[0], q[1]);
@@ -118,6 +120,28 @@ class S16CorrectnessServerTest {
                 V10Bank.fact(c, pre, 1, 0, null, "urn:concept:reread", "7000000", "EUR", "t1");
                 V10Bank.event(c, pre, "PUBLISHED");
                 owner(c, PROC_RE, "owen");
+                // subjects the Dock mints inside an Edition (<edition graph>#t<table>r<row>) name nothing another Volume could name: a quote
+                // across Volumes matches as if neither had a subject (leakage v10 review, ruling 3); a global subject still keeps two apart
+                UUID pl = V10Bank.card(c, PROC_L, 1, null);
+                V10Bank.passages(c, pl, "Local procedure", "Row three keeps eight million.");
+                V10Bank.fact(c, pl, 1, 0, "urn:dn:" + PROC_L + "@1#t0r3", LOCAL_C, "8000000", "EUR", "t1");
+                V10Bank.event(c, pl, "PUBLISHED");
+                owner(c, PROC_L, "owen");
+                UUID pg = V10Bank.card(c, PROC_G, 1, null);
+                V10Bank.passages(c, pg, "Global procedure", "The other desk keeps eight million.");
+                V10Bank.fact(c, pg, 1, 0, "urn:desk:other", GLOBAL_C, "8000000", "EUR", "t1");
+                V10Bank.event(c, pg, "PUBLISHED");
+                owner(c, PROC_G, "owen");
+                UUID l1 = V10Bank.card(c, LOCAL, 1, null);
+                V10Bank.passages(c, l1, "Local limits", "Row zero is eight million.");
+                V10Bank.fact(c, l1, 1, 0, "urn:dn:" + LOCAL + "@1#t0r0", LOCAL_C, "8000000", "EUR", "t1");
+                V10Bank.fact(c, l1, 2, 0, "urn:desk:fx-global", GLOBAL_C, "8000000", "EUR", "t2");
+                V10Bank.event(c, l1, "PUBLISHED");
+                l2 = V10Bank.card(c, LOCAL, 2, null);
+                V10Bank.passages(c, l2, "Local limits", "Row zero is seven million.");
+                V10Bank.fact(c, l2, 1, 0, "urn:dn:" + LOCAL + "@2#t0r0", LOCAL_C, "7000000", "EUR", "t1");
+                V10Bank.fact(c, l2, 2, 0, "urn:desk:fx-global", GLOBAL_C, "7000000", "EUR", "t2");
+                V10Bank.event(c, l2, "PUBLISHED");
                 re1 = V10Bank.card(c, RE, 1, null);
                 V10Bank.passages(c, re1, "Reread", "The reread limit is seven million euros.");
                 V10Bank.fact(c, re1, 2, 0, V10Bank.DESK, "urn:concept:reread", "7000000", "EUR", "t2-model-a");
@@ -206,6 +230,15 @@ class S16CorrectnessServerTest {
         assertEquals(forward.items(), mirrored.items(), "(a, b) is the mirror of (b, a)");
         assertEquals(forward.diffSha256(), mirrored.diffSha256());
         assertTrue(forward.items().stream().anyMatch(DiffItem::ripples), "the pair has a rippling change, so the comparison is not of two empty diffs");
+    }
+
+    @Test
+    void aSubjectLocalToItsOwnEditionCountsAsNoSubject() throws Exception {
+        rippled(l2);
+        assertEquals(1, V10Bank.count(ds, "SELECT count(*) FROM tasks t JOIN library_nodes n ON n.node_id = t.node_id WHERE t.source_card = '" + l2
+                + "' AND t.kind = 'ripple.quote' AND n.call_number = '" + PROC_L + "'"), "two Dock-read documents quote each other on the figure");
+        assertEquals(0, V10Bank.count(ds, "SELECT count(*) FROM tasks t JOIN library_nodes n ON n.node_id = t.node_id WHERE t.source_card = '" + l2
+                + "' AND n.call_number = '" + PROC_G + "'"), "a global subject of another desk still keeps the two apart");
     }
 
     @Test

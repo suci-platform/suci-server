@@ -3,6 +3,7 @@ package com.ash.suci.app.leakage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ash.suci.app.diff.DiffWorkers;
 import com.ash.suci.app.ripple.RippleWorkers;
@@ -51,8 +52,11 @@ import org.springframework.test.web.servlet.MockMvc;
  * stored) and the labels (the facts' concept and subject, and the literal terms of the Edition graphs): none;</li>
  * <li>{@code s2}: a shred of the earlier card of one policy and of the later card of the other: no diff or diff item with either, no task
  * detail or note of a task from, to or about either, no notice of a run from or to either, no hash of either's passages in those tables, and
- * no id of those diffs, tasks or runs in any file of the lake;</li>
- * <li>the control {@code planted-store}: a passage's word written into an audit line, which {@code s1}'s search must find.</li>
+ * no id of those diffs, tasks or runs in any file of the lake; the tasks and notices are found again by the ids taken before the shred. The
+ * lake is listed (path, size, SHA-256) after the publishes, after the diff and the ripple, before the shreds and after each: the diff and the
+ * ripple add or change no file, and a shred changes none outside its Edition's own Library table;</li>
+ * <li>the control {@code planted-store}: a passage's word written into an audit line, which {@code s1}'s search must find; and a text value
+ * written into a task's detail, which the schema must refuse.</li>
  * </ol>
  */
 @SpringBootTest
@@ -78,6 +82,8 @@ class LeakageV10StoreServerTest {
     static final Map<String, JsonNode> docs = new LinkedHashMap<>();
     static final Map<String, String> answers = new LinkedHashMap<>();
     static boolean built;
+    /** The lake (path → size and SHA-256) after the four publishes, before the diff or the ripple ran; and once both had finished. */
+    static Map<String, String> lakeBeforeDiff, lakeAfterRipple;
 
     @Autowired
     MockMvc mvc;
@@ -173,6 +179,7 @@ class LeakageV10StoreServerTest {
                 }
             }
         }
+        lakeBeforeDiff = lake();
         long until = System.nanoTime() + 180_000_000_000L;
         String done = "SELECT count(*) FROM ripple_runs WHERE card_id IN ('" + card("a2") + "', '" + card("b2") + "') AND state = 'DONE'";
         while (V10Bank.count(ds, done) < 2) {
@@ -198,7 +205,38 @@ class LeakageV10StoreServerTest {
         if (V10Bank.count(ds, "SELECT count(*) FROM edition_diff_items") < 4) {
             throw new IllegalStateException("the diffs hold too few items to search");
         }
+        lakeAfterRipple = lake();
         built = true;
+    }
+
+    /** Every file of the lake: its path, size and SHA-256 (review ruling 5: whatever the format, a file added or changed shows). */
+    Map<String, String> lake() throws Exception {
+        Path root = F.home.resolve("lake");
+        if (!Files.isDirectory(root)) {
+            throw new IllegalStateException("the Dock wrote no lake under " + root);
+        }
+        Map<String, String> out = new java.util.TreeMap<>();
+        try (var files = Files.walk(root)) {
+            for (Path f : files.filter(Files::isRegularFile).toList()) {
+                byte[] bytes = Files.readAllBytes(f);
+                out.put(root.relativize(f).toString().replace('\\', '/'), bytes.length + " "
+                        + java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+            }
+        }
+        return out;
+    }
+
+    /** The paths added, removed or changed between two listings, those under {@code allowed} (when not null) left out. */
+    static List<String> changed(Map<String, String> before, Map<String, String> after, String allowed) {
+        java.util.TreeSet<String> paths = new java.util.TreeSet<>(before.keySet());
+        paths.addAll(after.keySet());
+        List<String> out = new ArrayList<>();
+        for (String path : paths) {
+            if (!java.util.Objects.equals(before.get(path), after.get(path)) && (allowed == null || !path.startsWith(allowed))) {
+                out.add((before.containsKey(path) ? after.containsKey(path) ? "changed " : "removed " : "added ") + path);
+            }
+        }
+        return out;
     }
 
     /** The policy's figure for the procedures to quote: a Tier 2 fact of its own (the Dock's Tier 1 subjects are its Edition's own). */
@@ -256,6 +294,14 @@ class LeakageV10StoreServerTest {
     void aShredOfEitherCardLeavesNoDiffItemTaskDetailOrNoticeOnPostgresqlOrInTheLake() throws Exception {
         world();
         List<String> found = new ArrayList<>();
+        // the diff and the ripple write nothing to the lake (review B5): not while they ran, and not since
+        for (String d : changed(lakeBeforeDiff, lakeAfterRipple, null)) {
+            found.add("the diff or the ripple " + d + " in the lake");
+        }
+        Map<String, String> before = lake();
+        for (String d : changed(lakeAfterRipple, before, null)) {
+            found.add("before the shreds, the lake " + d);
+        }
         for (String doc : List.of("a1", "b2")) {                       // the earlier card of one policy, the later card of the other
             String x = card(doc);
             String runs = "SELECT run_id FROM ripple_runs WHERE card_id = '" + x + "' OR previous_card_id = '" + x + "'";
@@ -264,6 +310,8 @@ class LeakageV10StoreServerTest {
             List<String> taskIds = V8Fixture.sql(ds, "SELECT task_id::text FROM tasks WHERE source_card = '" + x + "' OR dependent_card = '" + x
                     + "' OR source_run IN (" + runs + ")");
             List<String> hashes = V8Fixture.sql(ds, "SELECT chunk_sha256 FROM catalog_chunks WHERE card_id = '" + x + "'");
+            String answer = answers.get(doc.substring(0, 1));            // the answer that used a passage of this policy's earlier Edition
+            String table = V8Fixture.one(ds, "SELECT split_part(lake_snapshot_ref, '/', 1) || '/' FROM catalog_cards WHERE card_id = '" + x + "'");
             if (diffIds.isEmpty() || runIds.isEmpty() || taskIds.isEmpty() || hashes.isEmpty()) {
                 throw new IllegalStateException("before the shred of " + doc + " there was nothing to forget: diffs " + diffIds + ", runs " + runIds + ", tasks "
                         + taskIds);
@@ -277,12 +325,14 @@ class LeakageV10StoreServerTest {
             if (items > 0) {
                 found.add(doc + ": " + items + " diff item(s) of its diffs are left");
             }
-            long details = V10Bank.count(ds, "SELECT count(*) FROM tasks WHERE (source_card = '" + x + "' OR dependent_card = '" + x + "' OR source_run IN ("
-                    + runs + ")) AND (detail IS NOT NULL OR note_enc IS NOT NULL OR key_enc IS NOT NULL)");
+            // the tasks and notices found again by the ids taken before the shred (review L4), not by columns the shred may have cleared
+            long details = V10Bank.count(ds, "SELECT count(*) FROM tasks WHERE task_id = ANY (ARRAY['" + String.join("','", taskIds) + "']::uuid[]) "
+                    + "AND (detail IS NOT NULL OR note_enc IS NOT NULL OR key_enc IS NOT NULL)");
             if (details > 0) {
                 found.add(doc + ": " + details + " task(s) keep their detail or note");
             }
-            long notices = V10Bank.count(ds, "SELECT count(*) FROM answer_notices WHERE run_id IN (" + runs + ")");
+            long notices = V10Bank.count(ds, "SELECT count(*) FROM answer_notices WHERE answer_id = '" + answer + "' OR run_id = ANY (ARRAY['"
+                    + String.join("','", runIds) + "']::uuid[])");
             if (notices > 0) {
                 found.add(doc + ": " + notices + " notice(s) of its runs are left");
             }
@@ -297,6 +347,13 @@ class LeakageV10StoreServerTest {
             named.addAll(runIds);
             named.addAll(taskIds);
             found.addAll(inTheLake(doc, named));
+            // after a shred only the shredded Edition's own files may differ: rows share the files of their Library's table, so that table
+            // is the narrowest bound a listing gives
+            Map<String, String> after = lake();
+            for (String d : changed(before, after, table)) {
+                found.add(doc + ": after its shred the lake " + d);
+            }
+            before = after;
         }
         assertEquals(List.of(), found, "a shred removes a card's diffs, its tasks' details and its notices");
     }
@@ -339,5 +396,15 @@ class LeakageV10StoreServerTest {
                     + "', 'ALLOWED', '{\"planted\":\"The PELICANSTORE desk\"}', 'leakv10-store-1')");
         }
         assertFalse(found(List.of("PELICANSTORE")).isEmpty(), "the planted leak went unseen");
+        // the table the search cannot be planted in is closed (review L6): a text value in a task's detail is refused by refs_only
+        java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class, () -> {
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(true);
+                V10Bank.exec(c, "INSERT INTO tasks (kind, node_id, assignee_principal, detail) SELECT 'ripple.quote', node_id, 'owen', "
+                        + "'{\"sentence\":\"The PELICANSTORE desk\"}'::jsonb FROM library_nodes WHERE call_number = '" + PROC_A + "'");
+            }
+        }, "a text value in tasks.detail was stored");
+        assertTrue(String.valueOf(refused.getMessage()).contains("tasks_detail"), "refused by the detail check, not by something else: "
+                + refused.getMessage());
     }
 }

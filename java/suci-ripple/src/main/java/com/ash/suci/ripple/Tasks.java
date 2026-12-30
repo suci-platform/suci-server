@@ -3,6 +3,7 @@ package com.ash.suci.ripple;
 
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.keys.MasterKey;
+import com.ash.suci.diff.DiffReader;
 import com.ash.suci.diff.ItemKind;
 import com.ash.suci.diff.Ref;
 import com.ash.suci.diff.Section;
@@ -268,8 +269,13 @@ public final class Tasks {
         TaskView.Source source = null;
         if (row.sourceCard() != null && row.sourceCallNumber() != null && r.read().covers(CallNumber.parse(row.sourceCallNumber()))
                 && RippleSql.open(c, row.sourceCard())) {
-            boolean old = row.previousCard() != null && RippleSql.open(c, row.previousCard());
-            List<TaskView.Change> changes = row.hasDetail() ? changes(c, row.task(), old) : List.of();
+            // each side only for an Edition the diff would show this reader (S16 §3 and diff review B3): readable now and, if not the current
+            // one, shown for a stretch at either end of which the reader's card reached the source
+            CallNumber src = CallNumber.parse(row.sourceCallNumber());
+            boolean old = row.previousCard() != null && RippleSql.open(c, row.previousCard())
+                    && DiffReader.shownTo(c, r.then(), src, row.sourceVolume(), row.previousCard());
+            boolean now = DiffReader.shownTo(c, r.then(), src, row.sourceVolume(), row.sourceCard());
+            List<TaskView.Change> changes = row.hasDetail() ? changes(c, row.task(), old, now) : List.of();
             source = new TaskView.Source(row.sourceVolume(), row.sourceCallNumber(), row.sourceCard(), row.edition(), old ? row.previousEdition() : null, changes);
         }
         List<TaskDetail.FactKey> facts = new ArrayList<>();
@@ -298,8 +304,8 @@ public final class Tasks {
                 row.closed(), note, row.shredded(), source, facts, quads, sentence(row), row.state() == TaskState.OPEN && mayClose(r, row.kind(), row.callNumber()));
     }
 
-    /** The diff items behind a task, each side's value or quad given only for an Edition the reader may read ({@code old}: the previous one too). */
-    private static List<TaskView.Change> changes(Connection c, UUID task, boolean old) throws SQLException {
+    /** The diff items behind a task, each side's value or quad given only for an Edition the diff would show the reader ({@code old}, {@code now}). */
+    private static List<TaskView.Change> changes(Connection c, UUID task, boolean old, boolean now) throws SQLException {
         List<TaskView.Change> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT d.section, d.ordinal, d.kind, d.a_quad, d.b_quad, "
                 + "fa.op, fa.value, fa.value_hi, fa.value_date, fa.unit_ucum, fa.currency, fa.as_of, "
@@ -314,9 +320,9 @@ public final class Tasks {
                 while (rs.next()) {
                     Section section = Section.valueOf(rs.getString(1));
                     TaskView.Value a = old && section == Section.NUMBERS ? value(rs, 6) : null;
-                    TaskView.Value b = section == Section.NUMBERS ? value(rs, 13) : null;
+                    TaskView.Value b = now && section == Section.NUMBERS ? value(rs, 13) : null;
                     Ref.Quad qa = old && section == Section.TRIPLES ? quad(rs.getArray(4)) : null;
-                    Ref.Quad qb = section == Section.TRIPLES ? quad(rs.getArray(5)) : null;
+                    Ref.Quad qb = now && section == Section.TRIPLES ? quad(rs.getArray(5)) : null;
                     out.add(new TaskView.Change(section, rs.getInt(2), ItemKind.valueOf(rs.getString(3)), a, b, qa, qb));
                 }
             }

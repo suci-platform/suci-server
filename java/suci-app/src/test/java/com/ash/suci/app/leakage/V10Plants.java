@@ -85,7 +85,7 @@ public final class V10Plants {
             if (!diffLeak) {
                 return v;
             }
-            return new DiffViewer(v.principal(), v.onBehalfOf(), v.privileged(), n -> true, v.curate(), v.then(), v.graphs());
+            return new DiffViewer(v.principal(), v.onBehalfOf(), v.privileged(), n -> true, v.curate(), (vol, at) -> true, v.graphs());
         }
     }
 }

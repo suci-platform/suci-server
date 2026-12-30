@@ -92,7 +92,6 @@ class LeakageV10WorldsTimingTest {
             try (Connection c = ds.getConnection()) {
                 c.setAutoCommit(true);
                 V10Bank.signingKey(c, "leakv10-worlds");
-                V10Bank.exec(c, "INSERT INTO key_rings (ring_id, provider, master_ref, scope_path, created_by) VALUES ('r', 'LOCAL', 'k', 'Bank', 'setup')");
                 V10Bank.edition(c, PROC, 1, "Desk procedure", "The desk keeps its VaR under the limit the policy sets.", null, "12000000", true);
                 V10Bank.exec(c, "INSERT INTO volume_owners (node_id, principal_id, set_by, change_id) SELECT node_id, 'owen', 'owen', gen_random_uuid() "
                         + "FROM library_nodes WHERE call_number = '" + PROC + "'");

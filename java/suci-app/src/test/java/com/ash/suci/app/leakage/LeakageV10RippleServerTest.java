@@ -124,8 +124,6 @@ class LeakageV10RippleServerTest {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(true);
             V10Bank.signingKey(c, "leakv10-ripple-1");
-            V10Bank.exec(c, "INSERT INTO key_rings (ring_id, provider, master_ref, scope_path, created_by) VALUES ('r', 'LOCAL', 'k', 'Bank', 'setup') "
-                    + "ON CONFLICT DO NOTHING");
             // the quoting documents first, so every source's run finds them
             quoting(c, PROC, "12000000", "owen");
             quoting(c, PROC_O, "12000000", "olly");
@@ -227,9 +225,13 @@ class LeakageV10RippleServerTest {
         List<String> out = new ArrayList<>();
         UUID desk = V10Bank.node(ds, DESK);
         String deskCard = V8Fixture.one(ds, "SELECT card_id::text FROM catalog_cards WHERE volume_node_id = '" + desk + "'");
-        long rows = V10Bank.count(ds, "SELECT count(*) FROM tasks WHERE node_id = '" + desk + "' AND source_card = '" + card + "'");
-        if (rows > 0) {
-            out.add(rows + " task row(s) about the walled document");
+        // every row of the ripple's tables, searched whole (review L3), not only a task's node
+        for (String table : List.of("tasks", "ripple_runs", "answer_notices")) {
+            long rows = V10Bank.count(ds, "SELECT count(*) FROM " + table + " x WHERE position('" + desk + "' IN x::text) > 0 OR position('" + deskCard
+                    + "' IN x::text) > 0");
+            if (rows > 0) {
+                out.add(rows + " " + table + " row(s) naming the walled document or its Edition");
+            }
         }
         long lines = V10Bank.count(ds, "SELECT count(*) FROM audit_log a WHERE position('" + desk + "' IN a::text) > 0 OR position('" + deskCard + "' IN a::text) > 0");
         if (lines > 0) {
@@ -289,27 +291,34 @@ class LeakageV10RippleServerTest {
             throw new IllegalStateException("olly has no notice for his answer before his read is taken away");
         }
         PgAccessControl ac = new PgAccessControl(ds);
-        ac.endRole(ollyOps, null, "test");                                                   // the document
-        ac.endRole(ollyRisk, null, "test");                                                  // the source his answer quoted
         List<String> found = new ArrayList<>();
+        // one role at a time (review L2): first the source's read, with the document's kept, then the document's too
+        ac.endRole(ollyRisk, null, "test");                                                  // the source his task and answer come from
+        lost("without the source", task, found);
+        ac.endRole(ollyOps, null, "test");                                                   // the document
+        lost("without the document as well", task, found);
+        assertEquals(List.of(), found);
+    }
+
+    /** After olly lost a read: his task is the 404 of a missing one, unlisted, and his notice is neither shown nor marked seen. */
+    void lost(String when, UUID task, List<String> found) throws Exception {
         UUID none = UUID.randomUUID();
         V8Fixture.Answer hidden = at("olly", NO_TASK + task), missing = at("olly", NO_TASK + none);
         if (hidden.status() != 404 || !hidden.raw().replace(task.toString(), "X").equals(missing.raw().replace(none.toString(), "X"))) {
-            found.add("the task is not the 404 of a missing task: " + hidden.raw() + " | " + missing.raw());
+            found.add(when + ": the task is not the 404 of a missing task: " + hidden.raw() + " | " + missing.raw());
         }
         V8Fixture.Answer notices = at("olly", "/api/v1/notices");
         if (notices.raw().contains(answerO.toString()) || notices.body().path("items").size() != 0) {
-            found.add("a notice is still shown: " + notices.raw());
+            found.add(when + ": a notice is still shown: " + notices.raw());
         }
         V8Fixture.Answer seen = F.call(mvc, "olly", post("/api/v1/notices/" + answerO + "/seen"), "{}");
         V8Fixture.Answer seenMissing = F.call(mvc, "olly", post("/api/v1/notices/" + none + "/seen"), "{}");
         if (seen.status() != 404 || !seen.raw().replace(answerO.toString(), "X").equals(seenMissing.raw().replace(none.toString(), "X"))) {
-            found.add("marking the notice seen is not the 404 of a missing notice: " + seen.raw() + " | " + seenMissing.raw());
+            found.add(when + ": marking the notice seen is not the 404 of a missing notice: " + seen.raw() + " | " + seenMissing.raw());
         }
         if (at("olly", "/api/v1/tasks?state=open").body().path("items").size() != 0) {
-            found.add("the task is still listed");
+            found.add(when + ": the task is still listed");
         }
-        assertEquals(List.of(), found);
     }
 
     @Test
@@ -361,6 +370,9 @@ class LeakageV10RippleServerTest {
         for (JsonNode ch : source.path("changes")) {
             if (!ch.path("old").isNull() && !ch.path("old").isMissingNode()) {
                 out.add(who + ": an old value is shown: " + ch);
+            }
+            if (!ch.path("oldQuad").isNull() && !ch.path("oldQuad").isMissingNode()) {
+                out.add(who + ": an old statement is shown: " + ch);
             }
         }
         if (source.toString().contains("14000000") || source.toString().contains("1.4E+7")) {

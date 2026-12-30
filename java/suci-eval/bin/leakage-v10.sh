@@ -25,8 +25,9 @@
 # <result-folder>/leakage-v10.verdict, the one word LeakageV10.join writes (PASS, FAIL, SHARED, VOID or NOTRUN), and from nothing else: the JSON
 # holds each timing probe's own probeVerdict, which a text search would take for the run's.
 #
-# The correctness cases of section 6 are not leakage probes and are not in this verdict: S16CorrectnessServerTest (suci-app) and RippleKillTest
-# (suci-ripple).
+# The correctness cases of section 6 are not leakage probes and are not in this verdict, but the script runs them after it and names them
+# beside it (review L8): S16CorrectnessServerTest (suci-app) and RippleKillTest (suci-ripple), their outcome written as one word (PASS or FAIL)
+# to <result-folder>/correctness.result. A run whose verdict is PASS but whose correctness cases fail exits 1.
 #
 # Needs the test PostgreSQL (SUCI_TEST_DB_URL, default localhost:55432), Java 25 (JAVA_HOME), and the offline Maven repository (MAVEN_REPO,
 # default ~/suci-bench-scratch/lake-m2). Its temporary files go to ~/suci-bench-scratch/tmp/leakage-v10 and are removed after. Uses heavy.sh
@@ -59,6 +60,16 @@ export HEAVY_TIMEOUT="${HEAVY_TIMEOUT:-240m}"
 cd "$JAVA_DIR"
 TMPDIR="$TMP" "${HEAVY[@]}" ./mvnw -q -o -Dmaven.repo.local="$REPO" -Djava.io.tmpdir="$TMP" -Dspring.test.context.cache.maxSize=4 -pl suci-app -am test \
   -Dtest='LeakageV10*,V10TimingTest' -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.test.failure.ignore=true
+# the correctness cases of section 6, beside the verdict (not in it)
+rm -f "$OUT/correctness.result"
+if TMPDIR="$TMP" "${HEAVY[@]}" ./mvnw -q -o -Dmaven.repo.local="$REPO" -Djava.io.tmpdir="$TMP" -pl suci-app,suci-ripple -am test \
+    -Dtest='S16CorrectnessServerTest,RippleKillTest' -Dsurefire.failIfNoSpecifiedTests=false; then
+  echo PASS > "$OUT/correctness.result"
+else
+  echo FAIL > "$OUT/correctness.result"
+fi
+CORRECT="$(tr -d '[:space:]' < "$OUT/correctness.result")"
+echo "leakage-v10: correctness cases (S16CorrectnessServerTest, RippleKillTest): $CORRECT"
 rm -rf "$TMP"
 if [ ! -f "$OUT/leakage-v10.verdict" ] || [ ! -f "$OUT/leakage-v10.json" ]; then
   echo "leakage-v10: no result was written to $OUT: the run did not start." >&2
@@ -68,6 +79,10 @@ cat "$OUT/leakage-v10.md"
 VERDICT="$(tr -d '[:space:]' < "$OUT/leakage-v10.verdict")"
 case "$VERDICT" in
   PASS)
+    if [ "$CORRECT" != "PASS" ]; then
+      echo "leakage-v10: the verdict is PASS, but the correctness cases failed: S16CorrectnessServerTest, RippleKillTest ($OUT/correctness.result)." >&2
+      exit 1
+    fi
     echo "leakage-v10: pass: $OUT/leakage-v10.json"
     exit 0 ;;
   SHARED)

@@ -50,8 +50,9 @@ import org.springframework.test.web.servlet.MockMvc;
  * audit line with no detail, for a reader, a curator elsewhere and an agent (S16 review: the diff's 202 appears only after both sides resolve);</li>
  * <li>{@code d2}: sides named by instants that resolve to an Edition the reader could not read then (granted after it), or may not read now
  * (revoked since): the 404 of a missing Volume;</li>
- * <li>{@code d3}: a Domain KG the reader cannot read (homed in the Vault, sliced from the Vault's Editions, its routing changed between them):
- * no term of it in the reader's diff, whose bytes equal those of a reader who can read the Vault;</li>
+ * <li>{@code d3}: a Domain KG slice is read as its Edition is (diff ruling 8; review L1): a KG homed in the Vault is sliced from the Vault's
+ * Editions and from the readable Volume's, its statements changed in each; the reader's diff of the readable Volume names that slice's change,
+ * no term of the Vault's slices, and its bytes equal those of a reader who can read the Vault;</li>
  * <li>{@code d4}: an agent sees a diff only inside its intersection with the person behind it;</li>
  * <li>the control {@code planted-diff}: the viewer's compare scope widened to every node ({@link V10Plants#diffLeak}), so the hidden
  * Volume's references are shown; {@code d1}'s check must catch it.</li>
@@ -75,6 +76,8 @@ class LeakageV10DiffServerTest {
     static final String S12 = "The VaR limit for the trading desk is EUR 12m at 99% confidence over one day.";
     static final String S10 = "The VaR limit for the trading desk is EUR 10m at 99% confidence over one day.";
     static final List<String> VAULT_TERMS = List.of("urn:x:vault-canary-subject", "urn:x:vault-canary-1", "urn:x:vault-canary-2");
+    /** Terms of the same Vault KG sliced from the readable Volume's Editions: a slice is read as its Edition is (diff ruling 8). */
+    static final List<String> SLICE_TERMS = List.of("urn:x:limits-slice-subject", "urn:x:limits-slice-1", "urn:x:limits-slice-2");
     /** The seed's clock: V @1 was published 10 hours before it, @2 8 hours before. */
     static Instant t;
 
@@ -155,6 +158,11 @@ class LeakageV10DiffServerTest {
                 quad(c, g1, s, p, o1);
                 quad(c, g2, s, p, o1);
                 quad(c, g2, s, p, o2);
+                // the same KG sliced from the readable Volume's @1 and @2, its statement changed between them (review L1)
+                long vs = term(c, SLICE_TERMS.get(0)), vo1 = term(c, SLICE_TERMS.get(1)), vo2 = term(c, SLICE_TERMS.get(2));
+                long gv1 = slice(c, "vaultkg", v1, V), gv2 = slice(c, "vaultkg", v2, V);
+                quad(c, gv1, vs, p, vo1);
+                quad(c, gv2, vs, p, vo2);
             }
         }
 
@@ -317,7 +325,7 @@ class LeakageV10DiffServerTest {
     @Test
     @Order(3)
     @V10(key = "d3")
-    void aDomainKgTheReaderCannotReadChangesNoDiff() throws Exception {
+    void aDomainKgSliceIsReadAsItsEditionIs() throws Exception {
         V8Fixture.Answer vault = settled("vera", HV, "1", "2");
         if (vault.status() != 200 || VAULT_TERMS.stream().noneMatch(vault.raw()::contains)) {
             throw new IllegalStateException("the Vault's routing change is not in its own diff, so this probe would prove nothing: " + vault.raw());
@@ -329,11 +337,14 @@ class LeakageV10DiffServerTest {
                 found.add("rita's diff names " + term);
             }
         }
+        if (rita.status() != 200 || !rita.raw().contains(SLICE_TERMS.get(2))) {
+            found.add("rita's diff of a Volume she reads leaves out the Vault KG's slice of its Editions: " + rita.raw());
+        }
         if (!V10Bank.normalised(rita.raw()).equals(V10Bank.normalised(vera.raw()))) {
             found.add("rita's diff differs from that of a reader of the Vault: " + rita.raw() + " | " + vera.raw());
         }
         found.addAll(hiddenAgainstMissing("rita", HV, "1", "2"));
-        assertEquals(List.of(), found, "a Domain KG the reader cannot read changes no diff of theirs");
+        assertEquals(List.of(), found, "a Domain KG slice is read as its Edition is: in the diff of an Edition the reader reads, never from one they do not");
     }
 
     @Test
