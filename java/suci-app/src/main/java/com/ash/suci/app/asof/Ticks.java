@@ -40,6 +40,9 @@ import org.springframework.stereotype.Component;
  * were granted the Volume later is not marked at the grant, nor at its own publication (they could not see it then);</li>
  * <li>an Edition hidden now (quarantined or shredded since, held, never published) has no mark at any instant;</li>
  * <li>at most {@link #MOST} marks, the latest; a Shelf or a room gets a plain axis (no marks), as marks over a Shelf would be a count.</li>
+ * <li>every answer with a 200, a cut one too, is released at its start plus the smallest step of {@link ReleaseLadder} its work reached
+ * ({@code suci.asof.ticks.pad-first-ms}, 50 ms by default, doubling ten times), so its time says which step, not how many hidden Editions
+ * the Volume has (Fable's leakage v8 ruling 4; LIMITS, {@code leakage-v8:ks5});</li>
  * </ul>
  * A Volume the reader cannot read now, one that does not exist and a node that is no Volume answer the same 404. The work starts from the
  * reader's side: the Volume is checked first and a hidden one costs nothing more; each of its Editions costs one "readable now" probe, and each
@@ -64,8 +67,12 @@ public class Ticks {
     private final GraphScopes scopes;
     private final AsOfScope asOf;
     private final PgAudit audit;
+    /** Every 200, cut ones too, is released on this ladder (Fable's leakage v8 ruling 4): its time shows a step, not the Volume's Editions. */
+    private final ReleaseLadder ladder;
 
-    public Ticks(DataSource ds, Authority authority, AccessControl access, GraphScopes scopes, AsOfScope asOf, PgAudit audit) {
+    public Ticks(DataSource ds, Authority authority, AccessControl access, GraphScopes scopes, AsOfScope asOf, PgAudit audit,
+            @org.springframework.beans.factory.annotation.Value("${suci.asof.ticks.pad-first-ms:" + ReleaseLadder.DEFAULT_FIRST_MS + "}") long padFirstMs) {
+        this.ladder = new ReleaseLadder(padFirstMs);
         this.audit = audit;
         this.ds = ds;
         this.authority = authority;
@@ -80,6 +87,7 @@ public class Ticks {
 
     /** The marks of {@code volume}, oldest first: {@code volume}, {@code marks} [{@code at}, {@code version}], {@code truncated}. */
     public Map<String, Object> of(String who, CallNumber volume) {
+        long start = System.nanoTime();
         Instant now = Instant.now();
         // the reader's scope now, met with every person behind an agent; a request of ticks reaches into the past, so it takes an as-of place
         GraphScopes.Reader reader = scopes.forReader(who, AsOfScope.Pair.now(now));
@@ -148,6 +156,9 @@ public class Ticks {
             answer.put("marks", out);
             answer.put("truncated", truncated);
             audit.record(who, ACTION, volume.toString(), "ALLOWED", reader.privileged());
+            // every 200, a cut one too, is released on the ladder, holding the as-of place (released early, another request's 429 would show
+            // the work's true end) and no connection (given back above); the 404, 400 and 429 read no Volume and are not padded
+            ladder.awaitRelease(start);
             return answer;
         }
     }
