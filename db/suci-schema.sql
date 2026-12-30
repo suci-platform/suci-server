@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.25.0');
+INSERT INTO schema_info (version) VALUES ('0.26.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -274,6 +274,11 @@ INSERT INTO permissions VALUES
   ('shelf.share','CONTENT','Share Shelves and Study Tables with others');
 INSERT INTO role_permissions VALUES ('reader','shelf.create'),('writer','shelf.create'),('curator','shelf.create'),('curator','shelf.share'),
   ('agent','shelf.create');
+-- The Librarian (Sprint 14): librarian.ask asks a question of a Reading Room (a view of a Shelf the asker sees). Content roles carry it; the
+-- agent role does not (owner decision 3): a model asking a model doubles the injection surface and spends budgets at machine speed. The
+-- Librarian reads only what LibrarySearch gives the asker, so the permission adds no reach, only the right to spend a model on it.
+INSERT INTO permissions VALUES ('librarian.ask','CONTENT','Ask the Librarian about what you may read on a Shelf');
+INSERT INTO role_permissions VALUES ('reader','librarian.ask'),('writer','librarian.ask'),('curator','librarian.ask');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -1135,6 +1140,12 @@ CREATE TABLE model_cards (
   -- a card of another kind than LLM may say: Tier 3 holds a passage in any language an LLM card does not list.
   languages         TEXT[] CONSTRAINT model_cards_languages CHECK (languages IS NULL OR (cardinality(languages) BETWEEN 1 AND 64
                       AND array_position(languages, NULL) IS NULL AND array_to_string(languages, ',') ~ '^[a-z]{2}(,[a-z]{2})*$')),
+  -- (S14) what an LLM card's model may be used for: EXTRACT (Tier 3) and ANSWER (the Librarian), each once; part of the hashed card. Null
+  -- means EXTRACT only, as every card before S14 says. Only an LLM card may list usages: the Librarian refuses to answer unless an APPROVED
+  -- card listing ANSWER matches the running model's digest.
+  usages            TEXT[] CONSTRAINT model_cards_usages CHECK (usages IS NULL OR (kind = 'LLM' AND array_ndims(usages) = 1
+                      AND cardinality(usages) BETWEEN 1 AND 2 AND array_position(usages, NULL) IS NULL AND usages <@ ARRAY['EXTRACT','ANSWER']
+                      AND (cardinality(usages) = 1 OR usages[array_lower(usages, 1)] <> usages[array_lower(usages, 1) + 1]))),
   card              JSONB NOT NULL,
   card_sha256       TEXT NOT NULL CHECK (card_sha256 ~ '^[0-9a-f]{64}$'),
   state             TEXT NOT NULL DEFAULT 'DRAFT' CHECK (state IN ('DRAFT','PROPOSED','APPROVED','RETIRED')),
@@ -1156,6 +1167,8 @@ CREATE TABLE model_cards (
   CONSTRAINT model_cards_llm_languages CHECK (kind <> 'LLM' OR languages IS NOT NULL));
 -- the gate's question: is there an APPROVED card for this hash
 CREATE INDEX model_cards_approved ON model_cards (model_sha256) WHERE state = 'APPROVED';
+-- the Librarian's gate: an APPROVED card for ANSWER at this hash
+CREATE INDEX model_cards_answer ON model_cards (model_sha256) WHERE state = 'APPROVED' AND 'ANSWER' = ANY (usages);
 CREATE UNIQUE INDEX model_cards_sha ON model_cards (card_sha256);
 
 -- What may change of a card: its state, forward once per step, and the who and when of that step; nothing else, and never a delete.
@@ -1276,9 +1289,14 @@ CREATE INDEX facts_value ON facts (kind, currency, value);
 -- Policies: bitemporal per subtree, the nearest one wins. max_residency is the furthest a passage may travel: local (this installation's own
 -- model server), bank-cloud (the bank's tenancy) or external. locked: an off policy here cannot be turned on lower down (an MNPI Wing).
 -- Widening (on, or a further residency) is proposed and approved (llm.policy.set); narrowing applies at once.
+-- purpose (S14): EXTRACT is Tier 3 over one Edition's passage; ANSWER is the Librarian over a reader's passages. Each purpose has its own
+-- policies, off where none is set, so ANSWER is off everywhere until someone turns it on (llm.policy.set, four eyes) and an EXTRACT policy
+-- never turns the Librarian on. A lock of either purpose turns ANSWER off below it (an MNPI Wing is closed to every model); EXTRACT reads
+-- EXTRACT rows only, as before S14. ANSWER goes to a local model only (owner decision 2) and has no after-publish queue.
 CREATE TABLE llm_policies (
   policy_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   scope_path    ltree NOT NULL,
+  purpose       TEXT NOT NULL DEFAULT 'EXTRACT' CHECK (purpose IN ('EXTRACT','ANSWER')),
   enabled       BOOLEAN NOT NULL DEFAULT FALSE,
   max_residency TEXT NOT NULL DEFAULT 'local' CHECK (max_residency IN ('local','bank-cloud','external')),
   locked        BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1288,10 +1306,11 @@ CREATE TABLE llm_policies (
   set_by        TEXT NOT NULL,
   change_id     UUID REFERENCES admin_changes(change_id),
   CHECK (NOT locked OR NOT enabled),
+  CONSTRAINT llm_policies_answer_local CHECK (purpose = 'EXTRACT' OR (max_residency = 'local' AND NOT queue_after_publish)),
   CHECK (valid_to IS NULL OR valid_to > valid_from),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE INDEX llm_policies_scope ON llm_policies USING GIST (scope_path);
-CREATE UNIQUE INDEX llm_policies_current ON llm_policies (scope_path) WHERE tx_to IS NULL AND valid_to IS NULL;
+CREATE UNIQUE INDEX llm_policies_current ON llm_policies (scope_path, purpose) WHERE tx_to IS NULL AND valid_to IS NULL;
 
 -- Prompt templates, versioned; never changed (a change is a new version).
 CREATE TABLE llm_prompts (
@@ -1304,10 +1323,13 @@ CREATE TABLE llm_prompts (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (prompt_id, version));
 
--- Budgets per subtree and period; the tightest budget covering a request wins. Proposed and approved (llm.budget.set).
+-- Budgets per subtree and period; the tightest budget covering a request wins. Proposed and approved (llm.budget.set). A budget is for one
+-- purpose (S14): EXTRACT budgets charge Tier 3 by the Edition's Volume; the Librarian's installation budget is one ANSWER row at the root
+-- (scope_path ''), and its per-reader daily tokens are a setting (librarian.reader.daily-tokens), not a row.
 CREATE TABLE llm_budgets (
   budget_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   scope_path    ltree NOT NULL,
+  purpose       TEXT NOT NULL DEFAULT 'EXTRACT' CHECK (purpose IN ('EXTRACT','ANSWER')),
   period        TEXT NOT NULL CHECK (period IN ('DAY','MONTH')),
   max_tokens    BIGINT CHECK (max_tokens > 0),
   max_cost      NUMERIC CHECK (max_cost > 0),
@@ -1319,6 +1341,7 @@ CREATE TABLE llm_budgets (
   CHECK ((max_cost IS NULL) = (currency IS NULL)),
   CHECK (tx_to IS NULL OR tx_to > tx_from));
 CREATE INDEX llm_budgets_scope ON llm_budgets USING GIST (scope_path) WHERE tx_to IS NULL;
+CREATE UNIQUE INDEX llm_budgets_current ON llm_budgets (scope_path, purpose, period) WHERE tx_to IS NULL;
 
 -- What each budget has spent and holds reserved in a period. Reserved before any network call, by one conditional UPDATE per covering budget
 -- (in budget_id order, so two requests never deadlock), then settled with the actual usage or released; a sweeper releases what expired.
@@ -1351,6 +1374,9 @@ CREATE INDEX llm_ledger_open ON llm_ledger (expires_at) WHERE kind = 'RESERVE';
 -- recorded answer. cache_key never crosses Editions (a hit from another Edition would tell that the passage is there); for ENVELOPE Editions
 -- request_sha256 is an HMAC under the Edition key, and the prompt and response are stored only encrypted under it (prompt_enc, response_enc).
 -- For protection NONE they are stored as the Edition itself is, in plaintext. Shredding deletes the rows of the Edition's calls.
+-- A Librarian call (S14) has answer_id and no card_id: it is never in the replay cache (which is per Edition), and it keeps hashes only, no
+-- text in either form; the question and the answer are sealed in librarian_answers, and the prompt is rebuilt from the recorded passages.
+-- answer_id has no foreign key: the call is recorded before its answer, which is written once the quotes are checked.
 CREATE TABLE llm_calls (
   call_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   card_id         UUID REFERENCES catalog_cards(card_id),
@@ -1381,11 +1407,17 @@ CREATE TABLE llm_calls (
   response_enc    BYTEA,
   at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   model_card_id   UUID REFERENCES model_cards(model_card_id),   -- Sprint 12: the card the model ran under
+  answer_id       UUID,                                          -- Sprint 14: the Librarian's answer this call was made for
   FOREIGN KEY (prompt_id, prompt_version) REFERENCES llm_prompts(prompt_id, version),
   CHECK (prompt_text IS NULL OR prompt_enc IS NULL),
-  CHECK (response_text IS NULL OR response_enc IS NULL));
+  CHECK (response_text IS NULL OR response_enc IS NULL),
+  CONSTRAINT llm_calls_answer CHECK (answer_id IS NULL OR (card_id IS NULL AND cache_key IS NULL AND prompt_text IS NULL AND response_text IS NULL
+                                     AND prompt_enc IS NULL AND response_enc IS NULL)));
 CREATE INDEX llm_calls_replay ON llm_calls (card_id, cache_key) WHERE status = 'OK';
 CREATE INDEX llm_calls_card ON llm_calls (card_id, at);
+CREATE INDEX llm_calls_answer ON llm_calls (answer_id) WHERE answer_id IS NOT NULL;
+-- the Librarian's per-reader daily tokens are counted from the reader's own answer calls
+CREATE INDEX llm_calls_answer_principal ON llm_calls (principal, at) WHERE answer_id IS NOT NULL;
 
 -- Which model produced an Edition's extraction (Sprint 12): one row per Edition and tier each time the tier runs on it, never per mention. A
 -- re-extraction adds a row; the newest says which card the Edition's current output came from, and older output keeps its older card.
@@ -1989,6 +2021,148 @@ CREATE TRIGGER shelf_shares_close_only BEFORE UPDATE OR DELETE ON shelf_shares F
 CREATE TRIGGER shelf_shares_no_truncate BEFORE TRUNCATE ON shelf_shares FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
+-- The Librarian (Sprint 14): answers to a reader's question about a Reading Room, which is a view of a Shelf and not a stored object (owner
+-- decision 6). The model reads only passages that LibrarySearch gave the asker, on that Shelf, at that instant; these tables record exactly
+-- which, so an answer can be replayed and re-checked against the reader's scope at every later read.
+--
+-- An answer is append-only. What may change is only its sealed text, forgotten: question_enc and response_enc are AES-256-GCM (Envelope)
+-- under the answer's own data key, bound to the answer_id, and key_enc is that key wrapped by a key ring's master key, as a feed
+-- subscription's key_enc is. Forgetting deletes all three and says why (purged): EXPIRED, by the librarian.expire work after retention
+-- (owner decision 5: 400 days by default, never under six months), or SHREDDED, when a card the answer's passages came from is shredded (a
+-- kept answer would quote shredded text). Every hash stays, as proof of what was asked and answered.
+-- valid_at and known_at are the one fixed pair every step used: a missing knownAt is the server's clock when the ask began, never "now" later.
+-- search_request is the LibrarySearch request as made (modes, limit, statsVersion, embedModel, queryId). result: ANSWERED (at least one
+-- sentence kept), NO_SUPPORT (no hit, or no sentence with a verified quote: the fixed refusal), POLICY (no passage may go to a model, or no
+-- approved ANSWER card), OVER_BUDGET, FAILED. dropped: the sentences removed by the quote check. call_id is the model call, when one was made.
+CREATE TABLE librarian_answers (
+  answer_id        UUID PRIMARY KEY,
+  ask_key          TEXT NOT NULL CHECK (char_length(ask_key) BETWEEN 1 AND 200),   -- the caller's idempotency key: a retry gets this answer
+  principal        TEXT NOT NULL REFERENCES principals(principal_id),
+  shelf_id         UUID NOT NULL REFERENCES shelves(shelf_id),
+  shelf_version    INT NOT NULL CHECK (shelf_version > 0),
+  valid_at         TIMESTAMPTZ NOT NULL,
+  known_at         TIMESTAMPTZ NOT NULL,
+  question_sha256  TEXT NOT NULL CHECK (question_sha256 ~ '^[0-9a-f]{64}$'),
+  question_enc     BYTEA,
+  key_enc          BYTEA,
+  search_request   JSONB NOT NULL CHECK (jsonb_typeof(search_request) = 'object'),
+  prompt_id        TEXT,
+  prompt_version   INT,
+  prompt_sha256    TEXT CHECK (prompt_sha256 ~ '^[0-9a-f]{64}$'),
+  schema_sha256    TEXT CHECK (schema_sha256 ~ '^[0-9a-f]{64}$'),
+  model            TEXT,
+  model_digest     TEXT,
+  model_card_id    UUID REFERENCES model_cards(model_card_id),
+  params           JSONB CHECK (params IS NULL OR jsonb_typeof(params) = 'object'),   -- temperature 0, the seed, the token caps
+  call_id          UUID REFERENCES llm_calls(call_id),
+  request_sha256   TEXT CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+  response_sha256  TEXT CHECK (response_sha256 ~ '^[0-9a-f]{64}$'),                -- the model's output as it came
+  response_enc     BYTEA,
+  answer_sha256    TEXT CHECK (answer_sha256 ~ '^[0-9a-f]{64}$'),                  -- the answer as served, after the quote check
+  dropped          INT NOT NULL DEFAULT 0 CHECK (dropped >= 0),
+  result           TEXT NOT NULL CHECK (result IN ('ANSWERED','NO_SUPPORT','POLICY','OVER_BUDGET','FAILED')),
+  purged           TEXT CHECK (purged IN ('EXPIRED','SHREDDED')),
+  purged_at        TIMESTAMPTZ,
+  at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (principal, ask_key),
+  FOREIGN KEY (prompt_id, prompt_version) REFERENCES llm_prompts(prompt_id, version),
+  CONSTRAINT librarian_answers_sealed CHECK ((question_enc IS NULL AND response_enc IS NULL) OR key_enc IS NOT NULL),
+  CONSTRAINT librarian_answers_response CHECK (response_enc IS NULL OR response_sha256 IS NOT NULL),
+  CONSTRAINT librarian_answers_call CHECK (call_id IS NULL OR (prompt_id IS NOT NULL AND prompt_version IS NOT NULL AND prompt_sha256 IS NOT NULL
+                                           AND schema_sha256 IS NOT NULL AND model IS NOT NULL AND request_sha256 IS NOT NULL)),
+  CONSTRAINT librarian_answers_answered CHECK (result <> 'ANSWERED' OR (call_id IS NOT NULL AND model_card_id IS NOT NULL
+                                               AND response_sha256 IS NOT NULL AND answer_sha256 IS NOT NULL)),
+  CONSTRAINT librarian_answers_purged CHECK ((purged IS NULL) = (purged_at IS NULL)
+                                             AND (purged IS NULL OR (question_enc IS NULL AND response_enc IS NULL AND key_enc IS NULL))));
+CREATE INDEX librarian_answers_own ON librarian_answers (principal, at DESC, answer_id);    -- a reader's own answers, newest first
+CREATE INDEX librarian_answers_expiring ON librarian_answers (at)
+  WHERE question_enc IS NOT NULL OR response_enc IS NOT NULL OR key_enc IS NOT NULL;   -- what librarian.expire still has to forget
+
+-- The passages the Librarian was given, in prompt order (rank 1 is passage 1 of the prompt), in S11's unit: the card, the passage's ordinal
+-- and the SHA-256 of its text. used: the passage went into the prompt; false when its nearest ANSWER policy is off (it is still listed,
+-- since the reader may read it). injection_suspect: the passage matched the injection patterns; it is kept and flagged, never dropped. A
+-- shred keeps these rows: they hold ids and a hash, and say which answers to forget.
+CREATE TABLE librarian_answer_passages (
+  answer_id          UUID NOT NULL REFERENCES librarian_answers(answer_id),
+  rank               INT NOT NULL CHECK (rank BETWEEN 1 AND 64),
+  card_id            UUID NOT NULL REFERENCES catalog_cards(card_id),
+  ordinal            INT NOT NULL CHECK (ordinal >= 0),
+  chunk_sha256       TEXT NOT NULL CHECK (chunk_sha256 ~ '^[0-9a-f]{64}$'),
+  used               BOOLEAN NOT NULL,
+  injection_suspect  BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (answer_id, rank));
+CREATE INDEX librarian_answer_passages_card ON librarian_answer_passages (card_id);    -- for a shred
+
+-- What may change of an answer: its sealed text, only ever to nothing, with why and when, once. Nothing else, and never a delete.
+CREATE FUNCTION librarian_answers_only_forget() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  sealed CONSTANT TEXT[] := ARRAY['question_enc','response_enc','key_enc','purged','purged_at'];
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: answers are never deleted; only their sealed text is forgotten' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (to_jsonb(NEW) - sealed) <> (to_jsonb(OLD) - sealed) THEN
+    RAISE EXCEPTION 'suci: an answer is never altered; only its sealed text is forgotten' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.question_enc IS NOT NULL AND NEW.question_enc IS DISTINCT FROM OLD.question_enc)
+     OR (NEW.response_enc IS NOT NULL AND NEW.response_enc IS DISTINCT FROM OLD.response_enc)
+     OR (NEW.key_enc IS NOT NULL AND NEW.key_enc IS DISTINCT FROM OLD.key_enc) THEN
+    RAISE EXCEPTION 'suci: an answer''s sealed text is only ever forgotten' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.purged IS NOT NULL AND (NEW.purged, NEW.purged_at) IS DISTINCT FROM (OLD.purged, OLD.purged_at) THEN
+    RAISE EXCEPTION 'suci: an answer is forgotten once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.purged IS NULL AND (NEW.question_enc, NEW.response_enc, NEW.key_enc) IS DISTINCT FROM (OLD.question_enc, OLD.response_enc, OLD.key_enc) THEN
+    RAISE EXCEPTION 'suci: forgetting an answer''s text says why' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER librarian_answers_only_forget BEFORE UPDATE OR DELETE ON librarian_answers FOR EACH ROW EXECUTE FUNCTION librarian_answers_only_forget();
+CREATE TRIGGER librarian_answers_no_truncate BEFORE TRUNCATE ON librarian_answers FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER librarian_answer_passages_append_only BEFORE UPDATE OR DELETE ON librarian_answer_passages FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER librarian_answer_passages_no_truncate BEFORE TRUNCATE ON librarian_answer_passages FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The shred rule: forgets the sealed text of every answer given any passage of these cards; returns how many answers it forgot. Called by
+-- whatever erases what was read out of an Edition (PgEditionKeys.eraseDerived), in the shred's own transaction.
+CREATE FUNCTION librarian_forget(cards UUID[]) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n INT;
+BEGIN
+  UPDATE librarian_answers a SET question_enc = NULL, response_enc = NULL, key_enc = NULL, purged = 'SHREDDED', purged_at = now()
+   WHERE a.answer_id IN (SELECT p.answer_id FROM librarian_answer_passages p WHERE p.card_id = ANY (cards))
+     AND (a.question_enc IS NOT NULL OR a.response_enc IS NOT NULL OR a.key_enc IS NOT NULL);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+
+-- Retention (work kind librarian.expire): forgets the sealed text of at most batch answers recorded before cutoff, oldest first; returns how
+-- many. Refuses a cutoff less than six months back (the EU AI Act keeps logs at least that long), whatever a setting says.
+CREATE FUNCTION librarian_expire(cutoff TIMESTAMPTZ, batch INT) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n INT;
+BEGIN
+  IF cutoff > now() - interval '183 days' THEN
+    RAISE EXCEPTION 'suci: answers are kept at least six months' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF batch IS NULL OR batch < 1 OR batch > 10000 THEN
+    RAISE EXCEPTION 'suci: an expiry batch is 1 to 10000 answers' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  UPDATE librarian_answers a SET question_enc = NULL, response_enc = NULL, key_enc = NULL, purged = 'EXPIRED', purged_at = now()
+   WHERE a.answer_id IN (SELECT x.answer_id FROM librarian_answers x
+                          WHERE x.at < cutoff AND (x.question_enc IS NOT NULL OR x.response_enc IS NOT NULL OR x.key_enc IS NOT NULL)
+                          ORDER BY x.at, x.answer_id LIMIT batch FOR UPDATE SKIP LOCKED);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+
+-- A reader's own recent Reading Rooms, for "pick up where you left off": written and read only for the principal themselves, and joined
+-- through the Shelf visibility rule on every read, so a Shelf no longer visible is never listed.
+CREATE TABLE room_visits (
+  principal   TEXT NOT NULL REFERENCES principals(principal_id) ON DELETE CASCADE,
+  shelf_id    UUID NOT NULL REFERENCES shelves(shelf_id),
+  last_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (principal, shelf_id));
+CREATE INDEX room_visits_recent ON room_visits (principal, last_at DESC, shelf_id);
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
 -- The change feed (Sprint 12, F-EVT-01): what the feed needs beside publication_log. The scope rule, the cursor and the event ids are the
 -- server's (app/feed); these tables hold no event text, no title and no hash of content.
 
@@ -2146,7 +2320,7 @@ CREATE TABLE cluster_leases (
 CREATE TABLE work_queue (
   work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep; S13: shelf.backfill,
-                                                     -- shelf.expire, shelf.recompile, tier3.reextract
+                                                     -- shelf.expire, shelf.recompile, tier3.reextract; S14: librarian.expire
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),

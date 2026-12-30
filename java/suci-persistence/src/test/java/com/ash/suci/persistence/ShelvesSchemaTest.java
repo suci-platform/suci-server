@@ -18,7 +18,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Schema 0.25.0 (Sprint 13 foundation): the Shelves tables and what they refuse (a Study Table that is not static or does not expire within 90
+ * Schema 0.25.0 (Sprint 13 foundation, kept in 0.26.0): the Shelves tables and what they refuse (a Study Table that is not static or does not expire within 90
  * days, two ACTIVE versions, a rewritten version, a pin to another Volume's Edition, a home that is not a Library or a Wing, a changed Shelf);
  * SHELF graphs that are only ever one member Edition's, placed at its Volume by the database whatever the writer says; the permissions
  * shelf.create and shelf.share; model cards' languages; a move that takes a Shelf's routing roots and Volume index with it.
@@ -58,7 +58,6 @@ class ShelvesSchemaTest {
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
         assertEquals(List.of(SchemaFile.VERSION), strings("SELECT version FROM schema_info"));
-        assertEquals("0.25.0", SchemaFile.VERSION);
     }
 
     @Test
