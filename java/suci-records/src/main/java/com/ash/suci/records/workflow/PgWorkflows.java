@@ -10,6 +10,7 @@ import static com.ash.suci.records.store.RecordsStore.rows;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.AsOf;
+import com.ash.suci.core.access.CardScope;
 import com.ash.suci.core.access.Permission;
 import com.ash.suci.persistence.PgAdminChanges;
 import com.ash.suci.persistence.PgDock;
@@ -21,17 +22,20 @@ import com.ash.suci.records.Sealed;
 import com.ash.suci.records.store.Payload;
 import com.ash.suci.records.store.RecordsStore;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link Workflows} on PostgreSQL (S17 §7). Review rides the Hold Shelf. The Dock asks {@link #holdForReview} before it writes anything
- * derived (the graph step, after the SHACL gate or a curator's resolution of its hold): an Edition committed under a bound node is held with
+ * {@link Workflows} on PostgreSQL (S17 §7). Review rides the Hold Shelf. The Dock asks {@link #holdForReview} before it writes the graph,
+ * the routes, the index or the vectors (the graph step, after the SHACL gate or a curator's resolution of its hold): an Edition committed under a bound node is held with
  * reason REVIEW, gets a run on the definition then bound and the first step's review.step task. The last approval releases the hold, queues the
  * graph step again and the publish step writes RELEASED.
  *
@@ -78,6 +82,11 @@ public final class PgWorkflows implements Workflows {
 
     @Override
     public UUID define(String code, List<WorkflowStep> steps, String actor) {
+        return defineFrom(code, () -> steps, actor);
+    }
+
+    /** {@link #define} with the steps built only after the caller's right is checked (a step refuses its own bad input). */
+    public UUID defineFrom(String code, Supplier<List<WorkflowStep>> given, String actor) {
         return store.act(RecordsVocabulary.AUDIT_WORKFLOW, "definition", actor, c -> {
             if (!manages(c, actor)) {
                 throw new RecordsException(Kind.MISSING, NO_WORKFLOW);
@@ -87,6 +96,12 @@ public final class PgWorkflows implements Workflows {
             }
             if (WorkflowDefinition.BUILT_IN.equals(code)) {
                 throw new RecordsException(Kind.REFUSED, "The built-in workflow is not redefined.");
+            }
+            List<WorkflowStep> steps;
+            try {
+                steps = given.get();
+            } catch (IllegalArgumentException | NullPointerException e) {
+                throw new RecordsException(Kind.INVALID, "A step names a permission and one to five people.");
             }
             if (steps == null || steps.isEmpty() || steps.size() > 5 || steps.stream().anyMatch(java.util.Objects::isNull)) {
                 throw new RecordsException(Kind.INVALID, "A workflow has one to five steps.");
@@ -178,44 +193,40 @@ public final class PgWorkflows implements Workflows {
     // --------------------------------------------------------------------------------------------------------------------- the Dock
 
     /**
-     * Asked by the Dock before it writes anything derived from an Edition. False: no review is owed (none bound, or the run is APPROVED).
-     * True: the Edition is held with reason REVIEW and the claimed work is closed; a first time also starts its run and first task, in the same
-     * transaction.
+     * Asked by the Dock before it writes the graph, the routes, the index or the vectors (extractions and facts are there already). False: no
+     * review is owed (none bound, or the run is APPROVED). True: the Edition is held with reason REVIEW and the claimed work is closed; a first
+     * time also starts its run and first task. What is owed is read in the hold's own transaction.
      */
     public boolean holdForReview(PgDock.Work work, String node, UUID acquisition, UUID card, String author) {
-        record Owed(UUID definition, String sha256, boolean started) {
+        return dock.holdForReview(work, node, acquisition, card, c -> owed(c, card, author));
+    }
+
+    private Optional<PgDock.Owed> owed(Connection c, UUID card, String author) throws SQLException {
+        String state = one(c, "SELECT state FROM workflow_runs WHERE card_id = ?", card);
+        if ("APPROVED".equals(state)) {
+            return Optional.empty();
         }
-        Owed owed = store.read(c -> {
-            String run = one(c, "SELECT state FROM workflow_runs WHERE card_id = ?", card);
-            if ("APPROVED".equals(run)) {
-                return null;
-            }
-            if (run != null) {
-                return rows(c, "SELECT d.definition_id, d.sha256 FROM workflow_runs r JOIN workflow_definitions d ON d.definition_id = r.definition_id "
-                        + "WHERE r.card_id = ?", rs -> new Owed(rs.getObject(1, UUID.class), rs.getString(2), true), card).getFirst();
-            }
-            // the binding in force when the Edition was committed, the nearest up the tree
-            return rows(c, "SELECT d.definition_id, d.sha256 FROM catalog_cards cc JOIN library_nodes v ON v.node_id = cc.volume_node_id "
-                    + "JOIN library_nodes n ON n.ltree_path @> v.ltree_path JOIN workflow_bindings b ON b.node_id = n.node_id "
-                    + "AND b.tx_from <= cc.committed_at AND (b.tx_to IS NULL OR b.tx_to > cc.committed_at) AND b.valid_from <= cc.committed_at "
-                    + "AND (b.valid_to IS NULL OR b.valid_to > cc.committed_at) JOIN workflow_definitions d ON d.definition_id = b.definition_id "
-                    + "WHERE cc.card_id = ? ORDER BY nlevel(n.ltree_path) DESC LIMIT 1",
-                    rs -> new Owed(rs.getObject(1, UUID.class), rs.getString(2), false), card).stream().findFirst().orElse(null);
-        });
-        if (owed == null) {
-            return false;
+        if (state != null) {
+            return rows(c, "SELECT d.sha256 FROM workflow_runs r JOIN workflow_definitions d ON d.definition_id = r.definition_id WHERE r.card_id = ?",
+                    rs -> new PgDock.Owed(rs.getString(1), x -> {
+                    }), card).stream().findFirst();
         }
-        dock.holdForReview(work, node, acquisition, card, owed.sha256(), c -> {
-            if (owed.started()) {
-                return;
-            }
-            UUID run = UUID.randomUUID();
-            exec(c, "INSERT INTO workflow_runs (run_id, card_id, definition_id, author) VALUES (?, ?, ?, ?)", run, card, owed.definition(), author);
-            Run r = run(c, run, false);
-            task(c, r, 0);
-            store.audit(c, author, RecordsVocabulary.AUDIT_WORKFLOW, run.toString(), "ALLOWED", "start");
-        });
-        return true;
+        // the binding in force when the Edition was committed, the nearest up the tree
+        return rows(c, "SELECT d.definition_id, d.sha256 FROM catalog_cards cc JOIN library_nodes v ON v.node_id = cc.volume_node_id "
+                + "JOIN library_nodes n ON n.ltree_path @> v.ltree_path JOIN workflow_bindings b ON b.node_id = n.node_id "
+                + "AND b.tx_from <= cc.committed_at AND (b.tx_to IS NULL OR b.tx_to > cc.committed_at) AND b.valid_from <= cc.committed_at "
+                + "AND (b.valid_to IS NULL OR b.valid_to > cc.committed_at) JOIN workflow_definitions d ON d.definition_id = b.definition_id "
+                + "WHERE cc.card_id = ? ORDER BY nlevel(n.ltree_path) DESC LIMIT 1", rs -> {
+                    UUID definition = rs.getObject(1, UUID.class);
+                    return new PgDock.Owed(rs.getString(2), x -> start(x, card, definition, author));
+                }, card).stream().findFirst();
+    }
+
+    private void start(Connection c, UUID card, UUID definition, String author) throws SQLException {
+        UUID id = UUID.randomUUID();
+        exec(c, "INSERT INTO workflow_runs (run_id, card_id, definition_id, author) VALUES (?, ?, ?, ?)", id, card, definition, author);
+        task(c, run(c, id, false), 0);
+        store.audit(c, author, RecordsVocabulary.AUDIT_WORKFLOW, id.toString(), "ALLOWED", "start");
     }
 
     /** In a withdrawal's transaction (PgHoldShelf): the open run becomes WITHDRAWN and its tasks are dismissed. */
@@ -245,6 +256,7 @@ public final class PgWorkflows implements Workflows {
             if (given < r.steps().get(r.step()).people()) {
                 return null;
             }
+            PgDock.reviewEvent(c, r.card(), "APPROVED");            // the author hears that a step passed
             closeTasks(c, run, actor, "DONE", "The step was approved.");
             if (r.step() + 1 < r.steps().size()) {
                 exec(c, "UPDATE workflow_runs SET step = step + 1 WHERE run_id = ?", run);
@@ -269,6 +281,7 @@ public final class PgWorkflows implements Workflows {
             exec(c, "UPDATE workflow_runs SET state = 'REJECTED', finished_at = now(), finished_by = ?, note_enc = ?, key_enc = ? WHERE run_id = ?",
                     actor, s.enc(), s.keyEnc(), r.id());
             closeTasks(c, run, actor, "DONE", "The Edition was rejected.");
+            PgDock.reviewEvent(c, r.card(), "REJECTED");            // never the sentence: that is read at the run
             store.audit(c, actor, RecordsVocabulary.AUDIT_WORKFLOW, run.toString(), "ALLOWED", "reject");
             return null;
         });
@@ -312,6 +325,46 @@ public final class PgWorkflows implements Workflows {
         });
     }
 
+    /** The run of an Edition, if the actor sees it. */
+    public Optional<UUID> runOf(UUID card, String actor) {
+        CardScope scope = access.scope(actor, Permission.READ, AsOf.now());
+        return store.read(c -> {
+            String id = one(c, "SELECT run_id FROM workflow_runs WHERE card_id = ?", card);
+            Run r = id == null ? null : run(c, UUID.fromString(id), false);
+            return r == null || !sees(c, r, actor, scope) ? Optional.<UUID>empty() : Optional.of(r.id());
+        });
+    }
+
+    /** The runs in one state that the actor sees, newest first, at most {@code most}. */
+    public List<WorkflowRun> runs(WorkflowState state, int most, String actor) {
+        CardScope scope = access.scope(actor, Permission.READ, AsOf.now());
+        return store.read(c -> {
+            List<WorkflowRun> out = new ArrayList<>();
+            if (!RecordsStore.person(c, actor)) {
+                return out;
+            }
+            // only runs at a node where the actor holds some role, or that they wrote; then each is judged as one is
+            try (PreparedStatement ps = c.prepareStatement("WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT gm.group_id, ids.depth + 1 "
+                    + "FROM group_members gm JOIN ids ON gm.member_id = ids.id WHERE gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now()) "
+                    + "AND gm.tx_to IS NULL AND ids.depth < 16) SELECT r.run_id FROM workflow_runs r JOIN catalog_cards cc ON cc.card_id = r.card_id "
+                    + "JOIN library_nodes v ON v.node_id = cc.volume_node_id WHERE r.state = ? AND (same_person(r.author, ?) OR EXISTS (SELECT 1 "
+                    + "FROM role_assignments ra WHERE ra.principal_id IN (SELECT id FROM ids) AND ra.scope_path @> v.ltree_path AND ra.valid_from <= now() "
+                    + "AND (ra.valid_to IS NULL OR ra.valid_to > now()) AND ra.tx_to IS NULL)) ORDER BY r.started_at DESC, r.run_id")) {
+                ps.setFetchSize(100);
+                RecordsStore.bind(ps, actor, state.name(), actor);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (out.size() < most && rs.next()) {
+                        Run r = run(c, rs.getObject(1, UUID.class), false);
+                        if (sees(c, r, actor, scope)) {
+                            out.add(new WorkflowRun(r.id(), r.card(), r.definition(), r.author(), r.step(), r.state()));
+                        }
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
     /** A rejection's sentence, for whoever sees the run; empty when there is none or a shred emptied it. */
     public Optional<String> note(UUID id, String actor) {
         return store.read(c -> {
@@ -331,7 +384,11 @@ public final class PgWorkflows implements Workflows {
     // ------------------------------------------------------------------------------------------------------------------------ helpers
 
     private boolean sees(Connection c, Run r, String actor) throws SQLException {
-        if (!RecordsStore.person(c, actor) || !access.scope(actor, Permission.READ, AsOf.now()).covers(r.callNumber())) {
+        return sees(c, r, actor, access.scope(actor, Permission.READ, AsOf.now()));
+    }
+
+    private static boolean sees(Connection c, Run r, String actor, CardScope scope) throws SQLException {
+        if (!RecordsStore.person(c, actor) || !scope.covers(r.callNumber())) {
             return false;
         }
         if (RecordsStore.samePerson(c, actor, r.author()) || holds(c, actor, RecordsVocabulary.WORKFLOW_MANAGE, r.path())

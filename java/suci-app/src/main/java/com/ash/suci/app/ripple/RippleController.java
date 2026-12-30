@@ -5,6 +5,7 @@ import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
 import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
+import com.ash.suci.records.RecordsVocabulary;
 import com.ash.suci.records.workflow.PgRecordTasks;
 import com.ash.suci.ripple.AnswerNotices;
 import com.ash.suci.ripple.Owner;
@@ -228,6 +229,9 @@ public class RippleController {
         m.put("document", t.document() == null ? null : t.document().toString());
         m.put("callNumber", t.callNumber());
         m.put("subjectId", t.subject().toString());
+        if (RecordsVocabulary.TASK_REVIEW_STEP.equals(t.kind())) {
+            m.put("runId", t.subject().toString());                     // the run to approve or reject
+        }
         m.put("cardId", t.card() == null ? null : t.card().toString());
         m.put("state", t.state());
         m.put("createdAt", t.createdAt().toString());

@@ -11,10 +11,11 @@ import com.ash.suci.records.RecordsException;
 import com.ash.suci.records.workflow.PgWorkflows;
 import com.ash.suci.records.workflow.WorkflowDefinition;
 import com.ash.suci.records.workflow.WorkflowRun;
+import com.ash.suci.records.workflow.WorkflowState;
 import com.ash.suci.records.workflow.WorkflowStep;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -33,11 +34,14 @@ import org.springframework.web.bind.annotation.RestController;
  * <li>{@code GET /api/v1/workflows}; {@code POST /api/v1/workflows} {@code {"code","steps":[{"permission","people"}]}} (workflow.manage).</li>
  * <li>{@code POST /api/v1/workflows/bindings} {@code {"node","definition","reason"}}: proposes workflow.bind (workflow.manage at the node; a
  * second person approves it at {@code /api/v1/admin/changes/{id}/approve}); {@code GET /api/v1/workflows/bindings?node=}.</li>
- * <li>{@code GET /api/v1/workflows/runs/{id}}; {@code POST …/approve}; {@code POST …/reject} {@code {"reason"}}.</li>
+ * <li>{@code GET /api/v1/workflows/runs?state=&limit=}: the runs the caller sees; {@code GET /api/v1/workflows/runs/{id}}; {@code POST …/approve}; {@code POST …/reject} {@code {"reason"}}.</li>
  * </ul>
  */
 @RestController
 public class WorkflowsController {
+
+    /** Runs in one list, at most. */
+    static final int MOST_RUNS = 100;
 
     private final PgWorkflows workflows;
     private final DockService dock;
@@ -70,17 +74,10 @@ public class WorkflowsController {
     @PostMapping("/api/v1/workflows")
     public Map<String, Object> define(@RequestBody(required = false) Define b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        // the right first: a caller without it hears of no workflow, whatever they sent
-        call(() -> workflows.definitions(who));
-        List<WorkflowStep> steps = new ArrayList<>();
-        for (Step s : b == null || b.steps() == null ? List.<Step>of() : b.steps()) {
-            try {
-                steps.add(new WorkflowStep(s.permission(), s.people() == null ? 0 : s.people()));
-            } catch (RuntimeException e) {
-                throw new SuciException(ErrorCode.BAD_REQUEST, "A step names a permission and one to five people.");
-            }
-        }
-        UUID id = call(() -> workflows.define(b == null ? null : b.code(), steps, who));
+        List<Step> given = b == null || b.steps() == null ? List.of() : b.steps();
+        // the steps are built only after the caller's right: without it they hear of no workflow, whatever they sent
+        UUID id = call(() -> workflows.defineFrom(b == null ? null : b.code(),
+                () -> given.stream().map(s -> new WorkflowStep(s.permission(), s.people() == null ? 0 : s.people())).toList(), who));
         return Map.of("definitionId", id.toString());
     }
 
@@ -107,6 +104,23 @@ public class WorkflowsController {
         m.put("node", node.toString());
         m.put("definition", call(() -> workflows.bound(node, who)).map(WorkflowsController::definition).orElse(null));
         return m;
+    }
+
+    @GetMapping("/api/v1/workflows/runs")
+    public Map<String, Object> runs(@RequestParam(name = "state", required = false) String state, @RequestParam(name = "limit", required = false) Integer limit,
+            @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        WorkflowState wanted;
+        try {
+            wanted = state == null || state.isBlank() ? WorkflowState.OPEN : WorkflowState.valueOf(state.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "state is open, approved, rejected or withdrawn.");
+        }
+        int most = limit == null ? MOST_RUNS : limit;
+        if (most < 1 || most > MOST_RUNS) {
+            throw new SuciException(ErrorCode.BAD_REQUEST, "limit is between 1 and " + MOST_RUNS + ".");
+        }
+        return Map.of("items", call(() -> workflows.runs(wanted, most, who)).stream().map(WorkflowsController::runView).toList());
     }
 
     @GetMapping("/api/v1/workflows/runs/{id}")
@@ -140,6 +154,12 @@ public class WorkflowsController {
 
     private Map<String, Object> view(UUID id, String who) {
         WorkflowRun r = call(() -> workflows.run(id, who)).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, PgWorkflows.NO_RUN));
+        Map<String, Object> m = runView(r);
+        m.put("reason", call(() -> workflows.note(id, who)).orElse(null));
+        return m;
+    }
+
+    private static Map<String, Object> runView(WorkflowRun r) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("runId", r.id().toString());
         m.put("cardId", r.cardId().toString());
@@ -147,7 +167,6 @@ public class WorkflowsController {
         m.put("author", r.author());
         m.put("step", r.step());
         m.put("state", r.state().name());
-        m.put("reason", call(() -> workflows.note(id, who)).orElse(null));
         return m;
     }
 

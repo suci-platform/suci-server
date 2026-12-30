@@ -472,6 +472,9 @@ its range stops the start with one sentence. The schema holds the hard ceilings 
 | `suci.dsar.search-seconds` | `15` | How often this node looks for queued DSAR searches (each run takes up to 20, then closes the cases whose time ran out) |
 | `suci.dsar.search-first-seconds` | `30` | How long after start the first DSAR search run waits |
 
+**Review workflows have no settings.** A workflow is defined at `POST /api/v1/workflows` (`workflow.manage`) and bound to a node at
+`POST /api/v1/workflows/bindings`, which a second person approves (`workflow.bind`).
+
 ## The Shelves API (Sprint 13)
 
 A Shelf selects Volumes and grants nothing: every answer is cut to the caller's own Library Card. A Shelf or node the caller cannot see is 404,

@@ -602,3 +602,11 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **The approver of a case reads its names first** at `GET /api/v1/dsar/cases/{id}/subject`; an approval without that audited read fails, and the officer proposes the case again.
 - **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
 - **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.
+
+## Review workflows (S17)
+
+- **Review is owed by the binding in force when the Edition was committed.** One committed before a binding was approved is not reviewed, even when a curator releases it from a SHACL hold later; the same is true of one committed while that approval was still being written.
+- **Extractions and facts exist before approval,** as for any held Edition. No graph, route, index or vector is written, readers see none of it, and a shred removes it.
+- **A rejected Edition stays held** until a curator withdraws it; the author sends a new Edition.
+- **A binding is replaced, never removed.** Removing a review needs its own two-person change, which is not built (R4).
+- **A step's permission counts through roles only,** and the approver must read the document now (walls included); a grant by Library Card ACL does not make a reviewer.

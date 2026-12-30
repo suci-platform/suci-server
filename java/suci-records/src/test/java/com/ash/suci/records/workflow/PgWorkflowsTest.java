@@ -55,6 +55,9 @@ class PgWorkflowsTest {
         // no right: the missing workflow, whatever was sent
         refused(Kind.MISSING, PgWorkflows.NO_WORKFLOW, () -> w.workflows.define("NOT A CODE", List.of(), "cora"));
         refused(Kind.MISSING, PgWorkflows.NO_WORKFLOW, () -> w.workflows.definitions("ivy"));
+        refused(Kind.MISSING, PgWorkflows.NO_WORKFLOW, () -> w.workflows.defineFrom("x", () -> List.of(new WorkflowStep("bad", 9)), "ivy"));
+        refused(Kind.INVALID, "A step names a permission and one to five people.",
+                () -> w.workflows.defineFrom("x", () -> List.of(new WorkflowStep("bad", 9)), "ada"));
         refused(Kind.REFUSED, "The built-in workflow is not redefined.", () -> w.workflows.define("review-approve", one, "ada"));
         refused(Kind.INVALID, "A workflow has one to five steps.", () -> w.workflows.define("six", java.util.Collections.nCopies(6, one.getFirst()), "ada"));
         refused(Kind.INVALID, "A step names a permission the server knows.",
@@ -168,6 +171,13 @@ class PgWorkflowsTest {
         assertEquals("REJECTED", w.one("SELECT state FROM workflow_runs WHERE run_id = '" + run + "'"));
         assertEquals("f", w.one("SELECT position('limit' IN encode(note_enc, 'escape')) > 0 FROM workflow_runs WHERE run_id = '" + run + "'"));
         assertEquals("The limit in section two is wrong.", w.workflows.note(run, "carl").orElseThrow());
+        assertEquals("1", w.one("SELECT count(*) FROM progress_events WHERE body ->> 'step' = 'review' AND body ->> 'state' = 'REJECTED'"));
+        assertEquals(run, w.workflows.runOf(h.card(), "wes").orElseThrow(), "the author sees their run");
+        assertEquals(List.of(run), w.workflows.runs(WorkflowState.REJECTED, 10, "carl").stream().map(WorkflowRun::id).toList());
+        for (String who : List.of("ivy", "mona", "ada", "wesbot")) {
+            assertTrue(w.workflows.runOf(h.card(), who).isEmpty(), who);
+            assertTrue(w.workflows.runs(WorkflowState.REJECTED, 10, who).isEmpty(), who);
+        }
         assertEquals("1", w.one("SELECT count(*) FROM hold_shelf WHERE card_id = '" + h.card() + "' AND resolved_at IS NULL"));
         assertEquals("f", w.one("SELECT edition_readable('" + h.card() + "', now())"));
         assertTrue(w.tasks.list("carl", "OPEN", 100).isEmpty());

@@ -443,34 +443,47 @@ public final class PgDock {
         });
     }
 
+    /** A review an Edition owes: the workflow definition's hash for the hold, and what writes the run and its first task. */
+    public record Owed(String definitionSha256, Results run) {
+    }
+
+    /** Whether an Edition owes a review, read in the hold's own transaction. */
+    public interface Review {
+        Optional<Owed> owed(Connection c) throws SQLException;
+    }
+
     /**
-     * The review gate held the Edition (S17 §7): in one transaction, the claimed work is closed without a step row, the acquisition is HELD, the
-     * Hold Shelf gets its REVIEW row (its report hash is the workflow definition's) and the Edition its QUARANTINED event, and {@code review}
-     * writes the run and its first task. A hold already open is left as it is (only the work is closed). The last approval releases it
-     * ({@link PgHoldShelf#approvedByWorkflow}).
+     * The review gate (S17 §7), in one transaction: while the claim is this node's, {@code review} says whether the Edition owes one. If not,
+     * nothing changes and the answer is false. If so, the claimed work is closed without a step row, the acquisition is HELD, the Hold Shelf
+     * gets its REVIEW row and the Edition its QUARANTINED event, and the run and its first task are written. A hold already open is left as it
+     * is (only the work is closed). The last approval releases it ({@link PgHoldShelf#approvedByWorkflow}).
      */
-    public void holdForReview(Work work, String node, UUID acquisition, UUID card, String definitionSha256, Results review) {
-        tx(c -> {
-            int mine;
-            try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL "
-                    + "WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ?")) {
+    public boolean holdForReview(Work work, String node, UUID acquisition, UUID card, Review review) {
+        return tx(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM work_queue WHERE work_id = ? AND state = 'CLAIMED' AND claimed_by = ? FOR UPDATE")) {
                 bind(ps, work.id(), node);
-                mine = ps.executeUpdate();
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new LostClaim(work.id());
+                    }
+                }
             }
-            if (mine != 1) {
-                throw new LostClaim(work.id());
+            Optional<Owed> owed = review.owed(c);
+            if (owed.isEmpty()) {
+                return false;
             }
+            exec(c, "UPDATE work_queue SET state = 'DONE', finished_at = now(), error = NULL WHERE work_id = ?", work.id());
             try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM hold_shelf WHERE card_id = ? AND resolved_at IS NULL")) {
                 bind(ps, card);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        return null;
+                        return true;
                     }
                 }
             }
             UUID id;
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO hold_shelf (card_id, reason, report_sha256) VALUES (?, 'REVIEW', ?) RETURNING hold_id")) {
-                bind(ps, card, definitionSha256);
+                bind(ps, card, owed.get().definitionSha256());
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     id = rs.getObject(1, UUID.class);
@@ -482,9 +495,15 @@ public final class PgDock {
             event(c, acquisition, "{\"step\":\"review\",\"state\":\"HELD\",\"node\":\"" + node + "\",\"detail\":"
                     + json("holdId", id, "reason", "REVIEW") + "}");
             event(c, acquisition, json("state", "HELD", "holdId", id));
-            review.write(c);
-            return null;
+            owed.get().run().write(c);
+            return true;
         });
+    }
+
+    /** A review's progress on the Edition's acquisition: a state code only, never a sentence. */
+    public static void reviewEvent(Connection c, UUID card, String state) throws SQLException {
+        exec(c, "INSERT INTO progress_events (stream, body) SELECT 'dock:' || acquisition_id, ?::jsonb FROM acquisitions WHERE card_id = ?",
+                json("step", "review", "state", state), card);
     }
 
     /** A step's recorded detail (JSON), if the step is done. */

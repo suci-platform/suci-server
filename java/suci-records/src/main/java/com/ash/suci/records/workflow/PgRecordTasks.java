@@ -13,6 +13,8 @@ import com.ash.suci.core.access.Permission;
 import com.ash.suci.records.RecordsVocabulary;
 import com.ash.suci.records.store.RecordsStore;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,6 +51,23 @@ public final class PgRecordTasks {
             + "t.due_at, t.closed_at, t.shredded_at IS NOT NULL, t.assignee_principal, t.assignee_group, t.by_permission, n.ltree_path::text, "
             + "t.due_at IS NULL OR t.due_at <= now() FROM tasks t LEFT JOIN library_nodes n ON n.node_id = t.node_id WHERE t.kind NOT LIKE 'ripple.%'";
 
+    /**
+     * The ids of the tasks in one state that could be the reader's: named to them, to a group of theirs, or asking a permission one of their
+     * roles gives at the task's node (at the installation, for a task about no document). Each branch is by an index; {@link #sees} decides.
+     * Parameters: reader, reader, state, state, state, state.
+     */
+    private static final String CANDIDATES = "WITH RECURSIVE ids(id, depth) AS (SELECT ?::text, 0 UNION SELECT gm.group_id, ids.depth + 1 "
+            + "FROM group_members gm JOIN ids ON gm.member_id = ids.id WHERE gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now()) "
+            + "AND gm.tx_to IS NULL AND ids.depth < 16), mine AS (SELECT DISTINCT rp.permission, ra.scope_path FROM role_assignments ra "
+            + "JOIN role_permissions rp ON rp.role_id = ra.role_id WHERE ra.principal_id IN (SELECT id FROM ids) AND ra.valid_from <= now() "
+            + "AND (ra.valid_to IS NULL OR ra.valid_to > now()) AND ra.tx_to IS NULL), cand AS ("
+            + "SELECT t.task_id FROM tasks t WHERE t.assignee_principal = ? AND t.state = ? "
+            + "UNION SELECT t.task_id FROM ids JOIN tasks t ON t.assignee_group = ids.id AND t.state = ? "
+            + "UNION SELECT t.task_id FROM mine m JOIN library_nodes h ON h.ltree_path <@ m.scope_path JOIN tasks t ON t.node_id = h.node_id "
+            + "AND t.state = ? AND t.by_permission = m.permission "
+            + "UNION SELECT t.task_id FROM tasks t WHERE t.node_id IS NULL AND t.state = ? "
+            + "AND t.by_permission IN (SELECT permission FROM mine WHERE scope_path = ''::ltree)) ";
+
     private final RecordsStore store;
     private final AccessControl access;
 
@@ -65,9 +84,17 @@ public final class PgRecordTasks {
             if (!RecordsStore.person(c, actor)) {
                 return out;
             }
-            for (Row r : rows(c, SELECT + " AND t.state = ? ORDER BY t.created_at DESC, t.task_id", PgRecordTasks::row, state)) {
-                if (out.size() < most && sees(c, actor, scope, r)) {
-                    out.add(r.task());
+            try (PreparedStatement ps = c.prepareStatement(CANDIDATES + SELECT + " AND t.task_id IN (SELECT task_id FROM cand) "
+                    + "ORDER BY t.created_at DESC, t.task_id")) {
+                ps.setFetchSize(100);                                   // read as far as the limit needs
+                RecordsStore.bind(ps, actor, actor, state, state, state, state);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (out.size() < most && rs.next()) {
+                        Row r = row(rs);
+                        if (sees(c, actor, scope, r)) {
+                            out.add(r.task());
+                        }
+                    }
                 }
             }
             return out;
@@ -90,7 +117,7 @@ public final class PgRecordTasks {
         });
     }
 
-    private static Row row(java.sql.ResultSet rs) throws SQLException {
+    private static Row row(ResultSet rs) throws SQLException {
         String kind = rs.getString(2);
         boolean shredded = rs.getBoolean(11);
         return new Row(new RecordTask(rs.getObject(1, UUID.class), kind, rs.getObject(3, UUID.class), rs.getObject(4, UUID.class), rs.getString(5),

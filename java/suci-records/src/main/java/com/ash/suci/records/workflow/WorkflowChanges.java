@@ -76,7 +76,7 @@ public final class WorkflowChanges implements ChangeHandler {
         }
         UUID definition = definition(Payload.read(payloadJson));
         Applying a = ChangeHandler.applying(c);
-        RecordsStore.exec(c, "UPDATE workflow_bindings SET tx_to = clock_timestamp() WHERE node_id = ? AND tx_to IS NULL", node.id());
+        RecordsStore.exec(c, "UPDATE workflow_bindings SET tx_to = now() WHERE node_id = ? AND tx_to IS NULL", node.id());
         RecordsStore.exec(c, "INSERT INTO workflow_bindings (node_id, definition_id, set_by, change_id) VALUES (?, ?, ?, ?)", node.id(), definition,
                 a.proposer(), a.changeId());
         store.audit(c, approver, RecordsVocabulary.AUDIT_WORKFLOW, node.callNumber().toString(), "ALLOWED", kind());

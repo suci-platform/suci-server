@@ -113,7 +113,7 @@ public final class DockService {
         this.gate = gate;
     }
 
-    /** Wired at start (WorkflowConfiguration): the graph step waits for it, so nothing is derived from an Edition that owes a review. */
+    /** Wired at start (WorkflowConfiguration): the graph step waits for it, so no graph, route, index or vector is written for an Edition that owes a review. */
     public void reviewGate(ReviewGate reviewGate) {
         this.reviewGate = reviewGate;
     }

@@ -96,7 +96,7 @@ public final class PgHoldShelf {
             also.write(c);
             PgDock.exec(c, "UPDATE acquisitions SET state = 'FAILED', finished_at = now(), error = ? WHERE acquisition_id = ?",
                     "withdrawn from the Hold Shelf by " + by, h.acquisitionId());
-            PgDock.event(c, h.acquisitionId(), PgDock.json("step", "validate", "state", "WITHDRAWN", "by", by, "holdId", holdId));
+            PgDock.event(c, h.acquisitionId(), PgDock.json("step", "REVIEW".equals(h.reason()) ? "review" : "validate", "state", "WITHDRAWN", "by", by, "holdId", holdId));
             PgDock.event(c, h.acquisitionId(), PgDock.json("state", "FAILED", "error", "withdrawn from the Hold Shelf"));
         });
     }

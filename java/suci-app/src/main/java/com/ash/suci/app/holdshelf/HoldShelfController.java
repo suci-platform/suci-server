@@ -89,7 +89,9 @@ public class HoldShelfController {
         List<Map<String, Object>> holds = new ArrayList<>();
         for (PgHoldShelf.Hold h : shelf.open(node)) {
             if (authority.holds(who, REVIEW, h.volume())) {                 // a count never includes a hold the caller may not review
-                holds.add(item(h));
+                Map<String, Object> m = item(h);
+                run(m, h, who);
+                holds.add(m);
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -269,6 +271,7 @@ public class HoldShelfController {
 
     private Map<String, Object> full(PgHoldShelf.Hold h, String who) {
         Map<String, Object> m = item(h);
+        run(m, h, who);
         m.put("report", h.reportTtl());
         m.put("reportSha256", h.reportSha256());
         m.put("resolution", h.resolution());
@@ -279,6 +282,13 @@ public class HoldShelfController {
         m.put("acquisitionId", h.acquisitionId());
         m.put("you", you(h.open() && !REVIEW_HOLD.equals(h.reason()) && authority.holds(who, REVIEW, h.volume()), mayRelease(who, h)));
         return m;
+    }
+
+    /** A REVIEW hold names its run to whoever sees the run. */
+    private void run(Map<String, Object> m, PgHoldShelf.Hold h, String who) {
+        if (REVIEW_HOLD.equals(h.reason())) {
+            workflows.runOf(h.cardId(), who).ifPresent(id -> m.put("runId", id.toString()));
+        }
     }
 
     private static Map<String, Object> item(PgHoldShelf.Hold h) {

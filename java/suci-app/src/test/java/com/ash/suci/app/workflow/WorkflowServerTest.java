@@ -201,7 +201,10 @@ class WorkflowServerTest {
 
         JsonNode task = call(get("/api/v1/tasks"), "cora", null).body().get("items").get(0);
         assertEquals("review.step", task.get("kind").asText());
-        String run = task.get("subjectId").asText();
+        String run = task.get("runId").asText();
+        assertEquals(run, call(get("/api/v1/holdshelf/" + hold), "cora", null).body().get("runId").asText());
+        assertEquals(run, call(get("/api/v1/workflows/runs"), "cora", null).body().get("items").get(0).get("runId").asText());
+        assertEquals(0, call(get("/api/v1/workflows/runs"), "priya", null).body().get("items").size());
         assertEquals(0, call(get("/api/v1/tasks"), "wes", null).body().get("items").size(), "the author is not asked");
         assertEquals(404, call(get("/api/v1/tasks/" + task.get("taskId").asText()), "priya", null).status());
 
