@@ -163,17 +163,19 @@ public class GraphQueries {
     public Map<String, Object> query(String who, Request req) {
         String queryId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        // the Time Machine's pair (S14 §5); the per-reader as-of cap is left to the doors that call here (search, the Librarian), which hold
-        // one place for the whole of their request, and to this door's own two places per principal
+        // the Time Machine's pair (S14 §5). This door takes one of the reader's as-of places, unless it is called from inside a search or a
+        // Librarian question, which already hold one for the whole of their request
         AsOfScope.Pair at = AsOfScope.Pair.of(req.validAt(), req.knownAt(), now);
         Instant validAt = at.validAt();
         Instant knownAt = at.knownAt();
         Audit audit = new Audit(who, req.via(), queryId, "sha256:" + sha256(req.query()), validAt, knownAt);
         GraphScopes.Reader reader = null;
+        AsOfScope.Permit place = null;
         try {
             reader = scopes.forReader(who, at);      // first, so even a refusal is audited with the agent's human
             notLater(audit, "validAt", validAt, now);
             notLater(audit, "knownAt", knownAt, now);
+            place = HOLD_THEIR_OWN.contains(req.via()) ? null : asOf.permit(who, at);
             SparqlParser.Parsed parsed = parse(req.query());
             caps(parsed.plan());
             Optional<GraphScope.Rule.Subtrees> rule = narrow(who, reader, req.under(), req.graphs(), req.kgs(), validAt, knownAt);
@@ -254,8 +256,15 @@ public class GraphQueries {
             return out;
         } catch (RuntimeException e) {
             throw refused(e, audit, reader);
+        } finally {
+            if (place != null) {
+                place.close();
+            }
         }
     }
+
+    /** The callers of {@link #query} that hold the reader's as-of place for their whole request (S14 §5): a search and a Librarian question. */
+    static final Set<String> HOLD_THEIR_OWN = Set.of("search", "librarian");
 
     // ----------------------------------------------------------------------------------------------------------------------- explorer
 

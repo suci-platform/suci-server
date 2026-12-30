@@ -178,7 +178,14 @@ public class ShelvesController {
         Instant va = instant("validAt", validAt), ka = instant("knownAt", knownAt);
         AsOfScope.Pair at = AsOfScope.Pair.of(va, ka, now);
         at.notLater(now);
-        try (AsOfScope.Permit permit = asOf.permit(v.principal(), at)) {
+        AsOfScope.Permit place;
+        try {
+            place = asOf.permit(v.principal(), at);
+        } catch (SuciException e) {
+            audit.record(v.principal(), "shelf.members.read", shelf.toString(), "DENIED", false);
+            throw e;
+        }
+        try (AsOfScope.Permit permit = place) {
             NodeScope members = viewers.memberScope(v, at);
             return call(() -> shelves.members(v, members, shelf, va, ka, cursor, limit(limit)));
         }

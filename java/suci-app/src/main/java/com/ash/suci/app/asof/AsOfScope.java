@@ -106,14 +106,17 @@ public class AsOfScope {
     /** One of the reader's {@link #PER_READER} as-of places; given back when closed. A request of now takes none. */
     public final class Permit implements AutoCloseable {
         private final String who;
+        private boolean closed;              // one request's own, on its own thread
 
         private Permit(String who) {
             this.who = who;
         }
 
+        /** Gives the place back; a second close does nothing. */
         @Override
         public void close() {
-            if (who != null) {
+            if (who != null && !closed) {
+                closed = true;
                 running.computeIfPresent(who, (k, n) -> n <= 1 ? null : n - 1);
             }
         }

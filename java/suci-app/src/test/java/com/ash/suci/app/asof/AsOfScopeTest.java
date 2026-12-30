@@ -66,6 +66,8 @@ class AsOfScopeTest {
         }
         assertEquals(0, scope.running("tess"));
         a.close();
+        a.close();
+        assertEquals(1, scope.running("rita"), "a second close gives nothing back");
         try (AsOfScope.Permit c = scope.permit("rita", past)) {
             assertEquals(2, scope.running("rita"));
         }

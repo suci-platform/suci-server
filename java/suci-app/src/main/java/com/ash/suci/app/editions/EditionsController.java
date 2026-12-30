@@ -113,7 +113,7 @@ public class EditionsController {
         if (!when.asOf()) {
             return editionsOf(v).stream().filter(c -> curator || editions.readerSees(c.cardId())).map(EditionsController::view).toList();
         }
-        try (AsOfScope.Permit permit = asOf.permit(who, when)) {
+        try (AsOfScope.Permit permit = place(who, when, at.toString())) {
             Optional<UUID> seen = asOf.covers(who, at, when) ? editions.readerEditionAt(v.nodeId(), when.validAt(), when.knownAt()) : Optional.empty();
             return editionsOf(v).stream().filter(c -> curator || seen.map(c.cardId()::equals).orElse(false)).map(EditionsController::view).toList();
         }
@@ -123,7 +123,15 @@ public class EditionsController {
     public ResponseEntity<byte[]> content(@PathVariable("card") String cardId, @RequestParam(name = "validAt", required = false) String validAt,
             @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        PgEditions.Card card = visible(who, cardId, pair(validAt, knownAt));
+        AsOfScope.Pair when = pair(validAt, knownAt);
+        // the place is taken first, before anything is looked up, and held while the content is read (S14 §5)
+        try (AsOfScope.Permit place = place(who, when, cardId)) {
+            return content(who, cardId, when);
+        }
+    }
+
+    private ResponseEntity<byte[]> content(String who, String cardId, AsOfScope.Pair when) {
+        PgEditions.Card card = visible(who, cardId, when);
         boolean privileged = authority.rolesAt(who, card.volume()).contains("system-admin");
         EditionService.Opened opened;
         try {
@@ -151,7 +159,14 @@ public class EditionsController {
     public Map<String, Object> extracts(@PathVariable("card") String cardId, @RequestParam(name = "validAt", required = false) String validAt,
             @RequestParam(name = "knownAt", required = false) String knownAt, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        PgEditions.Card card = visible(who, cardId, pair(validAt, knownAt));
+        AsOfScope.Pair when = pair(validAt, knownAt);
+        try (AsOfScope.Permit place = place(who, when, cardId)) {
+            return extracts(who, cardId, when);
+        }
+    }
+
+    private Map<String, Object> extracts(String who, String cardId, AsOfScope.Pair when) {
+        PgEditions.Card card = visible(who, cardId, when);
         boolean privileged = authority.rolesAt(who, card.volume()).contains("system-admin");
         audit.record(who, "content.read", card.editionDn() + " extracts", "ALLOWED", privileged);
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
@@ -215,10 +230,9 @@ public class EditionsController {
         }
         boolean readerSees;
         if (when.asOf()) {
-            try (AsOfScope.Permit permit = asOf.permit(who, when)) {
-                readerSees = asOf.covers(who, card.volume(), when)
-                        && editions.readerEditionAt(card.volumeId(), when.validAt(), when.knownAt()).map(card.cardId()::equals).orElse(false);
-            }
+            // the caller holds the reader's as-of place
+            readerSees = asOf.covers(who, card.volume(), when)
+                    && editions.readerEditionAt(card.volumeId(), when.validAt(), when.knownAt()).map(card.cardId()::equals).orElse(false);
         } else {
             readerSees = editions.readerSees(card.cardId());
         }
@@ -227,6 +241,16 @@ public class EditionsController {
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no such Edition");
         }
         return card;
+    }
+
+    /** The reader's as-of place (none for a read of now); a refusal is audited DENIED, as on the graph's doors. */
+    private AsOfScope.Permit place(String who, AsOfScope.Pair when, String target) {
+        try {
+            return asOf.permit(who, when);
+        } catch (SuciException e) {
+            audit.record(who, "content.read", target, "DENIED", false);
+            throw e;
+        }
     }
 
     private List<PgEditions.Card> editionsOf(PgEditions.Volume v) {

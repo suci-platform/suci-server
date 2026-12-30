@@ -83,10 +83,12 @@ public class FactsController {
     private final DataSource ds;
     private final String nodeId;
     private final ShelfScopes shelfScopes;
+    private final AsOfScope asOf;
 
     public FactsController(PgFacts facts, GraphScopes scopes, PgStacks stacks, Authority authority, Entitlements entitlements,
-            EditionService editions, PgAudit audit, DataSource ds, SuciConfig config, ShelfScopes shelfScopes) {
+            EditionService editions, PgAudit audit, DataSource ds, SuciConfig config, ShelfScopes shelfScopes, AsOfScope asOf) {
         this.shelfScopes = shelfScopes;
+        this.asOf = asOf;
         this.facts = facts;
         this.scopes = scopes;
         this.stacks = stacks;
@@ -154,7 +156,23 @@ public class FactsController {
                 String.valueOf(min), String.valueOf(max), String.valueOf(under)) + (shelf == null ? "" : "\n" + shelf));
         // as of a time (S14 §5): the reader's card now met with their card then
         boolean named = validAtText != null && !validAtText.isBlank() || knownAtText != null && !knownAtText.isBlank();
-        GraphScopes.Reader reader = scopes.forReader(who, new AsOfScope.Pair(validAt, knownAt, named, named && knownAt.isBefore(now)));
+        AsOfScope.Pair pair = new AsOfScope.Pair(validAt, knownAt, named, named && knownAt.isBefore(now));
+        GraphScopes.Reader reader = scopes.forReader(who, pair);
+        AsOfScope.Permit place;
+        try {
+            place = asOf.permit(who, pair);
+        } catch (SuciException e) {
+            write(who, reader, target, "DENIED", Map.of("validAt", validAt.toString(), "knownAt", knownAt.toString()));
+            throw e;
+        }
+        try (AsOfScope.Permit held = place) {
+            return answer(who, reader, target, at, shelf, concept, currency, kind, lo, hi, validAt, knownAt, after, limit);
+        }
+    }
+
+    /** The facts read itself, inside the reader's as-of place (if it is as of a time). */
+    private Map<String, Object> answer(String who, GraphScopes.Reader reader, String target, CallNumber at, UUID shelf, String concept,
+            String currency, String kind, BigDecimal lo, BigDecimal hi, Instant validAt, Instant knownAt, Object[] after, int limit) {
         if (at != null && !visible(who, reader, at)) {
             write(who, reader, target, "DENIED", Map.of("validAt", validAt.toString(), "knownAt", knownAt.toString()));
             throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + at);

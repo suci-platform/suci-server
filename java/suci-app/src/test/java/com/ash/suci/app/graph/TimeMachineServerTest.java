@@ -231,8 +231,10 @@ class TimeMachineServerTest {
         hiddenAtEveryDoor("lena", graph(p2), t2, "not granted then");
         JsonNode q = F.read(F.query(mvc, "lena", F.body(ALL).put("validAt", t2).put("knownAt", t2)).andExpect(status().isOk()));
         assertFalse(q.toString().contains("urn:dn:"), "the SPARQL door as of then reads no Edition: " + q);
-        // known now, valid then: the card now is the whole of it, so the Edition in force then shows
-        assertEquals(200, call("lena", "/api/v1/graph/node", "iri", graph(p1), "validAt", t1).status());
+        // known now, valid then: the card now is the whole of it. Neither Edition names an effective time, so as known now @2 was in force
+        // at t1 as well (it is effective from always), and @1 is superseded at every valid time
+        assertEquals(200, call("lena", "/api/v1/graph/node", "iri", graph(p2), "validAt", t1).status());
+        assertEquals(404, call("lena", "/api/v1/graph/node", "iri", graph(p1), "validAt", t1).status());
     }
 
     @Test
