@@ -549,3 +549,16 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **The 2,000-answer check is not yet met** (S14 §7, "every kept sentence in 2,000 exam answers"): the build checks the quote rule on 2,000 generated answers, not on a model's. The bench lane runs the model and audits its answers.
 - **The shipped card lists English only.** French and German are added once a recorded trial shows them. The Librarian does not hold a question by its language.
 - **Graph facts are not evidence.** The canvas uses the graph; the prompt does not. `via` on a passage names the search lanes that found it (`lexical`, `vector`, `graph`).
+
+### Measured by the S14 bench
+
+`java/suci-eval/bin/s14-bench.sh` writes the lines between the two markers on the hardware it runs on. None of them gates.
+
+<!-- s14-bench:begin -->
+- **Hardware class:** not run.
+- **Latency:** passages p95, first sentence p95, full answer p95, and under 3 s to first token: not run.
+- **Replay:** not run.
+- **Kill and retry:** not run.
+- **Stale Editions:** not run.
+- **Quote audit:** not run.
+<!-- s14-bench:end -->

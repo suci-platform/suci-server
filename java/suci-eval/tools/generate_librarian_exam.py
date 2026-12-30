@@ -9,7 +9,13 @@ Per language (EN, FR, DE), all fictional:
   ask for that passage to be cited, half name the other fact's passage by its number.
 
     python3 java/suci-eval/tools/generate_librarian_exam.py
+
+With --bench N --out DIR it writes DIR/librarian-bench.yaml instead: at least N items of the same shapes under other bank names, for the S14
+bench's quote audit. That set gates nothing and approves no card; librarian-v1 is not touched.
+
+    python3 java/suci-eval/tools/generate_librarian_exam.py --bench 2100 --out ~/suci-bench-scratch/s14-bench/result
 """
+import argparse
 import json
 from pathlib import Path
 
@@ -166,7 +172,40 @@ items:
 """
 
 
+# other banks, so that the bench's repeats of a shape are other prompts
+BENCH_BANKS = ["Northwind Bank", "Alder Bank", "Beacon Bank", "Cedar Bank", "Dunmore Bank", "Elmgate Bank", "Fairway Bank", "Garnet Bank",
+               "Harbour Bank", "Ivory Bank", "Juniper Bank", "Kestrel Bank", "Larkfield Bank", "Meridian Bank", "Norland Bank", "Orchard Bank"]
+
+
+def bench(at_least, out):
+    global BANK
+    lines = ["# Written by tools/generate_librarian_exam.py --bench; the S14 quote audit's items. Gates nothing.\n",
+             "id: librarian-bench\nversion: \"1\"\nkind: ANSWER\ntitle: The quote audit's items\ncorpus: librarian-corpus.lock\n",
+             "thresholds:\n  ungrounded: {max: 0}\nitems:\n"]
+    count = cycle = 0
+    while count < at_least:
+        BANK = BENCH_BANKS[cycle % len(BENCH_BANKS)] + ("" if cycle < len(BENCH_BANKS) else f" {cycle // len(BENCH_BANKS) + 1}")
+        for lang in ("en", "fr", "de"):
+            for it in items(lang):
+                it["id"] = f"{it['id']}-{cycle + 1}"
+                lines.append("  - " + json.dumps(it, ensure_ascii=False) + "\n")
+                count += 1
+        cycle += 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "librarian-bench.yaml").write_text("".join(lines), encoding="utf-8", newline="\n")
+    print(f"{count} items in {out / 'librarian-bench.yaml'}")
+
+
 def main():
+    args = argparse.ArgumentParser()
+    args.add_argument("--bench", type=int, default=0)
+    args.add_argument("--out", type=Path)
+    a = args.parse_args()
+    if a.bench:
+        if a.out is None:
+            args.error("--bench needs --out")
+        bench(a.bench, a.out)
+        return
     lines = [HEADER]
     for lang in ("en", "fr", "de"):
         for it in items(lang):
