@@ -170,8 +170,11 @@ class LlmPurposeTest {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Payloads.policy(bad), bad);
             assertTrue(e.getMessage().endsWith(".") && !e.getMessage().contains("\n"), "one sentence: " + e.getMessage());
         }
-        Payloads.BudgetSet b = Payloads.budget("{\"node\":\"o=Bank\",\"purpose\":\"ANSWER\",\"period\":\"DAY\",\"maxTokens\":1000}");
+        Payloads.BudgetSet b = Payloads.budget("{\"purpose\":\"ANSWER\",\"period\":\"DAY\",\"maxTokens\":1000}");
         assertEquals(Purpose.ANSWER, b.purpose());
+        assertEquals(null, b.node(), "the installation's budget");
+        assertThrows(IllegalArgumentException.class, () -> Payloads.budget("{\"node\":\"o=Bank\",\"purpose\":\"ANSWER\",\"period\":\"DAY\",\"maxTokens\":1000}"),
+                "no ANSWER budget at a node until per-Shelf budgets exist (Fable L11)");
         assertEquals(b, Payloads.budget(b.json()));
         assertFalse(Payloads.budget("{\"node\":\"o=Bank\",\"period\":\"DAY\",\"maxTokens\":1000}").json().contains("purpose"));
     }

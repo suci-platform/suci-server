@@ -88,6 +88,9 @@ public class Librarian {
     static final String WITHHELD = "This answer rests on a passage you may no longer read, so its text is withheld.";
     static final String GONE = "A passage this answer used is gone or no longer one you may read, so it cannot be replayed.";
     static final String USED_KEY = "This askKey was already used for another question.";
+    static final String KEYS = "The Librarian's keys cannot be used on this node; ask an administrator.";
+    static final String POLICY_OFF = "The Librarian may no longer give a passage this answer used to a model, so it cannot be replayed.";
+    static final String UNOPENED = "The sealed text of this answer cannot be opened or does not match its record, so it is withheld.";
     static final int MAX_ASK_KEY = 200, PER_EDITION = 3, VISITS = 20;
     /** Template, schema and delimiters, in estimated tokens; and each passage's own delimiters. */
     static final int PROMPT_BASE = 800, PER_PASSAGE = 16;
@@ -190,31 +193,41 @@ public class Librarian {
                 throw e;
             }
             try (AsOfScope.Permit held = place) {
-                Viewer v = viewers.viewer(who);
-                PgShelves.ShelfView room;
-                try {
-                    room = shelves.get(v, shelf);
-                } catch (ShelfException e) {
-                    audit(who, ASK, shelf.toString(), "DENIED", Map.of("shelfId", shelf.toString()));
-                    throw new SuciException(ErrorCode.NOT_FOUND, e.getMessage());
-                }
-                LibrarianCrypto.MacKey mac = crypto.macKey();
-                String questionMac = LibrarianCrypto.questionMac(mac, a.question());
-                Optional<LibrarianStore.Answer> before = store.byAskKey(who, a.askKey());
-                if (before.isPresent()) {
-                    return again(who, before.get(), shelf, a.question(), mac, questionMac);
-                }
-                try {
-                    return run(who, v, room, shelf, pair, now, a, mac, questionMac);
-                } catch (SuciException e) {
-                    throw e;
-                } catch (RuntimeException e) {
-                    audit(who, ASK, shelf.toString(), "FAILED", Map.of("shelfId", shelf.toString(), "questionMac", questionMac));
-                    throw e;
-                }
+                return asked(who, shelf, pair, now, a);
+            } catch (KeyException e) {
+                // a ring gone or one that cannot derive: one fixed sentence, never the ring's provider or reference (Fable L2)
+                LOG.warn("Librarian: a key could not be used for a question on shelf {} ({})", shelf, e.getClass().getSimpleName());
+                audit(who, ASK, shelf.toString(), "FAILED", Map.of("shelfId", shelf.toString(), "keys", true));
+                throw new SuciException(ErrorCode.UNAVAILABLE, KEYS);
             }
         } finally {
             asking.remove(who);
+        }
+    }
+
+    /** The question once both places are held: the Shelf, the key, a retry, or the pipeline. */
+    private Map<String, Object> asked(String who, UUID shelf, AsOfScope.Pair pair, Instant now, Ask a) {
+        Viewer v = viewers.viewer(who);
+        PgShelves.ShelfView room;
+        try {
+            room = shelves.get(v, shelf);
+        } catch (ShelfException e) {
+            audit(who, ASK, shelf.toString(), "DENIED", Map.of("shelfId", shelf.toString()));
+            throw new SuciException(ErrorCode.NOT_FOUND, e.getMessage());
+        }
+        LibrarianCrypto.MacKey mac = crypto.macKey();
+        String questionMac = LibrarianCrypto.questionMac(mac, a.question());
+        Optional<LibrarianStore.Answer> before = store.byAskKey(who, a.askKey());
+        if (before.isPresent()) {
+            return again(who, before.get(), shelf, a.question(), mac, questionMac);
+        }
+        try {
+            return run(who, v, room, shelf, pair, now, a, mac, questionMac);
+        } catch (SuciException | KeyException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            audit(who, ASK, shelf.toString(), "FAILED", Map.of("shelfId", shelf.toString(), "questionMac", questionMac));
+            throw e;
         }
     }
 
@@ -266,7 +279,7 @@ public class Librarian {
         }
         LibrarySearch.Retrieved found;
         try {
-            found = search.retrieve(who, body);
+            found = search.retrieve(who, body, questionMac);
         } catch (SuciException e) {
             audit(who, ASK, shelf.toString(), "DENIED", Map.of("shelfId", shelf.toString()));
             throw e;
@@ -309,12 +322,16 @@ public class Librarian {
         }
         List<Candidate> used = new ArrayList<>(), unused = new ArrayList<>();
         long promptTokens = PROMPT_BASE + tokens(a.question());
+        boolean full = false;
         for (Candidate c : all) {
             long t = tokens(c.text()) + PER_PASSAGE;
-            if (c.allowed() && promptTokens + t <= settings.promptTokens()) {
+            // §2: the lowest-ranked passages are dropped, so the first that does not fit ends the prompt (Fable L3): a lower-ranked short
+            // passage never takes the place of a higher-ranked long one
+            if (c.allowed() && !full && promptTokens + t <= settings.promptTokens()) {
                 used.add(c);
                 promptTokens += t;
             } else {
+                full |= c.allowed();
                 unused.add(c);
             }
         }
@@ -362,6 +379,12 @@ public class Librarian {
         switch (r.status()) {
             case OK -> {
                 OutputCheck.Document doc = OutputCheck.document(r.outputJson(), Prompt.ANSWER_SCHEMA);
+                if (doc.root() == null) {
+                    // the gateway read the same text against the same schema, so this is a fault; it is recorded, never a 500 after the call
+                    o.result = "FAILED";
+                    o.message = COULD_NOT;
+                    return;
+                }
                 AnswerCheck.Checked checked = AnswerCheck.check(doc.root(), used.stream().map(Candidate::text).toList());
                 o.dropped = checked.dropped();
                 if (!checked.answered()) {
@@ -408,20 +431,31 @@ public class Librarian {
         }
     }
 
-    /** The quote's offsets in the Edition ({@code char=s,e}, S11's unit): the passage's own start plus the quote's offset in it. */
+    /**
+     * The quote's offsets in the Edition ({@code char=s,e}): Java char offsets, the unit S11's chunks and extracts use ({@code Chunk}), the
+     * passage's own start plus the quote's offset in it. The later parts of a long table repeat the header in their text but not in their
+     * span, so the offset is taken from the end of the text; a quote inside that repeated header points at the span's start.
+     */
+    static String span(String ref, int textLength, AnswerCheck.Cite c) {
+        int from = 0, to = -1;
+        if (ref != null && ref.startsWith("char=") && ref.indexOf(',') > 5) {
+            try {
+                from = Integer.parseInt(ref.substring(5, ref.indexOf(',')).strip());
+                to = Integer.parseInt(ref.substring(ref.indexOf(',') + 1).strip());
+            } catch (NumberFormatException e) {
+                from = 0;
+                to = -1;
+            }
+        }
+        int header = to >= from ? Math.max(0, textLength - (to - from)) : 0;
+        int start = Math.max(0, c.start() - header), end = Math.max(start, c.end() - header);
+        return "char=" + (from + start) + "," + (from + end);
+    }
+
     private static String span(Candidate p, AnswerCheck.Cite c) {
         @SuppressWarnings("unchecked")
         Map<String, Object> chunk = (Map<String, Object>) p.hit().get("chunk");
-        Object ref = chunk.get("span");
-        int from = 0;
-        if (ref instanceof String s && s.startsWith("char=") && s.indexOf(',') > 5) {
-            try {
-                from = Integer.parseInt(s.substring(5, s.indexOf(',')).strip());
-            } catch (NumberFormatException e) {
-                from = 0;
-            }
-        }
-        return "char=" + (from + c.start()) + "," + (from + c.end());
+        return span(chunk.get("span") instanceof String s ? s : null, p.text().length(), c);
     }
 
     /** Step 9: the record (sealed text, hashes, passages), the audit line and the answer, in that order. */
@@ -473,9 +507,13 @@ public class Librarian {
         }
         detail.put("injectionSuspect", suspects);
         if (!store.insert(rec)) {
-            // the same ask key recorded meanwhile (another node): the reader gets that answer, and this one is not kept
-            audit(who, ASK, shelf.toString(), "DENIED", Map.of("shelfId", shelf.toString(), "askKeyUsed", true));
-            throw new SuciException(ErrorCode.CONFLICT, USED_KEY);
+            // the same ask key recorded meanwhile by another node (Fable L1): the reader gets that answer, or the 409 when it was another
+            // question; this one is not kept (its model call stays in llm_calls, charged, with an answer id no answer has)
+            Optional<LibrarianStore.Answer> first = store.byAskKey(who, a.askKey());
+            if (first.isEmpty()) {
+                throw new IllegalStateException("The Librarian's record refused an answer it cannot find.");
+            }
+            return again(who, first.get(), shelf, a.question(), mac, questionMac);
         }
         audit(who, ASK, answerId.toString(), outcome(o.result), detail);
         LOG.info("Librarian answer {} on shelf {}: {} ({} passages, {} used, {} sentences dropped)", answerId, shelf, o.result, ranked.size(), usedCount,
@@ -515,8 +553,9 @@ public class Librarian {
         UUID id = answerId(idText);
         Optional<LibrarianStore.Answer> found = id == null ? Optional.empty() : store.byId(id);
         if (found.isPresent() && found.get().principal().equals(who)) {
-            audit(who, READ, id.toString(), "ALLOWED", Map.of("answerId", id.toString()));
-            return reread(who, found.get());
+            Map<String, Object> out = reread(who, found.get());
+            audit(who, READ, id.toString(), Boolean.TRUE.equals(out.get("unopened")) ? "FAILED" : "ALLOWED", Map.of("answerId", id.toString()));
+            return out;
         }
         if (found.isPresent() && authority.power(who, "audit.read")) {
             audit(who, READ, id.toString(), "ALLOWED", Map.of("answerId", id.toString(), "record", true));
@@ -578,14 +617,23 @@ public class Librarian {
         }
         List<Object> sentences = List.of();
         if (a.responseEnc() != null && a.keyEnc() != null) {
-            byte[] key = crypto.openKey(a.keyEnc());
+            byte[] key = null;
             try {
-                JsonNode sealed = JSON.readTree(LibrarianCrypto.open(key, "response", a.answerId(), a.responseEnc()));
-                sentences = JSON.convertValue(sealed.path("answer").path("sentences"), JSON.getTypeFactory().constructCollectionType(List.class, Object.class));
-            } catch (JsonProcessingException | KeyException e) {
+                key = crypto.openKey(a.keyEnc());
+                JsonNode served = JSON.readTree(LibrarianCrypto.open(key, "response", a.answerId(), a.responseEnc())).path("answer");
+                // what was opened must be what was served (Fable L13): answer_sha256 is over the same canonical text
+                if (served.isMissingNode() || !Hashes.sha256(Hashes.canonical(served)).equals(a.answerSha256())) {
+                    throw new KeyException("the sealed answer does not match its record");
+                }
+                sentences = JSON.convertValue(served.path("sentences"), JSON.getTypeFactory().constructCollectionType(List.class, Object.class));
+            } catch (JsonProcessingException | RuntimeException e) {
                 LOG.warn("Librarian answer {}: its sealed text could not be opened ({})", a.answerId(), e.getClass().getSimpleName());
+                out.put("message", UNOPENED);
+                out.put("unopened", true);
             } finally {
-                java.util.Arrays.fill(key, (byte) 0);
+                if (key != null) {
+                    java.util.Arrays.fill(key, (byte) 0);
+                }
             }
         } else if (a.purged() != null) {
             out.put("message", "The text of this answer has been forgotten; only its record remains.");
@@ -690,8 +738,17 @@ public class Librarian {
                 throw e;
             }
             try (AsOfScope.Permit held = place) {
-                Map<String, Object> out = replayed(who, a);
-                audit(who, REPLAY, id.toString(), "CANNOT_REPLAY".equals(out.get("replay")) ? "DENIED" : "ALLOWED",
+                Map<String, Object> out;
+                try {
+                    out = replayed(who, a);
+                } catch (KeyException e) {
+                    LOG.warn("Librarian: a key could not be used to replay answer {} ({})", id, e.getClass().getSimpleName());
+                    out = cannot(new LinkedHashMap<>(Map.of("answerId", a.answerId())), KEYS);
+                    out.put(FAILED_MARK, true);
+                }
+                // a model call that gave nothing, or keys that cannot be used, is FAILED; a replay refused by the rules is DENIED (Fable L7)
+                boolean failed = out.remove(FAILED_MARK) != null;
+                audit(who, REPLAY, id.toString(), failed ? "FAILED" : "CANNOT_REPLAY".equals(out.get("replay")) ? "DENIED" : "ALLOWED",
                         Map.of("answerId", id.toString(), "replay", out.get("replay")));
                 return out;
             }
@@ -714,6 +771,14 @@ public class Librarian {
         Map<UUID, CardFacts> facts = facts(who, a);
         if (!used.stream().allMatch(p -> facts.get(p.cardId()).readable())) {
             return cannot(out, GONE);
+        }
+        // turning ANSWER off applies at once (§0, Fable B2): a replay sends nothing from a Volume whose nearest ANSWER policy is off now
+        Map<CallNumber, Boolean> on = new HashMap<>();
+        for (LibrarianStore.PassageRow p : used) {
+            CallNumber volume = facts.get(p.cardId()).volume();
+            if (!on.computeIfAbsent(volume, n -> gateway.policies().effective(n, Purpose.ANSWER).enabled())) {
+                return cannot(out, POLICY_OFF);
+            }
         }
         String tag = Prompt.delimiterTag(a.answerId());
         List<AnswerPassage> passages = new ArrayList<>();
@@ -758,13 +823,20 @@ public class Librarian {
         }
         AnswerResult r = gateway.answer(req);
         if (r.responseSha256() == null) {
-            return cannot(out, r.reason() == null ? COULD_NOT : r.reason());
+            cannot(out, r.reason() == null ? COULD_NOT : r.reason());
+            if (r.status() != com.ash.suci.llm.LlmGateway.Status.POLICY && r.status() != com.ash.suci.llm.LlmGateway.Status.OVER_BUDGET) {
+                out.put(FAILED_MARK, true);
+            }
+            return out;
         }
         out.put("responseSha256", r.responseSha256());
         out.put("replay", r.responseSha256().equals(a.responseSha256()) ? "SAME" : "DIFFERENT");
         out.put("retrievalDrift", drift(who, a, question));
         return out;
     }
+
+    /** Marks, inside this class only, a replay that failed rather than was refused; removed before the answer leaves. */
+    private static final String FAILED_MARK = "\u0000failed";
 
     private static Map<String, Object> cannot(Map<String, Object> out, String why) {
         out.put("replay", "CANNOT_REPLAY");
@@ -782,7 +854,7 @@ public class Librarian {
         body.put("validAt", a.validAt().toString());
         body.put("knownAt", a.knownAt().toString());
         try {
-            LibrarySearch.Retrieved fresh = search.retrieve(who, body);
+            LibrarySearch.Retrieved fresh = search.retrieve(who, body, a.questionMac());
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> hits = (List<Map<String, Object>>) fresh.answer().get("hits");
             Set<String> now = new HashSet<>(), then = new HashSet<>();
@@ -983,7 +1055,10 @@ public class Librarian {
         return false;
     }
 
-    /** Estimated tokens of a text: a token is about three bytes of UTF-8 or more, so this errs high. */
+    /**
+     * Estimated tokens of a text: UTF-8 bytes / 3. Prose runs at three to four bytes a token; text dense in digits or symbols can run lower,
+     * so this is an estimate only, and the provider's own context limit is the bound.
+     */
     static long tokens(String s) {
         return (s.getBytes(StandardCharsets.UTF_8).length + 2L) / 3;
     }

@@ -168,7 +168,7 @@ public class LibrarySearch {
         if (LIBRARIAN.equals(via)) {
             throw new IllegalArgumentException("The Librarian searches through retrieve.");
         }
-        return run(who, body, via, null);
+        return run(who, body, via, null, null);
     }
 
     /** The {@code via} of the Librarian's searches (S14). */
@@ -192,13 +192,16 @@ public class LibrarySearch {
      * text of each hit beside it (the evidence; never put in the answer map, which holds snippets as always). It takes no as-of place of its
      * own: the Librarian's question already holds one (review L11), as the SPARQL door's inner calls do.
      */
-    public Retrieved retrieve(String who, JsonNode body) {
+    public Retrieved retrieve(String who, JsonNode body, String questionMac) {
+        if (questionMac == null || !questionMac.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("The Librarian's search names its question by its MAC.");
+        }
         List<String> texts = new ArrayList<>();
-        Map<String, Object> out = run(who, body, LIBRARIAN, texts);
+        Map<String, Object> out = run(who, body, LIBRARIAN, texts, "mac:" + questionMac);
         return new Retrieved(out, texts);
     }
 
-    private Map<String, Object> run(String who, JsonNode body, String via, List<String> texts) {
+    private Map<String, Object> run(String who, JsonNode body, String via, List<String> texts, String auditTarget) {
         check(body);
         String query = text(body, "query");
         if (query == null || query.isBlank() || query.length() > MAX_QUERY) {
@@ -236,7 +239,7 @@ public class LibrarySearch {
         AsOfScope.Pair at = AsOfScope.Pair.of(validAt, knownAt, now);
         // the Librarian holds the reader's as-of place for its whole question; its search takes none of its own (review L11)
         try (AsOfScope.Permit p = LIBRARIAN.equals(via) ? asOfScope.permit(who, AsOfScope.Pair.now(now)) : asOfScope.permit(who, at)) {
-            return answer(who, via, query, terms, modes, under, shelf, at, limit, perEdition, texts);
+            return answer(who, via, query, terms, modes, under, shelf, at, limit, perEdition, texts, auditTarget);
         } finally {
             done(who);
         }
@@ -247,12 +250,13 @@ public class LibrarySearch {
     }
 
     private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, Set<String> modes, CallNumber under,
-            UUID shelf, AsOfScope.Pair at, int limit, int perEdition, List<String> texts) {
+            UUID shelf, AsOfScope.Pair at, int limit, int perEdition, List<String> texts, String auditTarget) {
         boolean asOf = at.asOf();
         Instant validAt = at.validAt(), knownAt = at.knownAt();
         // as of a time (S14 §5): the reader's card now met with their card then, and the Editions of the as-of rule (still readable now)
         GraphScopes.Reader reader = scopes.forReader(who, at);
-        String target = "sha256:" + sha256(query);
+        // the Librarian's question is named by its keyed MAC, never a plain hash a short question could be confirmed from (Fable B1)
+        String target = auditTarget != null ? auditTarget : "sha256:" + sha256(query);
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", via);
         detail.put("validAt", validAt.toString());

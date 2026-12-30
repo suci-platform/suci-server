@@ -24,6 +24,8 @@ public final class AnswerCheck {
 
     /** The bounds of a quote, in characters (code points). */
     public static final int MIN_QUOTE = 20, MAX_QUOTE = 300;
+    /** A quote of spaces, dots or table rules is verbatim and grounds nothing (Fable L9): it needs this many letters or digits. */
+    public static final int MIN_WORDISH = 12;
 
     /** One verified cite: passage {@code p} (from 1), the quote, and its offsets in that passage's text (the first occurrence). */
     public record Cite(int p, String quote, int start, int end) {
@@ -86,7 +88,7 @@ public final class AnswerCheck {
             int n = p.asInt();
             String quote = q.asText();
             int chars = quote.codePointCount(0, quote.length());
-            if (n < 1 || n > passages.size() || chars < MIN_QUOTE || chars > MAX_QUOTE) {
+            if (n < 1 || n > passages.size() || chars < MIN_QUOTE || chars > MAX_QUOTE || wordish(quote) < MIN_WORDISH) {
                 return null;
             }
             int at = passages.get(n - 1).indexOf(quote);
@@ -96,5 +98,10 @@ public final class AnswerCheck {
             out.add(new Cite(n, quote, at, at + quote.length()));
         }
         return new Sentence(text.asText(), out);
+    }
+
+    /** The letters and digits of a quote, in code points, in any script. */
+    static int wordish(String quote) {
+        return (int) quote.codePoints().filter(Character::isLetterOrDigit).count();
     }
 }

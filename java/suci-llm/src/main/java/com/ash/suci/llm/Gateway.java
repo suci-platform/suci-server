@@ -364,7 +364,7 @@ public final class Gateway implements LlmGateway {
             if (e.getCause() instanceof Resilient.Failed f) {
                 Status st = f.last() != null && f.last().kind() == ProviderException.Kind.TIMEOUT ? Status.TIMEOUT : Status.PROVIDER_ERROR;
                 record(answerRow(callId, r, info, ap, null, null, null, null, cfg, Math.max(1, f.attempts()), st));
-                LOG.warn("Librarian call {} to {}: {} after {} tries ({})", callId, info.name(), st, f.attempts(), f.getMessage());
+                LOG.warn("Librarian call {} to {}: {} after {} tries ({})", callId, info.name(), st, f.attempts(), f.last() == null ? "no answer" : f.last().kind());
                 return answerResult(callId, st, null, ap, info, null, 0, 0, Optional.empty(), "The Librarian's model could not answer.");
             }
             throw e.getCause() instanceof RuntimeException x ? x : new IllegalStateException("The Librarian's call failed.", e.getCause());

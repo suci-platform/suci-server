@@ -64,6 +64,10 @@ public final class Payloads {
             if (node == null && purpose != Purpose.ANSWER) {
                 throw new IllegalArgumentException("A language-model policy or budget is set at a Directory node, named by its Call Number.");
             }
+            if (node != null && purpose == Purpose.ANSWER && !remove) {
+                // §2 has the installation's row only; an ask would charge one on the Shelf's home path and a replay would not (Fable L11)
+                throw new IllegalArgumentException("The Librarian's budget is for the whole installation: leave out node until per-Shelf budgets exist.");
+            }
             if (!"DAY".equals(period) && !"MONTH".equals(period)) {
                 throw new IllegalArgumentException("A budget's period is DAY or MONTH.");
             }

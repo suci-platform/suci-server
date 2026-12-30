@@ -449,4 +449,47 @@ class LibrarianServerTest {
             assertTrue(List.of("ALLOWED", "DENIED", "FAILED").contains(outcome), outcome);
         }
     }
+
+    @Test
+    void aReplayAfterTheLibrarianIsTurnedOffSendsNothing() throws Exception {
+        world();
+        Answer a = ask("rita", exposures, QUESTION, key());
+        assertEquals("ANSWERED", a.body().path("result").asText(), a.body().toString());
+        String id = a.body().path("answerId").asText();
+        String calls = sql("SELECT count(*) FROM llm_calls").getFirst();
+        try {
+            answerPolicy(false);
+            Answer r = call("rita", post("/api/v1/reading-rooms/answers/" + id + "/replay"));
+            assertEquals(200, r.status());
+            assertEquals("CANNOT_REPLAY", r.body().path("replay").asText(), r.body().toString());
+            assertEquals(Librarian.POLICY_OFF, r.body().path("message").asText());
+            assertEquals(calls, sql("SELECT count(*) FROM llm_calls").getFirst(), "turning it off applies at once (Fable B2)");
+            assertEquals(List.of("DENIED"), sql("SELECT outcome FROM audit_log WHERE action = 'librarian.answer.replay' AND target = '" + id + "'"));
+        } finally {
+            answerPolicy(true);
+        }
+    }
+
+    void answerPolicy(boolean on) throws Exception {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            LlmPolicies.set(c, CallNumber.parse(RISK), on ? new LlmPolicies.Policy(true, Residency.LOCAL, false, false) : LlmPolicies.Policy.OFF, "test",
+                    null, Purpose.ANSWER);
+            c.commit();
+        }
+    }
+
+    @Test
+    void theLibrariansSearchIsAuditedByTheQuestionsMacNeverItsHash() throws Exception {
+        world();
+        String question = "What must large exposures not exceed, asked once?";
+        Answer a = ask("rita", exposures, question, key());
+        assertEquals("ANSWERED", a.body().path("result").asText(), a.body().toString());
+        String mac = sql("SELECT question_mac FROM librarian_answers WHERE answer_id = '" + a.body().path("answerId").asText() + "'").getFirst();
+        String sha = com.ash.suci.llm.Hashes.sha256(question);
+        assertEquals(List.of("0"), sql("SELECT count(*) FROM audit_log WHERE target ILIKE '%" + sha + "%' OR detail::text ILIKE '%" + sha + "%'"),
+                "no audit line keeps the question's plain SHA-256 (Fable B1)");
+        assertEquals(List.of("mac:" + mac), sql("SELECT DISTINCT target FROM audit_log WHERE action = 'search.query' AND principal_id = 'rita' "
+                + "AND target = 'mac:" + mac + "'"));
+    }
 }

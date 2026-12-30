@@ -78,4 +78,17 @@ class AnswerCheckTest {
         assertEquals(1, c.sentences().size());
         assertFalse(c.answered());
     }
+
+    @Test
+    void aQuoteWithFewerThanTwelveLettersOrDigitsGroundsNothing() {
+        List<String> table = List.of("| Limit | Value |\n|-------|-------|-------------------|\n| Cap   | EUR 250m |");
+        AnswerCheck.Checked rule = AnswerCheck.check(answer("{\"sentences\":[" + sentence("A rule.", cite(1, "|-------|-------|------"))
+                + "],\"unanswerable\":false}"), table);
+        assertEquals(0, rule.sentences().size(), "verbatim, yet only dashes and bars");
+        assertEquals(1, rule.dropped());
+        AnswerCheck.Checked words = AnswerCheck.check(answer("{\"sentences\":[" + sentence("Capped.", cite(1, "must not exceed EUR 250m"))
+                + "],\"unanswerable\":false}"), PASSAGES);
+        assertEquals(1, words.sentences().size(), "twenty letters and digits");
+        assertEquals(12, AnswerCheck.wordish("ab cd ef gh ij kl . . ."));
+    }
 }

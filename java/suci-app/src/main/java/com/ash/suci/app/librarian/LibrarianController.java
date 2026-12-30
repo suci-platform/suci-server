@@ -57,8 +57,24 @@ public class LibrarianController {
     public ResponseEntity<?> ask(@PathVariable("shelfId") String shelfId, @RequestBody(required = false) JsonNode body,
             @RequestHeader(name = "Accept", required = false) String accept, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        Map<String, Object> answer = librarian.ask(who, shelfId, ask(body));
-        if (accept != null && accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE)) {
+        boolean stream = accept != null && accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE);
+        Map<String, Object> answer;
+        try {
+            answer = librarian.ask(who, shelfId, ask(body));
+        } catch (SuciException e) {
+            if (!stream) {
+                throw e;
+            }
+            // a JSON problem cannot be written to a caller that accepts only events (Fable L14): the same status and sentence, as an event
+            Map<String, Object> problem = new LinkedHashMap<>();
+            problem.put("status", e.errorCode().httpStatus());
+            problem.put("code", e.errorCode().code());
+            problem.put("detail", e.getMessage());
+            StringBuilder b = new StringBuilder();
+            event(b, "error", problem);
+            return ResponseEntity.status(e.errorCode().httpStatus()).contentType(MediaType.TEXT_EVENT_STREAM).body(b.toString());
+        }
+        if (stream) {
             return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(events(answer));
         }
         return ResponseEntity.ok(answer);
