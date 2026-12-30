@@ -14,10 +14,10 @@ import javax.sql.DataSource;
 /**
  * The embedder as the node's status shows it (health {@code /ready}): reported, never DOWN, since search answers by words and concepts without it.
  *
- * <p>S15: also the hosted embedder's path, residency, endpoint host, model and last failure sentence, in {@link #report()}; and, for
- * administrators only ({@link #administrators()}), the backlog of embed jobs and the count of Editions kept inside by policy. Those counts are
- * never in the health answer, which anyone may read: a hidden burst of publishing must not show in it (design §6). Never a key, a header or a
- * text.
+ * <p>S15: the hosted embedder's path and residency in {@link #report()}, the health answer anyone may read; for administrators only
+ * ({@link #administrators()}) its endpoint host, model and last failure sentence with its time, the backlog of embed jobs and the count of
+ * Editions kept inside by policy since start. A passage call's failure appears only while passages are being embedded, so in the public answer
+ * it would show a hidden burst of publishing (design §6, review B3). Never a key, a header or a text.
  *
  * <p>Thread-safe: each field is volatile and written whole (an immutable map or a string); the count is a {@link LongAdder}.
  */
@@ -99,10 +99,19 @@ public final class EmbedStatus {
         }
         Map<String, Object> h = hosted;
         if (!h.isEmpty()) {
-            m.put("hosted", h);
+            Map<String, Object> seen = new LinkedHashMap<>();         // path and residency only: what anyone may know of where queries go
+            for (String k : PUBLIC_HOSTED) {
+                if (h.containsKey(k)) {
+                    seen.put(k, h.get(k));
+                }
+            }
+            m.put("hosted", seen);
         }
         return m;
     }
+
+    /** The hosted embedder's facts the public health answer carries. */
+    private static final java.util.List<String> PUBLIC_HOSTED = java.util.List.of("path", "residency");
 
     /**
      * What administrators see besides {@link #report()} (S15 §1): the backlog of embed jobs, installation-wide (the count and the age of the
@@ -110,7 +119,11 @@ public final class EmbedStatus {
      */
     public Map<String, Object> administrators() {
         Map<String, Object> m = report();
-        m.put("keptInside", keptInside.sum());
+        Map<String, Object> h = hosted;
+        if (!h.isEmpty()) {
+            m.put("hosted", h);                                       // host, model, identity, the last failure and its time
+        }
+        m.put("keptInside", keptInside.sum());                        // Editions decided kept inside since start, not passages (review L8)
         if (ds != null) {
             try {
                 Jdbc.tx(ds, c -> {

@@ -75,6 +75,21 @@ public final class SearchModels {
         return Jdbc.tx(ds, c -> {
             String inUse = PgVectors.model(c).id();
             List<Map<String, Object>> out = new ArrayList<>();
+            java.util.function.Supplier<EmbedPolicies.Counts> all = new java.util.function.Supplier<>() {
+                private EmbedPolicies.Counts counted;                 // every passage, counted once per list, confined to this call
+
+                @Override
+                public EmbedPolicies.Counts get() {
+                    if (counted == null) {
+                        try {
+                            counted = EmbedPolicies.allowed(c, Residencies.LOCAL, null);
+                        } catch (SQLException e) {
+                            throw new IllegalStateException("The passages could not be counted: " + e.getMessage(), e);
+                        }
+                    }
+                    return counted;
+                }
+            };
             for (PgVectors.Model m : PgVectors.all(c)) {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("modelId", m.id());
@@ -91,6 +106,8 @@ public final class SearchModels {
                     row.put("covered", n.covered());
                     row.put("coveragePercent", n.percent());
                     row.put("tokensEstimated", n.tokens() * (n.passages() - n.covered()) / Math.max(1, n.passages()));
+                    // passages policy or the sealed-content rule keeps from this model: they get no vector of it (review L8)
+                    row.put("passagesKeptInside", all.get().passages() - n.passages());
                 }
                 out.add(row);
             }

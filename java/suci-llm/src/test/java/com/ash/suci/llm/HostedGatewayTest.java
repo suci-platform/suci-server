@@ -129,7 +129,8 @@ class HostedGatewayTest {
             assertEquals(MODEL, db.one("SELECT model " + row));
             assertEquals(AnthropicProvider.identity(MODEL), db.one("SELECT model_digest " + row), "the evidence names the pinned identity");
             assertEquals("bank-cloud", db.one("SELECT residency " + row));
-            assertEquals("{\"seed\": null, \"maxTokens\": 256, \"temperature\": 0}", db.one("SELECT params::text " + row), "no seed is claimed");
+            assertEquals("{\"seed\": null, \"maxTokens\": 256, \"temperature\": null}", db.one("SELECT params::text " + row),
+                    "neither a seed nor a temperature is claimed: none was sent (review B2)");
             assertNotNull(db.one("SELECT tokens_in " + row));
 
             Result again = g.extract(new LlmGateway.Request(viaHosted, db.volumeOf(viaHosted), "tester", Prompt.FACTS, PASSAGE, Prompt.FACTS_SCHEMA));

@@ -54,7 +54,9 @@ public final class AnthropicProvider implements LlmProvider, AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     /** Schema keywords the provider's constrained output refuses with a 400; the gateway still holds the answer to the full schema. */
     private static final Set<String> NOT_ON_THE_WIRE = Set.of("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "maxItems",
-            "uniqueItems", "minProperties", "maxProperties", "minContains", "maxContains", "contains");
+            "uniqueItems", "minProperties", "maxProperties", "minContains", "maxContains", "contains",
+            // string lengths: not enforced by the provider (and refused by earlier models); the gateway's OutputCheck holds them (review B1)
+            "minLength", "maxLength");
     /** A dated snapshot ({@code -20251101}) is pinned. */
     private static final Pattern DATED = Pattern.compile("-\\d{8}(?![0-9])");
     /** {@code claude-3-5-sonnet}, {@code claude-opus-4-5}: the version numbers of a Claude model id. */
@@ -154,6 +156,12 @@ public final class AnthropicProvider implements LlmProvider, AutoCloseable {
         return true;
     }
 
+    /** No temperature is sent: the pinned API version refuses one, so the model samples at its default (review B2). */
+    @Override
+    public boolean samples() {
+        return false;
+    }
+
     @Override
     public Completion complete(CompletionRequest r) throws ProviderException {
         ObjectNode body = JSON.createObjectNode();
@@ -189,7 +197,17 @@ public final class AnthropicProvider implements LlmProvider, AutoCloseable {
             // an alias that moved behind a pinned name, or a gateway that swapped the model: the card and the exam are for the pinned one
             throw new ProviderException(ProviderException.Kind.REJECTED, "The provider " + config.name() + " answered with another model than the pinned one.");
         }
-        boolean refused = "refusal".equals(root.path("stop_reason").asText());
+        String stop = root.path("stop_reason").asText();
+        // review L2: a cut or unenforced answer is refused here in a sentence a person can act on, not left to fail the output check
+        if ("max_tokens".equals(stop) || "model_context_window_exceeded".equals(stop)) {
+            throw new ProviderException(ProviderException.Kind.REJECTED, "The provider " + config.name() + " stopped before the answer was complete; raise "
+                    + "suci.llm.provider." + config.name() + ".max-tokens, which covers the model's thinking too.");
+        }
+        if ("schema_enforcement_failed".equals(stop)) {
+            throw new ProviderException(ProviderException.Kind.REJECTED, "The provider " + config.name() + " gave an answer that does not hold to the schema, "
+                    + "so it was discarded.");
+        }
+        boolean refused = "refusal".equals(stop);
         StringBuilder text = new StringBuilder();
         for (JsonNode block : root.path("content")) {
             if ("text".equals(block.path("type").asText()) && block.path("text").isTextual()) {

@@ -95,6 +95,34 @@ class AnthropicProviderTest {
     }
 
     @Test
+    void bothShippedSchemasGoOnTheWireWithOnlyKeywordsTheProviderTakes() throws Exception {
+        for (String schema : List.of(Prompt.FACTS_SCHEMA, Prompt.ANSWER_SCHEMA)) {
+            assertFalse(FakeMessagesServer.offList(FakeMessagesServer.JSON.readTree(schema)).isEmpty(), "the gateway's schema has bounds the wire drops");
+            try (FakeMessagesServer fake = FakeMessagesServer.strict(FakeMessagesServer.message(MODEL, "{\"items\":[]}", "end_turn", 1, 1))) {
+                AnthropicProvider p = withKey(provider(fake.url(), Map.of()), Duration.ofSeconds(2));
+                p.complete(new CompletionRequest("system text", "user text", "tier3", schema, 0.0, null, 4096));
+                JsonNode sent = fake.requests.peek().json().get("output_config").get("format").get("schema");
+                assertEquals(List.of(), FakeMessagesServer.offList(sent), "allow-list only (review B1): " + sent);
+            }
+        }
+    }
+
+    @Test
+    void anAnswerCutAtItsTokenLimitOrNotHeldToTheSchemaIsRejectedInOneSentence() throws Exception {
+        for (String stop : List.of("max_tokens", "schema_enforcement_failed")) {
+            try (FakeMessagesServer fake = FakeMessagesServer.scripted(FakeMessagesServer.message(MODEL, "{\"items\":[", stop, 10, 512))) {
+                ProviderException e = assertThrows(ProviderException.class, () -> withKey(provider(fake.url(), Map.of()), Duration.ofSeconds(2))
+                        .complete(request()));
+                assertEquals(ProviderException.Kind.REJECTED, e.kind(), stop);
+                assertEquals(1, e.getMessage().split("\\. ").length, "one sentence: " + e.getMessage());
+                if (stop.equals("max_tokens")) {
+                    assertTrue(e.getMessage().contains("suci.llm.provider.claude.max-tokens"), e.getMessage());
+                }
+            }
+        }
+    }
+
+    @Test
     void theWireSchemaDropsOnlyWhatTheProviderRefuses() throws Exception {
         try (FakeMessagesServer fake = FakeMessagesServer.scripted(FakeMessagesServer.message(MODEL, "{\"items\":[]}", "end_turn", 1, 1))) {
             withKey(provider(fake.url(), Map.of()), Duration.ofSeconds(2)).complete(request());

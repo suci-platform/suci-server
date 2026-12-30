@@ -82,9 +82,11 @@ class LibrarianMeaningTest {
     }
 
     @Test
-    void aFileModelStaysInsideInServerOrOnTheInstallationsOwnWorker() {
+    void aFileModelInThisServerStaysButAWorkerOnAnotherHostLeaves() {
         assertFalse(vectors(at("in-server", "local", false, new AtomicInteger())).leavesHost(FILE));
-        assertFalse(vectors(at("worker", "local", true, new AtomicInteger())).leavesHost(FILE), "S14's Librarian kept meaning with a remote worker");
+        assertFalse(vectors(at("worker", "local", false, new AtomicInteger())).leavesHost(FILE), "a worker on this host");
+        assertTrue(vectors(at("worker", "local", true, new AtomicInteger())).leavesHost(FILE), "the contract's literal rule (review B4)");
+        assertTrue(vectors(null).leavesHost(FILE), "no embedder: fail closed");
         assertFalse(vectors(null).leavesHost(null));
     }
 
