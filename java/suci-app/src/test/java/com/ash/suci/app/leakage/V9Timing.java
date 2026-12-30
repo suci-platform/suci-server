@@ -74,7 +74,7 @@ public final class V9Timing {
             }
             m.put("gateMode", gate());
             if (ownLoad) {
-                m.put("ownLoad", true);                               // the probe's own work is the load: no load rule in the measurement
+                m.put("ownLoad", true);   // gate mode: quiet once before its own work, no load rule in the measurement; otherwise the ordinary max-load rule
             }
             if (oneSided()) {
                 m.put("oneSided", true);
@@ -108,12 +108,12 @@ public final class V9Timing {
     }
 
     /**
-     * A probe whose own work is the machine's load (t1: its publishers, the Dock and the embedding; leakage v9 review B4): the caller asks for a
-     * quiet machine once, with {@link #awaitQuietBeforeOwnLoad}, before that work starts; the measurements then have no load rule (no wait, no
-     * re-measurement, no SHARED for load), and the figures say {@code ownLoad}.
+     * A probe whose own work is part of the machine's load (t1: its publishers, the Dock and the embedding; leakage v9 review B4), its figures
+     * marked {@code ownLoad}. Gate mode: quiet once before its own work ({@link #awaitQuietBeforeOwnLoad}), no load rule in the measurement;
+     * otherwise the ordinary max-load rule.
      */
     public static Result judgeOwnLoad(String what, V7Timing.Call a, V7Timing.Call b) throws Exception {
-        return judge(what, WARM_UP, SAMPLES, ATTEMPTS, a, b, Double.POSITIVE_INFINITY, true);
+        return judge(what, WARM_UP, SAMPLES, ATTEMPTS, a, b, gate() ? Double.POSITIVE_INFINITY : maxLoad(), true);
     }
 
     /** Gate mode: waits once for a quiet machine before a probe starts its own load (no-op otherwise). */
