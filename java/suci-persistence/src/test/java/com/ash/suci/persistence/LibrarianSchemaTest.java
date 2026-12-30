@@ -278,7 +278,7 @@ class LibrarianSchemaTest {
                 + "'sk-test', '{}', 'ENVELOPE', '" + key.keyId() + "', 'delta', 's', 'urn:dn:sealed' FROM library_nodes WHERE call_number = '" + volume
                 + "' RETURNING card_id").getFirst();
         String id = answer("shred-real", "ANSWERED", true, List.of(sealed));
-        keys.destroy(key.keyId(), "custodian", UUID.randomUUID());
+        keys.destroy(key.keyId(), "custodian", ShredApproval.of(db.ds, key.keyId()));
         assertEquals(List.of("SHREDDED|t"), strings("SELECT purged || '|' || (question_enc IS NULL AND response_enc IS NULL AND key_enc IS NULL)::text::char "
                 + "FROM librarian_answers WHERE answer_id = '" + id + "'"));
         assertEquals(List.of(H2), strings("SELECT question_mac FROM librarian_answers WHERE answer_id = '" + id + "'"), "its MAC stays");

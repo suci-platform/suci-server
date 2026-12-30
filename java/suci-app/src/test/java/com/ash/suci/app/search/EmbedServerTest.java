@@ -455,8 +455,8 @@ class EmbedServerTest {
             boolean ours = worker.asked.getLast().getPassagesList().stream().anyMatch(p -> p.getText().contains(marker));
             if (ours && shredded.compareAndSet(false, true)) {
                 try {
-                    keys.destroy(sql("SELECT key_id FROM suci.catalog_cards JOIN suci.catalog_chunks USING (card_id) WHERE chunk_id = "
-                            + worker.asked.getLast().getPassages(0).getId()).getFirst(), "key-custodian", UUID.randomUUID());
+                    com.ash.suci.app.ShredApproval.destroy(keys, ds, sql("SELECT key_id FROM suci.catalog_cards JOIN suci.catalog_chunks USING (card_id) WHERE chunk_id = "
+                            + worker.asked.getLast().getPassages(0).getId()).getFirst(), "key-custodian");
                 } catch (Exception e) {
                     error.set(e);
                 }

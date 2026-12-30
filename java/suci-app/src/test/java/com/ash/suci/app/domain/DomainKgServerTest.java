@@ -501,7 +501,7 @@ class DomainKgServerTest {
         assertEquals(List.of(sliceIri), sql("SELECT iri FROM suci.rdf_graphs WHERE iri = ? AND dropped_at IS NULL", sliceIri));
         assertFalse(sql("SELECT lexical FROM suci.rdf_terms WHERE lexical LIKE '%Zanzibar%'").isEmpty(), "the title and the owner's IRI are terms");
 
-        editionKeys.destroy(a.get("upload").get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, a.get("upload").get("keyId").asText(), "key-custodian");
 
         assertEquals(List.of(), sql("SELECT iri FROM suci.rdf_graphs WHERE card_id = ?::uuid AND dropped_at IS NULL", card), "no graph of the card is live");
         assertEquals(List.of("CREATE_GRAPH 0", "DROP_GRAPH"), sql("SELECT kind || CASE WHEN kind = 'DROP_GRAPH' THEN '' ELSE ' ' || octet_length(body) END "

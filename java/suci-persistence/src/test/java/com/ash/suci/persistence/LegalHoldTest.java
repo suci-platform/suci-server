@@ -111,7 +111,7 @@ class LegalHoldTest {
         String erasure = w.approvedErasure(c, "privacy", "officer");
         String wing = w.matter("M-WING", "NODE", "node_id", w.node(RISK));
 
-        var e = assertThrows(KeyException.class, () -> keys.destroy(ka.keyId(), "custodian", UUID.randomUUID()));
+        var e = assertThrows(KeyException.class, () -> keys.destroy(ka.keyId(), "custodian", ShredApproval.of(w.db.ds, ka.keyId())));
         assertEquals(PgEditionKeys.LEGAL_HOLD, e.getMessage(), "key.shred");
         assertTrue(w.message(markItem(item, "custodian")).contains("refused: under legal hold"), "an approved disposition");
         assertTrue(w.message(markErased(erasure, c, "custodian")).contains("refused: under legal hold"), "an approved erasure");
@@ -124,7 +124,7 @@ class LegalHoldTest {
         w.shredded(c);
         w.exec(destroyItem(item, b, "custodian"));
         w.exec(destroyErased(erasure, c, "custodian"));
-        keys.destroy(ka.keyId(), "custodian", UUID.randomUUID());
+        keys.destroy(ka.keyId(), "custodian", ShredApproval.of(w.db.ds, ka.keyId()));
         assertEquals("DESTROYED", keys.state(ka.keyId()).orElseThrow());
         assertEquals(List.of("DESTROYED"), w.strings("SELECT state FROM disposition_items WHERE item_id = '" + item + "'"));
         assertEquals(List.of("DESTROYED"), w.strings("SELECT state FROM erasure_request_cards WHERE request_id = '" + erasure + "'"));
