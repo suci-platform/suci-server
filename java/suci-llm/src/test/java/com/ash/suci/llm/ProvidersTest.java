@@ -231,6 +231,17 @@ class ProvidersTest {
     }
 
     @Test
+    void theOpenAiAdapterKeepsTheHostedConnectionRules() {
+        // S15 §4: it moved onto HostedHttp, so plain http leaves this host for no one, and the refusal comes at start, before anything is sent
+        Map<String, String> p = Map.of("suci.llm.providers", "lan", "suci.llm.provider.lan.base-url", "http://10.20.30.40:8000/v1",
+                "suci.llm.provider.lan.model", "m");
+        LlmSettings.Provider lan = LlmSettings.from(p::get).providers().getFirst();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new OpenAiCompatibleProvider(lan, Duration.ofSeconds(1), Duration.ofSeconds(1)));
+        assertTrue(e.getMessage().contains("plain http"), e.getMessage());
+    }
+
+    @Test
     void settingsAreCheckedAndOffWithoutProviders() {
         assertFalse(LlmSettings.off().enabled());
         Map<String, String> p = Map.of("suci.llm.providers", "x", "suci.llm.provider.x.kind", "openai", "suci.llm.provider.x.model", "m");

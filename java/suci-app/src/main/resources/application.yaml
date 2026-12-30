@@ -91,14 +91,17 @@ suci:
   #   providers:                                       # ',' between names, in order of preference; empty: off everywhere
   #   provider:
   #     local-vllm:
-  #       kind: openai                                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI) or stub (tests; refused in production)
+  #       kind: openai                                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI), anthropic (S15: the Messages API,
+  #                                                    #   EXTRACT only, never local) or stub (tests; refused in production)
   #       residency: local                             # local, bank-cloud or external (external: refused in production unless signed)
-  #       base-url: http://127.0.0.1:8000/v1
-  #       path: /chat/completions
-  #       model:                                       # the model id the server is asked for
+  #       base-url: http://127.0.0.1:8000/v1           # https, or plain http to a loopback address only (S15); redirects never followed
+  #       path: /chat/completions                      # anthropic: /v1/messages
+  #       model:                                       # the model id the server is asked for (anthropic: a pinned id, never an alias)
   #       model-digest:                                # its digest or pinned version (part of the replay key)
-  #       api-key-file:                                # a file holding the key
-  #       auth-header: Authorization                   # Authorization (Bearer) or api-key (Azure)
+  #       api-key-file:                                # a file holding the key (or api-key in secrets.ini or the environment, never here)
+  #       auth-header: Authorization                   # Authorization (Bearer), api-key (Azure) or x-api-key (anthropic's default)
+  #       ca-file:                                     # S15: PEM CA trusted beside the JDK's; client-cert-file and client-key-file: mutual TLS
+  #       proxy:                                       # host:port; none unless named
   #       seed: true
   #       max-tokens: 2048
   #       concurrency: 4                               # calls in flight from this node

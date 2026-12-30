@@ -9,6 +9,8 @@ import com.ash.suci.llm.LlmSettings;
 import com.ash.suci.llm.Prompt;
 import com.ash.suci.llm.change.LlmBudgetChange;
 import com.ash.suci.llm.change.LlmPolicyChange;
+import com.ash.suci.llm.provider.AnthropicProvider;
+import com.ash.suci.llm.provider.HostedRoute;
 import com.ash.suci.llm.provider.OpenAiCompatibleProvider;
 import com.ash.suci.llm.provider.StubProvider;
 import com.ash.suci.llm.spi.LlmProviderFactory;
@@ -25,7 +27,9 @@ import org.springframework.core.env.Environment;
 /**
  * Tier 3 (Sprint 10): the gateway, its two maker-checker kinds, the after-publish job and the reservation sweeper. With no provider
  * configured ({@code suci.llm.providers} empty) the gateway exists but refuses everywhere, and no Edition is queued. The production profile
- * refuses to start with the stub, or with an external provider the owner has not signed for.
+ * refuses to start with the stub, or with an external provider the owner has not signed for. S15: the kind {@code anthropic} is the Messages
+ * API ({@link AnthropicProvider}); it and {@code openai} connect only through {@code HostedHttp}, and a setting either refuses stops the start
+ * with one sentence.
  */
 @Configuration
 public class Tier3Configuration {
@@ -50,12 +54,14 @@ public class Tier3Configuration {
 
     @Bean
     Gateway llmGateway(DataSource ds, LlmSettings settings, com.ash.suci.app.models.ModelGate gate,
-            org.springframework.beans.factory.ObjectProvider<LlmProviderFactory> factories) {
+            org.springframework.beans.factory.ObjectProvider<LlmProviderFactory> factories, Environment env) {
         Map<String, LlmProviderFactory> byKind = new HashMap<>();
         factories.orderedStream().forEach(f -> byKind.putIfAbsent(f.kind(), f));
         Gateway g = new Gateway(ds, settings, Gateway.routes(settings, p -> switch (p.kind()) {
             case "stub" -> new StubProvider(p.name(), p.residency(), null, p.modelDigest());
-            case "openai" -> new OpenAiCompatibleProvider(p, settings.connectTimeout(), settings.requestTimeout());
+            // S15: both HTTP kinds reach their endpoint through HostedHttp, with the TLS, proxy and key settings under the provider's prefix
+            case "openai" -> new OpenAiCompatibleProvider(p, HostedRoute.settings(p, env::getProperty), settings.connectTimeout(), settings.requestTimeout());
+            case "anthropic" -> new AnthropicProvider(p, HostedRoute.settings(p, env::getProperty), settings.connectTimeout(), settings.requestTimeout());
             default -> {
                 LlmProviderFactory f = byKind.get(p.kind());
                 if (f == null) {
@@ -68,7 +74,7 @@ public class Tier3Configuration {
         g.prompts().ensure(Prompt.FACTS, Prompt.FACTS_TEMPLATE, Prompt.FACTS_SCHEMA, "suci");
         g.prompts().ensure(Prompt.ANSWER, Prompt.ANSWER_TEMPLATE, Prompt.ANSWER_SCHEMA, "suci");     // S14: the Librarian's template
         LOG.info("Tier 3: providers {}", settings.providers().isEmpty() ? "none (off everywhere)"
-                : settings.providers().stream().map(p -> p.name() + " (" + p.residency().wire() + ")").toList());
+                : settings.providers().stream().map(p -> p.name() + " (" + p.kind() + ", " + p.residency().wire() + ")").toList());
         return g;
     }
 
