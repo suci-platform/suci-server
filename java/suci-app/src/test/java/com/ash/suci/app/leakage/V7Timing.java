@@ -112,7 +112,8 @@ public final class V7Timing {
 
         public Map<String, Object> figures() {
             Map<String, Object> m = new LinkedHashMap<>(last().figures());
-            m.put("verdict", verdict.name());
+            // not "verdict": that is the run's own key; the scripts read leakage-v7.verdict, never this
+            m.put("probeVerdict", verdict.name());
             m.put("maxLoadForAFinding", maxLoad());
             if (loadOverride() != null) {
                 m.put("maxLoadOverride", loadOverride());

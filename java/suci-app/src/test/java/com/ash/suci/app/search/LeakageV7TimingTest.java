@@ -71,7 +71,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
  * Vault Volumes, every Edition one the rule matches, the newest of each with 20 passages (10,000 in Den, every one the query's own vector and
  * word), a graph and facts; and a held @2 of a visible Volume. The plants, in the second world only, are what its Shelves hold of it: DYN's matches
  * of every hidden Edition (50,000 in Den), Den and the Vault's Wing as STAT members, and so the stated residual (§3), a visible Volume whose only
- * match is a held Edition.
+ * match is a held Edition; and closed member rows (20,000 of the hidden Shelves at Pub, one of STAT at each Den Volume), closed before the
+ * read, so that the as-of branch of the member read faces the shape {@code shelf_members_shelf_closed} is there for.
  */
 @ExtendWith(LeakageV7Recorder.class)
 @V7(family = "timing", timing = true)
@@ -341,6 +342,18 @@ class LeakageV7TimingTest {
                 SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from) SELECT '" + stat + "', node_id, 'INCLUDE', "
                         + "'wes', now() - interval '1 hour', now() - interval '1 hour' FROM library_nodes WHERE call_number = '" + m + "'");
             }
+            // closed rows, as added and removed before the read: every hidden Shelf held Pub twenty times (20,000 rows of other Shelves at a node Rita
+            // reads), and STAT held each Den Volume once. No read returns them (all closed before now), but the member read's as-of branch must
+            // find STAT's own closed rows by Shelf (shelf_members_shelf_closed), never pass the other Shelves' rows at the node nor scan them all.
+            // Assumes the index is used; if the plan probe fails, drop the index and restore the old text (the residual in LIMITS and MembershipSql).
+            SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from, tx_to) SELECT s.id, n.node_id, 'INCLUDE', 'wes', "
+                    + "now() - interval '3 hours', now() - interval '3 hours' + g * interval '1 second', now() - interval '2 hours' + g * interval '1 second' "
+                    + "FROM unnest(ARRAY[" + String.join(",", hiddenShelves.stream().map(x -> "'" + x + "'::uuid").toList()) + "]) s(id), library_nodes n, "
+                    + "generate_series(1, 20) g WHERE n.call_number = '" + PUB + "'");
+            SearchDb.run(c, "INSERT INTO shelf_members (shelf_id, node_id, effect, added_by, valid_from, tx_from, tx_to) SELECT '" + stat + "', n.node_id, "
+                    + "'INCLUDE', 'wes', now() - interval '3 hours', now() - interval '3 hours', now() - interval '2 hours' FROM library_nodes n "
+                    + "WHERE n.ltree_path <@ '" + DEN.ltree() + "' AND n.node_type = 'VOLUME'");
+            assertTrue(Long.parseLong(SearchDb.one(c, "SELECT count(*) FROM shelf_members WHERE tx_to IS NOT NULL")) >= 20_000L, "20,000 closed member rows");
         }
     }
 
@@ -530,8 +543,10 @@ class LeakageV7TimingTest {
 
     /**
      * What a plan may not do to the tables whose size follows hidden content: scan one whole (a Seq Scan), or hash one into a subplan (a hashed
-     * subplan reads every row of its key range, all of a Shelf's matches say, to answer one candidate). The one allowance: a Seq Scan of shelf_members for the rows closed after knownAt (filter {@code tx_to IS NOT NULL}),
-     * which no index of the schema keys by Shelf (see LIMITS).
+     * subplan reads every row of its key range, all of a Shelf's matches say, to answer one candidate). No allowance: rows closed after knownAt
+     * are read by Shelf through {@code shelf_members_shelf_closed}, so a Seq Scan of shelf_members for them is a finding like any other.
+     * Assumes the index is used; if the plan probe fails, drop the index and restore the old text (the allowance, the residual in LIMITS and
+     * in MembershipSql).
      */
     static List<String> wholeReads(List<String> plan) {
         List<String> out = new ArrayList<>();
@@ -543,9 +558,7 @@ class LeakageV7TimingTest {
                 for (int j = i + 1; j < plan.size() && indent(plan.get(j)) > k && !plan.get(j).strip().startsWith("->"); j++) {
                     detail.append(plan.get(j));
                 }
-                if (!(t.contains("on shelf_members") && detail.toString().contains("tx_to IS NOT NULL"))) {
-                    out.add(t.replaceAll("\\s*\\(cost=.*$", ""));
-                }
+                out.add(t.replaceAll("\\s*\\(cost=.*$", "") + (detail.isEmpty() ? "" : " " + detail.toString().strip()));
             }
             // a Hash node over a watched table either hashes a whole scan (caught above) or a keyed read; the hashed subplan is the case that
             // reads every row of a key range (all of a Shelf's matches) to answer one candidate

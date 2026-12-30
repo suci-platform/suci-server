@@ -38,7 +38,11 @@ import java.util.TreeMap;
  *
  * <p>The result passes only when every family ran, no probe found anything, no probe failed to run or was refused a judgement, and each
  * family's planted-leak control fired. {@code java com.ash.suci.eval.leakage.LeakageV7 <dir>} joins the parts again, prints the summary and
- * exits 0 when it passes, 3 when it only shared the machine, 4 when it is void, 1 otherwise.
+ * exits 0 when it passes, 3 when it only shared the machine, 4 when it is void, 2 when nothing ran, 1 otherwise.
+ *
+ * <p>The verdict is also written alone, one word, to {@link #VERDICT}: {@code PASS}, {@code FAIL}, {@code SHARED}, {@code VOID} or {@code NOTRUN}.
+ * The scripts and the sprint gate read that file and nothing else: the JSON holds other keys (each timing probe's own {@code probeVerdict})
+ * that a text search would mistake for the run's.
  */
 public final class LeakageV7 {
 
@@ -47,6 +51,9 @@ public final class LeakageV7 {
 
     /** The joined result's file name. */
     public static final String RESULT = "leakage-v7.json";
+
+    /** The run's verdict alone, one word and a line end, written after the result and the markdown. */
+    public static final String VERDICT = "leakage-v7.verdict";
 
     /** The kind of a probe: what it reads (answers, statuses, sentences) or how long it takes. */
     public enum Kind {
@@ -169,7 +176,7 @@ public final class LeakageV7 {
             fam.put("controlFired", fam.path(key(Outcome.CONTROL_FIRED)).asInt() > 0 && fam.path(key(Outcome.CONTROL_SILENT)).asInt() == 0);
         }
         boolean failed = !findings.isEmpty() || !errors.isEmpty() || !missing.isEmpty() || !silent.isEmpty();
-        String verdict = failed ? "FAIL" : shared.isEmpty() ? "PASS" : plantedShift ? "SHARED" : "VOID";
+        String verdict = verdict(!parts.isEmpty(), failed, !shared.isEmpty(), plantedShift);
         ObjectNode out = JSON.createObjectNode().put("suite", "leakage").put("version", "v7").put("at", Instant.now().toString())
                 .put("pass", "PASS".equals(verdict)).put("verdict", verdict).put("findingCount", findings.size()).put("errorCount", errors.size())
                 .put("sharedCount", shared.size()).put("timingProbes", timing).put("plantedTimingShiftDetected", plantedShift);
@@ -185,10 +192,22 @@ public final class LeakageV7 {
         try {
             write(dir.resolve(RESULT), JSON.writeValueAsString(out));
             write(dir.resolve("leakage-v7.md"), markdown(out));
+            write(dir.resolve(VERDICT), verdict + "\n");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
         return out;
+    }
+
+    /**
+     * The run's one word: NOTRUN when no part was written at all; FAIL on any finding, error, skipped probe, missing family or family with no
+     * fired control; PASS when nothing was left undecided; otherwise SHARED if the planted timing shift was detected in the same run, VOID if not.
+     */
+    static String verdict(boolean anyPart, boolean failed, boolean shared, boolean plantedShift) {
+        if (!anyPart) {
+            return "NOTRUN";
+        }
+        return failed ? "FAIL" : !shared ? "PASS" : plantedShift ? "SHARED" : "VOID";
     }
 
     private static ObjectNode family() {
@@ -219,6 +238,7 @@ public final class LeakageV7 {
                     case "PASS" -> "**Pass.** ";
                     case "SHARED" -> "**Shared machine: not judged.** The planted timing shift was detected in this run. ";
                     case "VOID" -> "**Void: not a pass.** The machine was too loaded to detect even the planted timing shift. ";
+                    case "NOTRUN" -> "**Not run.** No family wrote a part. ";
                     default -> "**Fail.** ";
                 })
                 .append(r.path("findingCount").asInt()).append(" findings, ").append(r.path("errorCount").asInt()).append(" errors, ")
@@ -275,6 +295,7 @@ public final class LeakageV7 {
             case "PASS" -> 0;
             case "SHARED" -> 3;
             case "VOID" -> 4;
+            case "NOTRUN" -> 2;
             default -> 1;
         });
     }
