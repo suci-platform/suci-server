@@ -12,6 +12,6 @@ import java.util.UUID;
  */
 public interface Boundary {
 
-    /** Whether the edge counts for the run's new Edition ({@code newCard}), given the dependent's owner. */
+    /** Whether the edge counts for the run's new Edition ({@code newCard}), given the dependent's owner (null for a pin: its Shelf's editors decide). */
     boolean counts(Connection c, Edge edge, Owner owner, UUID newCard) throws SQLException;
 }

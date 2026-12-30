@@ -10,6 +10,10 @@
   <dependencies>
     <!-- the diff's items and references: what changed is what ripples -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-diff</artifactId><version>${project.version}</version></dependency>
+    <!-- AccessControl (the boundary asks who may read the new Edition), the cluster lease, MasterKey and Envelope (a closed task's note) -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <!-- TermIds: a citation of the changed Volume is found by the term hash of its Edition IRIs -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-spi</artifactId><version>${project.version}</version></dependency>
     <!-- OutboxCursor over publication_log, ReaderSql, the pool, and the schema file for tests -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
