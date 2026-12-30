@@ -429,6 +429,16 @@ then switched on in one step; new Editions are matched after publication by the 
 | `suci.shelves.expire-sweep-seconds` | `300` | How often a node expires every due Study Table, queued or not |
 | `suci.shelves.recompile-seconds` | `30` | How often a node tries again the rule recompiles that failed when an ontology Edition was matched (`shelf.recompile` rows; 10 attempts, a minute apart) |
 
+## The Semantic Diff: background work (Sprint 16)
+Each published or released Edition is compared with the one before it after publication: the follower, which one node runs at a time under
+the `diff-follower` lease, queues the pair as `diff.compute` work, and every node works those jobs one at a time. The diff's budgets are
+constants of the algorithm, not settings (see LIMITS).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.diff.follow-millis` | `1000` | How often the follower reads the publication log |
+| `suci.diff.compute-millis` | `1000` | How often a node looks for `diff.compute` work |
+
 ## The Shelves API (Sprint 13)
 
 A Shelf selects Volumes and grants nothing: every answer is cut to the caller's own Library Card. A Shelf or node the caller cannot see is 404,
