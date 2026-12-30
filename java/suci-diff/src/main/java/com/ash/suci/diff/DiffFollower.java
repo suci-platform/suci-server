@@ -137,18 +137,34 @@ public final class DiffFollower {
         }
     }
 
-    /** The diff of the Edition against the one before it, asked for in the caller's transaction. */
+    /** The diff of the Edition against the one before it ({@link #previous}), asked for in the caller's transaction. */
     static void ask(Connection c, UUID card) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT n.volume_node_id, (SELECT p.card_id FROM catalog_cards p WHERE p.volume_node_id = n.volume_node_id "
+        UUID previous = previous(c, card);
+        if (previous == null) {
+            return;                                                        // a first Edition: nothing to compare with
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT volume_node_id FROM catalog_cards WHERE card_id = ?")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    DiffJob.request(c, rs.getObject(1, UUID.class), previous, card);
+                }
+            }
+        }
+    }
+
+    /**
+     * The one pair rule of S16, shared by the diff follower and the ripple: the Edition before {@code card} is the newest earlier Edition of its
+     * Volume that was ever published or released and is not shredded; null for a first Edition.
+     */
+    public static UUID previous(Connection c, UUID card) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT (SELECT p.card_id FROM catalog_cards p WHERE p.volume_node_id = n.volume_node_id "
                 + "AND p.version_num < n.version_num AND EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = p.card_id AND e.kind IN ('PUBLISHED', 'RELEASED')) "
                 + "AND NOT EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = p.card_id AND e.kind = 'SHREDDED') ORDER BY p.version_num DESC LIMIT 1) "
                 + "FROM catalog_cards n WHERE n.card_id = ?")) {
             ps.setObject(1, card);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next() || rs.getObject(2) == null) {
-                    return;                                                // a first Edition: nothing to compare with
-                }
-                DiffJob.request(c, rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), card);
+                return rs.next() ? rs.getObject(1, UUID.class) : null;
             }
         }
     }

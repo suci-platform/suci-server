@@ -4,6 +4,7 @@ package com.ash.suci.ripple;
 import com.ash.suci.core.cluster.Cluster;
 import com.ash.suci.core.cluster.ClusterException;
 import com.ash.suci.core.cluster.Lease;
+import com.ash.suci.diff.DiffFollower;
 import com.ash.suci.diff.DiffItem;
 import com.ash.suci.diff.SemanticDiff;
 import com.ash.suci.persistence.OutboxCursor;
@@ -12,9 +13,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -32,7 +31,7 @@ import javax.sql.DataSource;
  *
  * <p><b>Following the log</b> ({@link #follow()}, under the {@value #LEASE} lease, one node at a time). Like the S13 shelf matcher it reads
  * {@code publication_log} through {@link OutboxCursor}, below the shared horizon, by position: for each PUBLISHED or RELEASED Edition with an
- * earlier Edition of its Volume that readers could read then, it writes one {@code ripple_runs} row (unique on the card, so following again
+ * earlier Edition by the diff follower's pair rule, it writes one {@code ripple_runs} row (unique on the card, so following again
  * changes nothing) and one {@code ripple.run} job, in the same fenced transaction as its position. A first Edition makes no run. Withdrawals,
  * quarantines and shreds ripple in S17.
  *
@@ -96,7 +95,7 @@ public final class RippleMatcher {
     private record Ready(UUID diff, boolean passages) {
     }
 
-    private record Row(String kind, UUID card, Instant at) {
+    private record Row(String kind, UUID card) {
     }
 
     private record State(long workId, long position, OutboxCursor.Pending pending, long token) {
@@ -110,8 +109,8 @@ public final class RippleMatcher {
     private final Supplier<Boundary> boundaries;
     private final VolumeOwners owners;
     private final int cap;
-    private final OutboxCursor<Row> cursor = new OutboxCursor<>("publication_log", "kind, card_id, at",
-            rs -> new Row(rs.getString(2), rs.getObject(3, UUID.class), rs.getTimestamp(4).toInstant()));
+    private final OutboxCursor<Row> cursor = new OutboxCursor<>("publication_log", "kind, card_id",
+            rs -> new Row(rs.getString(2), rs.getObject(3, UUID.class)));
 
     /**
      * @param node       this server's node name: the lease holder, the job's claimer, the audit lines' node
@@ -208,7 +207,7 @@ public final class RippleMatcher {
                 int runs = 0;
                 for (OutboxCursor.Entry<Row> e : step.rows()) {
                     Row r = e.row();
-                    if ((r.kind().equals("PUBLISHED") || r.kind().equals("RELEASED")) && r.card() != null && schedule(c, r.card(), r.at(), e.position())) {
+                    if ((r.kind().equals("PUBLISHED") || r.kind().equals("RELEASED")) && r.card() != null && schedule(c, r.card(), e.position())) {
                         runs++;
                     }
                 }
@@ -226,21 +225,11 @@ public final class RippleMatcher {
     }
 
     /**
-     * The run of a newly readable Edition, from the newest earlier Edition of its Volume that readers could read when it was logged; true when a
-     * run was written now (false: a first Edition, or a run already there).
+     * The run of a newly readable Edition, from the Edition before it by the one pair rule the diff follower uses
+     * ({@link DiffFollower#previous}); true when a run was written now (false: a first Edition, or a run already there).
      */
-    private static boolean schedule(Connection c, UUID card, Instant at, long position) throws SQLException {
-        UUID previous = null;
-        try (PreparedStatement ps = c.prepareStatement("SELECT p.card_id FROM catalog_cards n JOIN catalog_cards p ON p.volume_node_id = n.volume_node_id "
-                + "AND p.version_num < n.version_num WHERE n.card_id = ? AND edition_readable(p.card_id, ?) ORDER BY p.version_num DESC LIMIT 1")) {
-            ps.setObject(1, card);
-            ps.setTimestamp(2, Timestamp.from(at));
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    previous = rs.getObject(1, UUID.class);
-                }
-            }
-        }
+    private static boolean schedule(Connection c, UUID card, long position) throws SQLException {
+        UUID previous = DiffFollower.previous(c, card);
         if (previous == null) {
             return false;
         }

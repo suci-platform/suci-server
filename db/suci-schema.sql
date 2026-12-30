@@ -2668,6 +2668,17 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER answer_notices_only_seen BEFORE UPDATE ON answer_notices FOR EACH ROW EXECUTE FUNCTION answer_notices_only_seen();
+-- Nothing is written about a shredded Edition (as edition_diffs_check and tasks_check): a ripple job that read a run's Editions before a shred
+-- cannot write a notice for that run after ripple_forget has run. cards_shredded holds the cards' key rows FOR SHARE, so a shred waits for the
+-- writer or the writer sees it.
+CREATE FUNCTION answer_notices_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF cards_shredded(ARRAY(SELECT x FROM ripple_runs r CROSS JOIN LATERAL unnest(ARRAY[r.card_id, r.previous_card_id]) x WHERE r.run_id = NEW.run_id)) THEN
+    RAISE EXCEPTION 'suci: a notice never refers to a shredded Edition' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER answer_notices_check BEFORE INSERT ON answer_notices FOR EACH ROW EXECUTE FUNCTION answer_notices_check();
 
 -- Asks the shred-vacuum work (PgShredVacuum) to vacuum one of the tables a shred empties here, once per table and transaction, when anything
 -- changed: the old row versions still hold the hashes and the sealed notes until a vacuum.

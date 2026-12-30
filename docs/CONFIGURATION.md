@@ -439,6 +439,17 @@ constants of the algorithm, not settings (see LIMITS).
 | `suci.diff.follow-millis` | `1000` | How often the follower reads the publication log |
 | `suci.diff.compute-millis` | `1000` | How often a node looks for `diff.compute` work |
 
+## Impact Ripple: background work (Sprint 16)
+After publication, the ripple matcher, which one node runs at a time under the `ripple-matcher` lease, writes one run for each published or
+released Edition that has a previous one (the same pair as the diff: the newest earlier Edition ever published or released and not shredded),
+and queues it as `ripple.run` work. Every node works those runs one at a time; a run waits for its diff and its passages, and is tried again
+a while later. The cap of 5,000 counted edges a run is a constant, not a setting (see LIMITS).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.ripple.match-millis` | `1000` | How often the matcher reads the publication log |
+| `suci.ripple.run-millis` | `1000` | How often a node looks for `ripple.run` work |
+
 ## The Shelves API (Sprint 13)
 
 A Shelf selects Volumes and grants nothing: every answer is cut to the caller's own Library Card. A Shelf or node the caller cannot see is 404,
