@@ -246,6 +246,168 @@ public final class Gateway implements LlmGateway {
         return new Result(callId, st, st == Status.OK ? OutputCheck.json(checked) : null, false, Optional.empty(), r.generation(), why);
     }
 
+    // ---- the Librarian (S14) -------------------------------------------------------------------------------------------------------------
+
+    @Override
+    public boolean answersAt(CallNumber at) {
+        return policies.effective(at, Purpose.ANSWER).enabled() && route(Residency.LOCAL).isPresent();
+    }
+
+    /** The prompt of an answer call as it would be sent, with its hash and parameters; null when it cannot be built here. */
+    private record AnswerPrompt(Route route, Prompt prompt, String schema, String schemaSha, Prompt.Rendered rendered, int maxTokens, String paramsJson,
+            String requestSha, UUID card) {
+    }
+
+    /**
+     * The checks before anything is sent, and the prompt: a local provider (owner decision 2, whatever any policy says), an APPROVED card with
+     * usage ANSWER for its digest, an installation budget at the root (Fable's ruling 2), the template. A refusal is a sentence in
+     * {@code refusal[0]}.
+     */
+    private AnswerPrompt prepare(AnswerRequest r, String[] refusal) {
+        Optional<Route> chosen = route(Residency.LOCAL);
+        if (chosen.isEmpty()) {
+            refusal[0] = "The Librarian has no local model on this node.";
+            return null;
+        }
+        Route route = chosen.get();
+        ProviderInfo info = route.info();
+        Optional<UUID> card = cards.answerCard(info.modelDigest());
+        if (card.isEmpty()) {
+            refusal[0] = "No APPROVED model card lets the Librarian's model answer questions.";
+            return null;
+        }
+        if (!com.ash.suci.llm.store.Jdbc.tx(ds, c -> LlmBudgets.installation(c, Purpose.ANSWER))) {
+            refusal[0] = "The Librarian has no installation budget yet, so it does not answer.";
+            return null;
+        }
+        Optional<Prompt> found = r.promptVersion() == null ? prompts.newest(r.promptId()) : prompts.version(r.promptId(), r.promptVersion());
+        if (found.isEmpty()) {
+            refusal[0] = "The Librarian's prompt is not installed on this node.";
+            return null;
+        }
+        Prompt prompt = found.get();
+        OutputCheck.schema(r.outputSchema());
+        String schema = Hashes.canonical(r.outputSchema());
+        String schemaSha = Hashes.sha256(schema);
+        List<String> texts = r.passages().stream().map(AnswerPassage::text).toList();
+        Prompt.Rendered rendered = prompt.renderAnswer(r.question(), texts, schema, Prompt.delimiterTag(r.answerId()));
+        int maxTokens = Math.min(r.maxAnswerTokens(), route.config().maxTokens());
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("temperature", 0);
+        params.put("seed", info.seeds() ? SEED : null);
+        params.put("maxTokens", maxTokens);
+        String paramsJson = Hashes.canonical(params);
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("model", info.model());
+        request.put("modelDigest", info.modelDigest());
+        request.put("system", rendered.system());
+        request.put("user", rendered.user());
+        request.put("schema", schema);
+        request.put("params", paramsJson);
+        byte[] bytes = utf8(Hashes.canonical(request));
+        String requestSha = r.requestMac() != null ? r.requestMac().apply(bytes) : Hashes.sha256(bytes);
+        return new AnswerPrompt(route, prompt, schema, schemaSha, rendered, maxTokens, paramsJson, requestSha, card.get());
+    }
+
+    /**
+     * The hash {@link #answer} would record for this request ({@code request_sha256}), without sending anything or spending a budget; empty
+     * when the request would be refused before sending. A replay compares it with the recorded hash first (S14 §3, Replay step 1).
+     */
+    public Optional<String> answerRequestSha256(AnswerRequest r) {
+        AnswerPrompt ap = prepare(r, new String[1]);
+        return ap == null ? Optional.empty() : Optional.of(ap.requestSha());
+    }
+
+    @Override
+    public AnswerResult answer(AnswerRequest r) {
+        String[] refusal = new String[1];
+        AnswerPrompt ap = prepare(r, refusal);
+        if (ap == null) {
+            return AnswerResult.refused(null, Status.POLICY, Optional.empty(), refusal[0]);
+        }
+        Route route = ap.route();
+        ProviderInfo info = route.info();
+        LlmSettings.Provider cfg = route.config();
+        Prompt prompt = ap.prompt();
+        UUID callId = UUID.randomUUID();
+        int promptBytes = utf8(ap.rendered().system()).length + utf8(ap.rendered().user()).length;
+        long estimate = promptBytes + (long) ap.maxTokens();                // a token is at least one byte
+        BigDecimal estimateCost = cost(cfg, promptBytes, ap.maxTokens());
+        LlmBudgets.Reservation res = budgets.reserve(r.at(), estimate, cfg.priced() ? estimateCost : null, cfg.currency(), settings.reservation(),
+                Purpose.ANSWER);
+        if (!res.granted()) {
+            Status st = res.currencyMismatch() ? Status.POLICY : Status.OVER_BUDGET;
+            record(answerRow(callId, r, info, ap, null, null, null, null, cfg, 1, st));
+            return answerResult(callId, st, null, ap, info, null, 0, 0, res.retryAt(), res.currencyMismatch()
+                    ? "A Librarian budget is in another currency than the model's prices." : "The Librarian's budget is spent until it resets.");
+        }
+        UUID reservation = res.reservationId().get();
+        CompletionRequest req = new CompletionRequest(ap.rendered().system(), ap.rendered().user(), "librarian", ap.schema(), 0.0,
+                info.seeds() ? SEED : null, ap.maxTokens());
+        // the wall time of the call: the provider's own retries and queue included; past it the call is abandoned and its budget given back
+        java.util.concurrent.FutureTask<Resilient.Answer> task = new java.util.concurrent.FutureTask<>(() -> route.resilient().call(req));
+        Thread.ofVirtual().name("suci-librarian-call").start(task);
+        Resilient.Answer answer;
+        try {
+            answer = task.get(r.deadline().toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException | InterruptedException e) {
+            task.cancel(true);
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            budgets.release(reservation, callId);
+            record(answerRow(callId, r, info, ap, null, null, null, null, cfg, 1, Status.TIMEOUT));
+            LOG.warn("Librarian call {} to {}: TIMEOUT after {} ms", callId, info.name(), r.deadline().toMillis());
+            return answerResult(callId, Status.TIMEOUT, null, ap, info, null, 0, 0, Optional.empty(), "The Librarian's model did not answer in time.");
+        } catch (java.util.concurrent.ExecutionException e) {
+            budgets.release(reservation, callId);
+            if (e.getCause() instanceof Resilient.Failed f) {
+                Status st = f.last() != null && f.last().kind() == ProviderException.Kind.TIMEOUT ? Status.TIMEOUT : Status.PROVIDER_ERROR;
+                record(answerRow(callId, r, info, ap, null, null, null, null, cfg, Math.max(1, f.attempts()), st));
+                LOG.warn("Librarian call {} to {}: {} after {} tries ({})", callId, info.name(), st, f.attempts(), f.getMessage());
+                return answerResult(callId, st, null, ap, info, null, 0, 0, Optional.empty(), "The Librarian's model could not answer.");
+            }
+            throw e.getCause() instanceof RuntimeException x ? x : new IllegalStateException("The Librarian's call failed.", e.getCause());
+        }
+        Completion c = answer.completion();
+        int in = c.tokensIn() > 0 || c.tokensOut() > 0 ? c.tokensIn() : promptBytes;
+        int out = c.tokensIn() > 0 || c.tokensOut() > 0 ? c.tokensOut() : utf8(c.text()).length;
+        BigDecimal cost = cost(cfg, in, out);
+        Status st;
+        String why = null;
+        if (c.refused()) {
+            st = Status.POLICY;
+            why = "The model declined to answer.";
+        } else {
+            OutputCheck.Document doc = OutputCheck.document(c.text(), ap.schema());
+            st = doc.root() == null ? Status.INVALID_OUTPUT : Status.OK;
+            why = doc.reason();
+        }
+        String responseSha = Hashes.sha256(c.text());
+        LlmCalls.Row row = answerRow(callId, r, info, ap, responseSha, in, out, cost, cfg, answer.attempts(), st);
+        com.ash.suci.llm.store.Jdbc.tx(ds, conn -> {
+            LlmBudgets.settle(conn, reservation, (long) in + out, cost, callId);
+            LlmCalls.insert(conn, row);
+            return null;
+        });
+        LOG.debug("Librarian call {} to {}: {}", callId, info.name(), st);
+        return answerResult(callId, st, st == Status.OK ? c.text() : null, ap, info, responseSha, in, out, Optional.empty(), why);
+    }
+
+    /** An answer call's evidence: hashes only, never a text in either form (the schema refuses text on a row with an answer). */
+    private static LlmCalls.Row answerRow(UUID callId, AnswerRequest r, ProviderInfo info, AnswerPrompt ap, String responseSha, Integer in, Integer out,
+            BigDecimal cost, LlmSettings.Provider cfg, int attempt, Status st) {
+        return new LlmCalls.Row(callId, null, r.principal(), info.name(), info.model(), info.modelDigest(), ap.prompt().id(), ap.prompt().version(),
+                ap.prompt().sha256(), ap.schemaSha(), ap.requestSha(), responseSha, ap.paramsJson(), in, out, cost, cost == null ? null : cfg.currency(),
+                info.residency().wire(), attempt, st.name(), null, r.replayOf(), 1, null, null, null, null, ap.card(), r.answerId());
+    }
+
+    private static AnswerResult answerResult(UUID callId, Status st, String output, AnswerPrompt ap, ProviderInfo info, String responseSha, int in, int out,
+            Optional<java.time.Instant> retryAt, String why) {
+        return new AnswerResult(callId, st, output, ap.prompt().id(), ap.prompt().version(), ap.prompt().sha256(), ap.schemaSha(), info.model(),
+                info.modelDigest(), ap.card(), ap.paramsJson(), ap.requestSha(), responseSha, in, out, retryAt, why);
+    }
+
     private static LlmCalls.Row evidence(UUID callId, Request r, ProviderInfo info, Prompt prompt, String schemaSha, String requestSha, String responseSha,
             String paramsJson, Integer in, Integer out, BigDecimal cost, LlmSettings.Provider cfg, int attempt, Status st, String cacheKey, String promptText,
             String responseText, Sealer sealer) {

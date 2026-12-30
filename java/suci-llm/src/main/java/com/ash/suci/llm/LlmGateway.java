@@ -184,7 +184,8 @@ public interface LlmGateway {
      * <p>Whatever the implementation, {@code answer} then: refuses ({@code POLICY}) unless a provider with residency {@code local} is
      * configured, whatever any policy says (owner decision 2); reserves the ANSWER budgets that cover {@code at} ({@code OVER_BUDGET}, with
      * when they reset); builds the prompt from the template ({@code promptVersion}, or the newest), the question and the numbered passages,
-     * each between delimiters drawn at random per call and stripped from the passage text first; asks the model once, with no tools, no
+     * each between delimiters whose tag is derived from {@code answerId} ({@code Prompt.delimiterTag}: random per ask, since the id is, yet
+     * rebuilt exactly by a replay, review L6) and stripped from the question and the passage text first; asks the model once, with no tools, no
      * history, temperature 0, the fixed seed and the output held to {@code outputSchema} by grammar ({@code TIMEOUT} past {@code deadline},
      * {@code PROVIDER_ERROR}, {@code INVALID_OUTPUT} if the output does not meet the schema); records one {@code llm_calls} row with
      * {@code answer_id} and no {@code card_id}, hashes only (the schema refuses text on such a row); and settles or releases the reservation.
@@ -203,9 +204,19 @@ public interface LlmGateway {
      * @param maxAnswerTokens the most the model may write (600 by default)
      * @param deadline        the wall time the call may take (30 s by default)
      * @param replayOf        for a replay, the call being replayed ({@code llm_calls.replayed_from}); null for an ask
+     * @param requestMac      how the prompt's hash is made ({@code request_sha256}): an HMAC-SHA-256 (hex) under the question's key, since the
+     *                        prompt holds the question and a plain hash would let a guess be confirmed (Fable's ruling 4); null: plain SHA-256
      */
     record AnswerRequest(UUID answerId, CallNumber at, String principal, String promptId, Integer promptVersion, String question,
-            List<AnswerPassage> passages, String outputSchema, int maxAnswerTokens, Duration deadline, UUID replayOf) {
+            List<AnswerPassage> passages, String outputSchema, int maxAnswerTokens, Duration deadline, UUID replayOf,
+            java.util.function.Function<byte[], String> requestMac) {
+
+        /** With the prompt's hash a plain SHA-256. */
+        public AnswerRequest(UUID answerId, CallNumber at, String principal, String promptId, Integer promptVersion, String question,
+                List<AnswerPassage> passages, String outputSchema, int maxAnswerTokens, Duration deadline, UUID replayOf) {
+            this(answerId, at, principal, promptId, promptVersion, question, passages, outputSchema, maxAnswerTokens, deadline, replayOf, null);
+        }
+
         public AnswerRequest {
             Objects.requireNonNull(answerId, "answerId");
             Objects.requireNonNull(principal, "principal");
@@ -294,7 +305,8 @@ public interface LlmGateway {
 
     /**
      * Asks the Librarian's model once (see {@link AnswerRequest} for the steps); never throws for a refusal, which is an {@link AnswerResult}
-     * with its status. Until the s14-librarian lane builds it, every gateway refuses with POLICY and records nothing.
+     * with its status. A refusal before anything is sent (no local provider, no APPROVED ANSWER card, no installation budget) records nothing.
+     * A gateway that is not built ({@link #OFF}) refuses with POLICY.
      */
     default AnswerResult answer(AnswerRequest request) {
         return AnswerResult.refused(null, Status.POLICY, Optional.empty(), "The Librarian is not configured on this node.");

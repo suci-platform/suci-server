@@ -34,8 +34,17 @@ public final class StubProvider implements LlmProvider {
     private final AtomicLong calls = new AtomicLong();
 
     public StubProvider(String name, Residency residency, Answerer answerer) {
-        this.info = new ProviderInfo(name, "stub", residency, "stub-model", "stub-model/1", true);
-        this.answerer = answerer == null ? StubProvider::amounts : answerer;
+        this(name, residency, answerer, null);
+    }
+
+    /**
+     * {@code modelDigest}: the digest it reports (null: {@code stub-model/1}); a test that needs a model card for it gives a SHA-256 here.
+     * Its default answer is {@link #amounts} for Tier 3 and {@link #librarian} for the Librarian's schema.
+     */
+    public StubProvider(String name, Residency residency, Answerer answerer, String modelDigest) {
+        this.info = new ProviderInfo(name, "stub", residency, "stub-model", modelDigest == null || modelDigest.isBlank() ? "stub-model/1" : modelDigest,
+                true);
+        this.answerer = answerer != null ? answerer : r -> "librarian".equals(r.schemaName()) ? librarian(r) : amounts(r);
     }
 
     public StubProvider(String name, Residency residency) {
@@ -80,6 +89,28 @@ public final class StubProvider implements LlmProvider {
         b.append("]}");
         int in = request.system().length() / 4 + passage.length() / 4;
         return new Completion(b.toString(), in, b.length() / 4, null, false);
+    }
+
+    private static final Pattern PASSAGE = Pattern.compile("<<<PASSAGE ([0-9]+) ([0-9a-f]{16})>>>\\n(.*?)\\n<<<END OF PASSAGE \\1 \\2>>>",
+            Pattern.DOTALL);
+
+    /**
+     * The default answer to the Librarian (S14), deterministic: one sentence quoting the first 40 characters of passage 1 (cited), and one
+     * sentence with no cite, which the quote check must drop. A first passage shorter than a quote's 20 characters: unanswerable.
+     */
+    public static Completion librarian(CompletionRequest request) {
+        Matcher m = PASSAGE.matcher(request.user());
+        String first = m.find() ? m.group(3) : "";
+        String out;
+        if (first.codePointCount(0, first.length()) < 20) {
+            out = "{\"sentences\":[],\"unanswerable\":true}";
+        } else {
+            String q = first.substring(0, first.offsetByCodePoints(0, Math.min(40, first.codePointCount(0, first.length()))));
+            out = "{\"sentences\":[{\"text\":" + quote("The first passage says " + q + ".") + ",\"cites\":[{\"p\":1,\"quote\":" + quote(q)
+                    + "}]},{\"text\":\"This sentence cites nothing.\",\"cites\":[]}],\"unanswerable\":false}";
+        }
+        int in = request.system().length() / 4 + request.user().length() / 4;
+        return new Completion(out, in, out.length() / 4, null, false);
     }
 
     static String quote(String s) {

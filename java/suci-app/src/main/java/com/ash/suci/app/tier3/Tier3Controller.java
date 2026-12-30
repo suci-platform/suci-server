@@ -234,7 +234,10 @@ public class Tier3Controller {
         ObjectNode payload = object(body);
         String reason = take(payload, "reason");
         Payloads.BudgetSet set = Payloads.budget(payload.toString());
-        seen(who, set.node());
+        if (set.node() != null) {
+            seen(who, set.node());
+        }
+        // no node: the Librarian's installation budget (S14), proposed by someone holding llm.manage over the whole installation (the store checks)
         return proposed(LlmGateway.BUDGET_SET, set.json(), reason, who);
     }
 

@@ -50,7 +50,10 @@ public final class Payloads {
         }
     }
 
-    /** {@code llm.budget.set}: {@code {"node", "purpose", "period", "maxTokens", "maxCost", "currency", "remove"}}; purpose as for policies. */
+    /**
+     * {@code llm.budget.set}: {@code {"node", "purpose", "period", "maxTokens", "maxCost", "currency", "remove"}}; purpose as for policies.
+     * {@code node} null (absent) is the installation's Librarian budget at the root (S14, Fable's ruling 2): ANSWER only.
+     */
     public record BudgetSet(CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove, Purpose purpose) {
         public BudgetSet(CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove) {
             this(node, period, maxTokens, maxCost, currency, remove, Purpose.EXTRACT);
@@ -58,6 +61,9 @@ public final class Payloads {
 
         public BudgetSet {
             purpose = purpose == null ? Purpose.EXTRACT : purpose;
+            if (node == null && purpose != Purpose.ANSWER) {
+                throw new IllegalArgumentException("A language-model policy or budget is set at a Directory node, named by its Call Number.");
+            }
             if (!"DAY".equals(period) && !"MONTH".equals(period)) {
                 throw new IllegalArgumentException("A budget's period is DAY or MONTH.");
             }
@@ -76,7 +82,9 @@ public final class Payloads {
 
         public String json() {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("node", node.toString());
+            if (node != null) {
+                m.put("node", node.toString());
+            }
             if (purpose != Purpose.EXTRACT) {
                 m.put("purpose", purpose.name());
             }
@@ -116,8 +124,9 @@ public final class Payloads {
 
     public static BudgetSet budget(String json) {
         JsonNode n = object(json, Set.of("node", "purpose", "period", "maxTokens", "maxCost", "currency", "remove"));
-        CallNumber node = node(n);
         Purpose purpose = purpose(n);
+        // the Librarian's installation budget names no node; every other budget names one (the same sentence as a bad node)
+        CallNumber node = purpose == Purpose.ANSWER && !n.hasNonNull("node") ? null : node(n);
         Long tokens = null;
         if (n.hasNonNull("maxTokens")) {
             if (!n.get("maxTokens").canConvertToExactIntegral() || !n.get("maxTokens").canConvertToLong()) {

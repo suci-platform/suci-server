@@ -92,6 +92,12 @@ public class ModelGate implements ModelCards {
         return card.isPresent() || !enforcing ? new Verdict(card.orElse(null), null) : new Verdict(null, sentence("Tier 3 model", modelDigest));
     }
 
+    /** The Librarian's card (S14 §3): an APPROVED {@code LLM} card listing ANSWER for this digest, enforced or not. */
+    @Override
+    public Optional<UUID> answerCard(String modelDigest) {
+        return card("LLM", modelDigest, ANSWER);
+    }
+
     /**
      * The languages of the APPROVED {@code LLM} card for this hash (S13), with the card's model name; empty when no card is approved for it or the
      * card does not limit them. Tier 3 holds a passage in any other language before a call, whether or not the gate is enforcing: the hold is the

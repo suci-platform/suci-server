@@ -63,14 +63,36 @@ public final class LlmBudgets {
         return covering(c, at, Purpose.EXTRACT);
     }
 
-    /** The budgets of {@code purpose} in force covering a node, in {@code budget_id} order. */
+    /**
+     * The budgets of {@code purpose} in force covering a node, in {@code budget_id} order. {@code at} null (S14: a Study Table has no home)
+     * reads the installation's row at the root ({@code scope_path ''}) only.
+     */
     public static List<Budget> covering(Connection c, CallNumber at, Purpose purpose) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT budget_id, COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = b.scope_path), b.scope_path::text), period, max_tokens, max_cost, currency FROM llm_budgets b "
-                + "WHERE tx_to IS NULL AND purpose = ? AND scope_path @> ?::ltree ORDER BY budget_id")) {
+                + "WHERE tx_to IS NULL AND purpose = ? AND scope_path @> ?::ltree AND (? OR scope_path = ''::ltree) ORDER BY budget_id")) {
             ps.setString(1, purpose.name());
-            ps.setString(2, at.ltree());
+            ps.setString(2, path(at));
+            ps.setBoolean(3, at != null);
             return budgets(ps);
         }
+    }
+
+    /**
+     * Whether the installation has a budget of {@code purpose} in force at the root (S14, Fable's ruling 2): the Librarian refuses with POLICY
+     * without one, so it never runs unbounded.
+     */
+    public static boolean installation(Connection c, Purpose purpose) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM llm_budgets WHERE tx_to IS NULL AND purpose = ? AND scope_path = ''::ltree LIMIT 1")) {
+            ps.setString(1, purpose.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /** A node's path; the root ({@code ''}, the whole installation) for null. */
+    static String path(CallNumber node) {
+        return node == null ? "" : node.ltree();
     }
 
     /** The EXTRACT budgets in force set at exactly this node. */
@@ -78,12 +100,12 @@ public final class LlmBudgets {
         return at(c, node, Purpose.EXTRACT);
     }
 
-    /** The budgets of {@code purpose} in force set at exactly this node. */
+    /** The budgets of {@code purpose} in force set at exactly this node; null: the installation's, at the root. */
     public static List<Budget> at(Connection c, CallNumber node, Purpose purpose) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT budget_id, COALESCE((SELECT n.call_number FROM library_nodes n WHERE n.ltree_path = b.scope_path), b.scope_path::text), period, max_tokens, max_cost, currency FROM llm_budgets b "
                 + "WHERE tx_to IS NULL AND purpose = ? AND scope_path = ?::ltree ORDER BY period")) {
             ps.setString(1, purpose.name());
-            ps.setString(2, node.ltree());
+            ps.setString(2, path(node));
             return budgets(ps);
         }
     }
@@ -243,13 +265,19 @@ public final class LlmBudgets {
         set(c, node, period, maxTokens, maxCost, currency, remove, by, changeId, Purpose.EXTRACT);
     }
 
-    /** {@link #set(Connection, CallNumber, String, Long, BigDecimal, String, boolean, String, UUID)} for a budget of {@code purpose}. */
+    /**
+     * {@link #set(Connection, CallNumber, String, Long, BigDecimal, String, boolean, String, UUID)} for a budget of {@code purpose}; {@code node}
+     * null is the installation's ANSWER budget at the root ({@code scope_path ''}; S14, Fable's ruling 2), which only ANSWER has.
+     */
     public static void set(Connection c, CallNumber node, String period, Long maxTokens, BigDecimal maxCost, String currency, boolean remove, String by,
             UUID changeId, Purpose purpose) throws SQLException {
+        if (node == null && purpose != Purpose.ANSWER) {
+            throw new IllegalArgumentException("Only the Librarian has a budget for the whole installation.");
+        }
         UUID old = null;
         try (PreparedStatement ps = c.prepareStatement("SELECT budget_id FROM llm_budgets WHERE scope_path = ?::ltree AND purpose = ? AND period = ? "
                 + "AND tx_to IS NULL FOR UPDATE")) {
-            Jdbc.bind(ps, node.ltree(), purpose.name(), period);
+            Jdbc.bind(ps, path(node), purpose.name(), period);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     old = rs.getObject(1, UUID.class);
@@ -264,7 +292,7 @@ public final class LlmBudgets {
         }
         UUID id = UUID.randomUUID();
         Jdbc.exec(c, "INSERT INTO llm_budgets (budget_id, scope_path, purpose, period, max_tokens, max_cost, currency, set_by, change_id, tx_from) "
-                + "VALUES (?, ?::ltree, ?, ?, ?, ?, ?, ?, ?, clock_timestamp())", id, node.ltree(), purpose.name(), period, maxTokens, maxCost, currency, by,
+                + "VALUES (?, ?::ltree, ?, ?, ?, ?, ?, ?, ?, clock_timestamp())", id, path(node), purpose.name(), period, maxTokens, maxCost, currency, by,
                 changeId);
         if (old != null) {
             Jdbc.exec(c, "INSERT INTO llm_budget_usage (budget_id, period_start, used_tokens, used_cost) SELECT ?, u.period_start, "

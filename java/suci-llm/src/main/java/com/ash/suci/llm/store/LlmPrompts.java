@@ -23,6 +23,19 @@ public final class LlmPrompts {
         return Jdbc.tx(ds, c -> newest(c, id));
     }
 
+    /** One version of a template, as recorded (a replay rebuilds its prompt from the version the answer used). */
+    public Optional<Prompt> version(String id, int version) {
+        return Jdbc.tx(ds, c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT template, template_sha256, output_schema::text FROM llm_prompts "
+                    + "WHERE prompt_id = ? AND version = ?")) {
+                Jdbc.bind(ps, id, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(new Prompt(id, version, rs.getString(1), rs.getString(2), rs.getString(3))) : Optional.empty();
+                }
+            }
+        });
+    }
+
     static Optional<Prompt> newest(Connection c, String id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT version, template, template_sha256, output_schema::text FROM llm_prompts "
                 + "WHERE prompt_id = ? ORDER BY version DESC LIMIT 1")) {

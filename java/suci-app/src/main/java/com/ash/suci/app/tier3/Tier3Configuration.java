@@ -54,7 +54,7 @@ public class Tier3Configuration {
         Map<String, LlmProviderFactory> byKind = new HashMap<>();
         factories.orderedStream().forEach(f -> byKind.putIfAbsent(f.kind(), f));
         Gateway g = new Gateway(ds, settings, Gateway.routes(settings, p -> switch (p.kind()) {
-            case "stub" -> new StubProvider(p.name(), p.residency());
+            case "stub" -> new StubProvider(p.name(), p.residency(), null, p.modelDigest());
             case "openai" -> new OpenAiCompatibleProvider(p, settings.connectTimeout(), settings.requestTimeout());
             default -> {
                 LlmProviderFactory f = byKind.get(p.kind());
@@ -66,6 +66,7 @@ public class Tier3Configuration {
             }
         }, null), gate);
         g.prompts().ensure(Prompt.FACTS, Prompt.FACTS_TEMPLATE, Prompt.FACTS_SCHEMA, "suci");
+        g.prompts().ensure(Prompt.ANSWER, Prompt.ANSWER_TEMPLATE, Prompt.ANSWER_SCHEMA, "suci");     // S14: the Librarian's template
         LOG.info("Tier 3: providers {}", settings.providers().isEmpty() ? "none (off everywhere)"
                 : settings.providers().stream().map(p -> p.name() + " (" + p.residency().wire() + ")").toList());
         return g;

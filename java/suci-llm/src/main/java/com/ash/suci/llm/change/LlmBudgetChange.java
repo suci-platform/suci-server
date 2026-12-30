@@ -46,14 +46,14 @@ public final class LlmBudgetChange implements ChangeHandler {
         List<LlmBudgets.Budget> now = LlmBudgets.at(c, p.node(), p.purpose()).stream().filter(b -> b.period().equals(p.period())).toList();
         if (p.remove() && now.isEmpty()) {
             throw new IllegalArgumentException("There is no " + p.period() + (p.purpose() == LlmGateway.Purpose.ANSWER ? " Librarian" : "")
-                    + " budget at " + p.node() + " to remove.");
+                    + " budget " + where(p) + " to remove.");
         }
         Map<String, Object> diff = new LinkedHashMap<>();
         diff.put("before", now.isEmpty() ? null : view(now.getFirst()));
         diff.put("after", p.remove() ? null : Map.of("period", p.period(), "maxTokens", String.valueOf(p.maxTokens()),
                 "maxCost", p.maxCost() == null ? "null" : p.maxCost().toPlainString(), "currency", String.valueOf(p.currency())));
-        String what = p.purpose() == LlmGateway.Purpose.ANSWER ? " Librarian budget at " : " language-model budget at ";
-        return new Description((p.remove() ? "Remove" : "Set") + " the " + p.period() + what + p.node() + ".",
+        String what = p.purpose() == LlmGateway.Purpose.ANSWER ? " Librarian budget " : " language-model budget ";
+        return new Description((p.remove() ? "Remove" : "Set") + " the " + p.period() + what + where(p) + ".",
                 Hashes.canonical(diff));
     }
 
@@ -68,6 +68,11 @@ public final class LlmBudgetChange implements ChangeHandler {
         Payloads.BudgetSet p = Payloads.budget(payloadJson);
         LlmBudgets.set(c, p.node(), p.period(), p.maxTokens(), p.maxCost(), p.currency(), p.remove(), approver, ChangeHandler.applying(c).changeId(),
                 p.purpose());
+    }
+
+    /** Where the budget is: at its node, or for the whole installation (the Librarian's root budget, no node). */
+    private static String where(Payloads.BudgetSet p) {
+        return p.node() == null ? "for the whole installation" : "at " + p.node();
     }
 
     private static Map<String, Object> view(LlmBudgets.Budget b) {
