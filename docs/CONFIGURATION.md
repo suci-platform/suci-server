@@ -311,6 +311,93 @@ that lists languages, unless the built-in language check finds every passage Eng
 with no Tier 3 run under the model and prompt now in use: those published before the card was approved or the policy turned on, and those held
 by a model or language hold that has cleared. The background workers run them newest first, under the same policy, card and language checks.
 
+### Hosted models (Sprint 15)
+
+Off unless an endpoint is named: with none, no connection leaves the host. Everything here is a **launch setting**; an Admin override row may not
+set any of it. A model's own facts (name, revision, dimensions) are not settings: they are its identity, approved by two people.
+
+Nothing is sent to a hosted embedder until three separate acts: the operator names the endpoint below; two administrators approve the model
+(`search.model.add`, then `search.model.set`, on Admin > Search models and Approvals); two administrators widen a policy (Admin > Embedding
+policies). Without a policy passages stay `local`. Sealed and personal-data passages only ever go to a `local` embedder. Once a hosted model is
+in use every query's text is sent to it, unredacted, like passage text, and text already sent cannot be recalled.
+
+#### The connection (both kinds of endpoint)
+
+Under `suci.search.embed.hosted.` for the embedder, and `suci.llm.provider.<name>.` for a language model.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base-url` | none (off) | `https`, or plain `http` to a loopback address only; no user, query or fragment. Redirects are never followed |
+| `path` | `/v1/embeddings`; `/chat/completions`; `anthropic`: `/v1/messages` | Added to `base-url` (Azure: `/openai/deployments/<name>/...?api-version=...`) |
+| `residency` | embedder: required; llm: `local` | `local`, `bank-cloud` or `external`: what you say, Sūci does not check where the endpoint is |
+| `api-key` | none | A secret: `secrets.ini` or the environment only |
+| `api-key-file` | none | A file whose first line is the key; wins over `api-key`. An empty one stops the start (embedder) |
+| `auth-header` | `Authorization`; `anthropic`: `x-api-key` | `Authorization` sends `Bearer <key>`; `api-key` or `x-api-key` send the key itself (the embedder accepts any header name of its own) |
+| `ca-file` | none | PEM CA certificates trusted beside the JDK's |
+| `client-cert-file`, `client-key-file` | none | Mutual TLS: PEM, the key PKCS#8 (`BEGIN PRIVATE KEY`); set together |
+| `proxy` | none | `host:port` |
+
+A provider's error body is never stored or shown: Sūci keeps the HTTP status and its own sentence.
+
+#### Keys
+
+Put a key in `secrets.ini` (given last) or mount it as a file, never in `base.ini`:
+
+```ini
+# secrets.ini
+[suci.search.embed.hosted]
+api-key=<the embedding key>
+
+[suci.llm.provider.claude]
+api-key=<the language model key>
+```
+
+Or `SUCI_SEARCH_EMBED_HOSTED_API_KEY` in the environment, or `api-key-file=/run/secrets/embed-key` under the prefix.
+
+#### The hosted embedder: `suci.search.embed.*`
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.search.embed.hosted.requests-per-minute` | `300` | This node's cap on requests (1 to 100,000) |
+| `suci.search.embed.hosted.tokens-per-minute` | `1000000` | This node's cap on estimated tokens |
+| `suci.search.embed.hosted.tokens-per-day` | `0` | Cap for a UTC day; `0`: none |
+| `suci.search.embed.hosted.batch-chars` | `100000` | Most characters in one request (1,000 to 10,000,000) |
+| `suci.search.embed.allow-external` | `false` | Needed in production for an `external` endpoint, with the signature |
+| `suci.search.embed.allow-external-signature` | none | The owner's base64 Ed25519 signature over the host, residency and model identity; several, separated by commas, during a switch |
+| `suci.search.embed.owner-public-key-file` | none | The owner's Ed25519 public key (X.509, PEM or base64) |
+
+`batch`, `attempts`, `backoff-millis` and `deadline-seconds` above apply to the hosted embedder too. The signed text is
+`suci-embed/allow-external/1`, a line break, `<host> <residency> <identity SHA-256>` and a line break, so a new host or model needs a new signature.
+`/api/v1/health/ready` shows only the hosted `path` and `residency`.
+
+To switch: add the model, re-embed with `suci-admin search reindex --model <id>`, propose the switch (refused under 99% coverage of what policy
+lets go there). The old vectors stay, so switching back sends nothing again, until `suci-admin search model drop-vectors <id>`.
+
+#### Hosted language models: `suci.llm.*`
+
+```ini
+suci.llm.providers=claude
+suci.llm.provider.claude.kind=anthropic
+suci.llm.provider.claude.residency=bank-cloud
+suci.llm.provider.claude.base-url=https://gateway.bank.example
+suci.llm.provider.claude.model=<a pinned model id>
+```
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.llm.providers` | `bundled` when its files are there | Names in order of preference; `none`: Tier 3 off |
+| `suci.llm.provider.<name>.kind` | `openai` | `openai` (vLLM, llama.cpp, Ollama, Azure OpenAI), `anthropic` (Messages API; never `local`) or `bundled` |
+| `suci.llm.provider.<name>.model` | required | The model asked for. `anthropic`: pinned, an alias is refused at start |
+| `suci.llm.provider.<name>.model-digest` | none | The digest or version the model card names; leave unset for `anthropic`, whose identity Sūci computes |
+| `suci.llm.provider.<name>.max-tokens`, `.concurrency`, `.seed` | `2048`, `4`, `true` | Longest answer, calls in flight from this node, whether the provider honours a seed |
+| `suci.llm.provider.<name>.cost-in-per-1k`, `.cost-out-per-1k`, `.currency` | `0`, `0`, none | Prices for budgets |
+| `suci.llm.allow-external` | `false` | Production refuses an `external` provider without this and the signature |
+| `suci.llm.allow-external-signature`, `suci.llm.owner-public-key-file` | none | The owner's signature over every external provider's name, URL and model |
+
+A provider that is not `local` serves Tier 3 extraction only, never answers, and ENVELOPE and personal-data Editions use `local` only. An
+`anthropic` endpoint off this host needs a key. Production runs a hosted model only with an APPROVED model card and a Library Exam run on the
+pinned version.
+
 ### Library Exam (Sprint 12)
 
 An exam is YAML packaged from `java/suci-eval/exams/` (`t1-rules`, `t2-entities`, `t3-quantities`, `search-scenarios`, `leakage-blind`), with
