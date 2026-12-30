@@ -71,6 +71,34 @@ class TripleDiffTest {
         assertFalse(r.coarse());
     }
 
+    /** A blank node added elsewhere leaves an untouched component's labels alone: one addition, nothing removed (S16 review B2). */
+    @Test
+    void anUntouchedBlankNodeComponentKeepsItsLabels() {
+        Terms t = Fx.terms(Set.of(91L, 81L, 82L), Set.of());
+        TripleDiff.Result r = TripleDiff.diff(List.of(qa(91, P, O1)), List.of(qb(81, P, O1), qb(82, Q, O2)), t);
+        assertEquals(List.of(ItemKind.ADDED), kinds(r), "only the new blank node's statement");
+        assertEquals(82L, r.items().getFirst().b().subject());
+        assertFalse(r.coarse());
+    }
+
+    /** Identical leaf blank nodes are counted, not individualised one against another: a third copy is one addition, and many stay cheap. */
+    @Test
+    void identicalBlankNodeComponentsAreCountedCheaply() {
+        Set<Long> blanks = new HashSet<>();
+        List<Ref.Quad> a = new ArrayList<>(), b = new ArrayList<>();
+        for (long i = 0; i < 40; i++) {
+            blanks.add(500 + i);
+            blanks.add(700 + i);
+            a.add(qa(500 + i, P, O1));
+            b.add(qb(700 + i, P, O1));
+        }
+        blanks.add(799L);
+        b.add(qb(799, P, O1));
+        TripleDiff.Result r = TripleDiff.diff(a, b, Fx.terms(blanks, Set.of()));
+        assertEquals(List.of(ItemKind.ADDED), kinds(r));
+        assertFalse(r.coarse(), "forty identical leaves are forty labellings of one node, not forty factorial");
+    }
+
     /** Blank nodes no colour tells apart (the graph's automorphisms) still label one way: every choice gives the same graph. */
     @Test
     void tiedBlankNodesLabelTheSameWay() {

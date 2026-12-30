@@ -25,4 +25,13 @@ public interface Terms {
     default String graphClass(long graph) {
         return "";
     }
+
+    /**
+     * Whether the two sides were read by different extractor runs (a tier's model card or models.lock, as {@code extraction_runs} last
+     * recorded them). With the text unchanged, a changed statement is the reading's (EXTRACTOR) only when this or the facts' extractors
+     * differ; otherwise it is the document's (CONTENT), which ripples more, never less. The default claims no difference.
+     */
+    default boolean runsDiffer() {
+        return false;
+    }
 }

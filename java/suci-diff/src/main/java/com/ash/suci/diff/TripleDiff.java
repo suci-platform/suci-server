@@ -167,7 +167,7 @@ final class TripleDiff {
         private final long[] blanks;                                       // sorted term ids
         private final Map<Long, Integer> index = new HashMap<>();
         private final long[][] edges;                                      // per blank: {dir, p, other, otherBlankIndex or -1} flattened
-        private long steps;
+        private final long[] steps;                                        // shared by every component of one graph: the bound is per graph
 
         private static final class OutOfSteps extends RuntimeException {
             OutOfSteps() {
@@ -175,9 +175,10 @@ final class TripleDiff {
             }
         }
 
-        private Labeller(List<Ref.Quad> quads, Terms terms) {
+        private Labeller(List<Ref.Quad> quads, Terms terms, long[] steps) {
             this.quads = quads;
             this.terms = terms;
+            this.steps = steps;
             java.util.TreeSet<Long> b = new java.util.TreeSet<>();
             for (Ref.Quad q : quads) {
                 if (terms.blank(q.subject())) {
@@ -214,19 +215,57 @@ final class TripleDiff {
             }
         }
 
-        /** The labels (blank term id to label), empty when the graph has no blank node, or null past the bound. */
+        /**
+         * The labels (blank term id to label), empty when the graph has no blank node, or null past the bound. Each connected blank-node
+         * component is labelled alone, so a component nobody touched keeps its labels whatever is added elsewhere (refinement rounds and
+         * individualisation stay inside it). A label carries its component's canonical form, and identical components are numbered, so two
+         * copies of one component are two, and a third added shows as one addition.
+         */
         static Map<Long, Long> labels(List<Ref.Quad> quads, Terms terms) {
-            Labeller l = new Labeller(quads, terms);
-            if (l.blanks.length == 0) {
+            long[] steps = new long[1];
+            Labeller whole = new Labeller(quads, terms, steps);
+            int n = whole.blanks.length;
+            if (n == 0) {
                 return Map.of();
             }
+            int[] parent = new int[n];
+            for (int i = 0; i < n; i++) {
+                parent[i] = i;
+            }
+            for (int i = 0; i < n; i++) {
+                long[] e = whole.edges[i];
+                for (int k = 0; k < e.length / 4; k++) {
+                    if (e[4 * k + 3] >= 0) {
+                        int x = root(parent, i), y = root(parent, (int) e[4 * k + 3]);
+                        if (x != y) {
+                            parent[Math.max(x, y)] = Math.min(x, y);      // the root is the component's smallest index
+                        }
+                    }
+                }
+            }
+            Map<Integer, List<Ref.Quad>> parts = new TreeMap<>();
+            for (Ref.Quad q : quads) {
+                Integer si = whole.index.get(q.subject()), oi = whole.index.get(q.object());
+                parts.computeIfAbsent(root(parent, si != null ? si : oi), k -> new ArrayList<>()).add(q);
+            }
             try {
-                long[] colour = new long[l.blanks.length];
-                Arrays.fill(colour, SEED);
-                long[] canon = l.canon(colour);
                 Map<Long, Long> out = new HashMap<>();
-                for (int i = 0; i < canon.length; i++) {
-                    out.put(l.blanks[i], canon[i]);
+                Map<Long, Integer> copies = new HashMap<>();
+                for (List<Ref.Quad> part : parts.values()) {
+                    Labeller l = new Labeller(part, terms, steps);
+                    long[] colour = new long[l.blanks.length];
+                    Arrays.fill(colour, SEED);
+                    long[] canon = l.canon(colour);
+                    long form = SEED;
+                    for (long[] row : l.graph(canon)) {
+                        for (long v : row) {
+                            form = mix(form, v);
+                        }
+                    }
+                    int copy = copies.merge(form, 1, Integer::sum);
+                    for (int i = 0; i < canon.length; i++) {
+                        out.put(l.blanks[i], mix(mix(form, copy), canon[i]));
+                    }
                 }
                 return out;
             } catch (OutOfSteps e) {
@@ -234,9 +273,17 @@ final class TripleDiff {
             }
         }
 
+        private static int root(int[] parent, int i) {
+            while (parent[i] != i) {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            return i;
+        }
+
         private void spend(long n) {
-            steps += n;
-            if (steps > Caps.BLANK_NODE_STEPS) {
+            steps[0] += n;
+            if (steps[0] > Caps.BLANK_NODE_STEPS) {
                 throw new OutOfSteps();
             }
             Lcs.stopIfAsked();

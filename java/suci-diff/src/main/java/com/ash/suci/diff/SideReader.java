@@ -35,15 +35,33 @@ public final class SideReader {
      */
     @FunctionalInterface
     public interface SingleValued {
-        Set<String> predicates(List<String> ontologyVersions);
+        /** Read on the caller's connection, inside its snapshot. */
+        Set<String> predicates(Connection c, List<String> ontologyVersions) throws SQLException;
 
-        SingleValued NONE = v -> Set.of();
+        SingleValued NONE = (c, v) -> Set.of();
     }
 
-    /** An Edition could not be read whole: a sealed passage did not open (its key is destroyed) or the card is gone. */
+    /** The card is not there at all. */
     public static final class Gone extends RuntimeException {
         Gone(String sentence) {
             super(sentence, null, false, false);
+        }
+    }
+
+    /**
+     * A sealed passage did not open. That is a shred only if the card is shredded, which this snapshot may not show yet (the key is destroyed
+     * outside it), so the caller asks again in a fresh transaction ({@link DiffJob#shredded}) and treats anything else as a failure to retry.
+     */
+    public static final class Unopened extends RuntimeException {
+        private final UUID card;
+
+        Unopened(UUID card, Throwable cause) {
+            super("A passage of the Edition could not be opened.", cause, false, false);
+            this.card = card;
+        }
+
+        public UUID card() {
+            return card;
         }
     }
 
@@ -66,7 +84,7 @@ public final class SideReader {
         }
     }
 
-    /** The Edition, whole. Throws {@link Gone} when a part of it cannot be opened. */
+    /** The Edition, whole. Throws {@link Gone} when the card is not there and {@link Unopened} when a sealed passage does not open. */
     public Side read(Connection c, UUID card) throws SQLException {
         int version;
         String keyId;
@@ -82,9 +100,11 @@ public final class SideReader {
         }
         List<Side.Passage> passages = passages(c, card, keyId);
         List<Side.Fact> facts = facts(c, card, passages);
+        // the facts' own slice restates the facts as statements: compared once, as numbers, so a changed number neither shows nor ripples twice
         List<Ref.Quad> quads = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement("SELECT q.g, q.s, q.p, q.o FROM rdf_quads q WHERE q.tx_to IS NULL AND q.g IN "
-                + "(SELECT g.graph_id FROM rdf_graphs g WHERE g.card_id = ? AND g.dropped_at IS NULL AND g.tier IN ('EDITION', 'DOMAIN')) ORDER BY 1, 2, 3, 4")) {
+                + "(SELECT g.graph_id FROM rdf_graphs g WHERE g.card_id = ? AND g.dropped_at IS NULL AND g.tier IN ('EDITION', 'DOMAIN') "
+                + "AND g.iri NOT LIKE 'urn:kg:facts/%') ORDER BY 1, 2, 3, 4")) {
             ps.setObject(1, card);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -93,10 +113,10 @@ public final class SideReader {
             }
         }
         List<String> ontologies = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT b.version_iri FROM catalog_cards cc JOIN library_nodes v ON v.node_id = cc.volume_node_id "
+        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT b.version_iri COLLATE \"C\" AS v FROM catalog_cards cc JOIN library_nodes v ON v.node_id = cc.volume_node_id "
                 + "JOIN library_nodes n ON n.ltree_path @> v.ltree_path JOIN ontology_bindings b ON b.node_id = n.node_id WHERE cc.card_id = ? "
                 + "AND b.valid_from <= cc.committed_at AND (b.valid_to IS NULL OR b.valid_to > cc.committed_at) "
-                + "AND b.tx_from <= cc.committed_at AND (b.tx_to IS NULL OR b.tx_to > cc.committed_at) ORDER BY 1 COLLATE \"C\"")) {
+                + "AND b.tx_from <= cc.committed_at AND (b.tx_to IS NULL OR b.tx_to > cc.committed_at) ORDER BY v")) {
             ps.setObject(1, card);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -121,10 +141,10 @@ public final class SideReader {
                         try {
                             text = keyId == null || sealed == null ? null : unsealer.open(card, ordinal, keyId, sealed);
                         } catch (RuntimeException e) {
-                            text = null;
+                            throw new Unopened(card, e);
                         }
                         if (text == null) {
-                            throw new Gone("A passage of the Edition could not be opened.");
+                            throw new Unopened(card, null);
                         }
                     }
                     int start = NumberPairs.spanStart(rs.getString(4));
@@ -218,7 +238,7 @@ public final class SideReader {
                 }
             }
         }
-        Set<String> sa = single.predicates(a.ontologyVersions()), sb = single.predicates(b.ontologyVersions());
+        Set<String> sa = single.predicates(c, a.ontologyVersions()), sb = single.predicates(c, b.ontologyVersions());
         Set<String> both = new HashSet<>(sa);
         both.retainAll(sb);
         Set<Long> singles = new HashSet<>();
@@ -232,11 +252,26 @@ public final class SideReader {
                 }
             }
         }
-        return new Known(Set.copyOf(blanks), Set.copyOf(singles), Map.copyOf(classes));
+        return new Known(Set.copyOf(blanks), Set.copyOf(singles), Map.copyOf(classes), !runs(c, a.card()).equals(runs(c, b.card())));
     }
 
     /** Terms as read for one diff. Immutable. */
-    record Known(Set<Long> blanks, Set<Long> singles, Map<Long, String> classes) implements Terms {
+    /** The extractor runs that last read the card, one a tier: tier, model card and models.lock. */
+    private static Set<String> runs(Connection c, java.util.UUID card) throws SQLException {
+        Set<String> out = new HashSet<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT ON (tier) tier, model_card_id, models_lock_sha256 FROM extraction_runs "
+                + "WHERE card_id = ? AND tier IN ('T1', 'T2', 'T3') ORDER BY tier, at DESC, run_no DESC")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3));
+                }
+            }
+        }
+        return out;
+    }
+
+    record Known(Set<Long> blanks, Set<Long> singles, Map<Long, String> classes, boolean runsDiffer) implements Terms {
         @Override
         public boolean blank(long term) {
             return blanks.contains(term);

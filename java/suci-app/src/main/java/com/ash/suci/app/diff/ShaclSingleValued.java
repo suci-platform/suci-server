@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import javax.sql.DataSource;
 import org.apache.jena.graph.Graph;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
@@ -44,18 +43,13 @@ final class ShaclSingleValued implements SideReader.SingleValued {
     record Limits(Set<String> single, Set<String> many) {
     }
 
-    private final DataSource ds;
     private final Map<String, Limits> kept = new ConcurrentHashMap<>();
 
-    ShaclSingleValued(DataSource ds) {
-        this.ds = ds;
-    }
-
     @Override
-    public Set<String> predicates(List<String> ontologyVersions) {
+    public Set<String> predicates(Connection c, List<String> ontologyVersions) throws SQLException {
         Set<String> single = new HashSet<>(), many = new HashSet<>();
         for (String v : ontologyVersions) {
-            Limits l = limits(v);
+            Limits l = limits(c, v);
             single.addAll(l.single());
             many.addAll(l.many());
         }
@@ -63,12 +57,12 @@ final class ShaclSingleValued implements SideReader.SingleValued {
         return Set.copyOf(single);
     }
 
-    private Limits limits(String version) {
+    private Limits limits(Connection c, String version) throws SQLException {
         Limits l = kept.get(version);
         if (l != null) {
             return l;
         }
-        l = of(read(version));
+        l = of(read(c, version));
         if (kept.size() >= MOST_KEPT) {
             kept.clear();
         }
@@ -76,14 +70,13 @@ final class ShaclSingleValued implements SideReader.SingleValued {
         return l;
     }
 
-    private String read(String version) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT shacl FROM ontology_editions WHERE version_iri = ?")) {
+    /** On the caller's connection: the diff's reads hold one connection, never two (S16 review L10). */
+    private static String read(Connection c, String version) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT shacl FROM ontology_editions WHERE version_iri = ?")) {
             ps.setString(1, version);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString(1) : null;
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("The ontology's shapes could not be read.", e);
         }
     }
 

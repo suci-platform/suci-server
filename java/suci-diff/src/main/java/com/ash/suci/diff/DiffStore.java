@@ -22,9 +22,21 @@ import java.util.UUID;
  */
 public final class DiffStore {
 
-    /** A stored diff's row. */
+    /**
+     * A stored diff's row. {@code stale}: finished, but a side's readings changed since ({@code diff_readings}, S16 review B4), so its
+     * references may name other facts or statements; it is not used, and {@link #current} works the pair out again.
+     */
     public record Row(UUID diffId, UUID volume, UUID cardA, UUID cardB, String algo, DiffState state, String diffSha256, boolean coarse,
-            boolean ontologiesDiffer) {
+            boolean ontologiesDiffer, boolean stale) {
+
+        /** Finished and still true to both sides. */
+        public boolean usable() {
+            return (state == DiffState.DONE || state == DiffState.TOO_LARGE) && !stale;
+        }
+    }
+
+    /** Both sides' readings, as {@code diff_readings} gives them, taken in the snapshot the diff was worked out from. */
+    public record Readings(String a, String b) {
     }
 
     /** What a write did. */
@@ -60,7 +72,9 @@ public final class DiffStore {
         }
     }
 
-    private static final String SELECT = "SELECT diff_id, volume_node_id, card_a, card_b, algo, state, diff_sha256, coarse, ontologies_differ FROM edition_diffs ";
+    private static final String SELECT = "SELECT diff_id, volume_node_id, card_a, card_b, algo, state, diff_sha256, coarse, ontologies_differ, "
+            + "state IN ('DONE', 'TOO_LARGE') AND (readings_a IS DISTINCT FROM diff_readings(card_a) OR readings_b IS DISTINCT FROM diff_readings(card_b)) "
+            + "FROM edition_diffs ";
 
     private static Optional<Row> one(PreparedStatement ps) throws SQLException {
         try (ResultSet rs = ps.executeQuery()) {
@@ -68,7 +82,7 @@ public final class DiffStore {
                 return Optional.empty();
             }
             return Optional.of(new Row(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getObject(4, UUID.class),
-                    rs.getString(5), DiffState.valueOf(rs.getString(6)), rs.getString(7), rs.getBoolean(8), rs.getBoolean(9)));
+                    rs.getString(5), DiffState.valueOf(rs.getString(6)), rs.getString(7), rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)));
         }
     }
 
@@ -106,6 +120,39 @@ public final class DiffStore {
         return find(c, cardA, cardB, SemanticDiff.ALGO);
     }
 
+    /**
+     * {@link #pending}, except that a stale finished row (a side's readings changed since) is deleted first, with its items, and the pair asked
+     * for again: the row returned is never stale. Empty when a card is shredded.
+     */
+    public static Optional<Row> current(Connection c, UUID volume, UUID cardA, UUID cardB, boolean queue) throws SQLException {
+        Optional<Row> row = pending(c, volume, cardA, cardB, queue);
+        if (row.isPresent() && row.get().stale()) {
+            forget(c, row.get().diffId());
+            row = pending(c, volume, cardA, cardB, queue);
+        }
+        return row;
+    }
+
+    /** Deletes a finished diff and its items (a ripple run that named it keeps its run and loses the link, as after a shred). */
+    static void forget(Connection c, UUID diffId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM edition_diffs WHERE diff_id = ? AND state IN ('DONE', 'TOO_LARGE')")) {
+            ps.setObject(1, diffId);
+            ps.executeUpdate();
+        }
+    }
+
+    /** Both cards' readings now, in the caller's snapshot. */
+    public static Readings readings(Connection c, UUID cardA, UUID cardB) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT diff_readings(?), diff_readings(?)")) {
+            ps.setObject(1, cardA);
+            ps.setObject(2, cardB);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return new Readings(rs.getString(1), rs.getString(2));
+            }
+        }
+    }
+
     /** A {@code diff.compute} job for the diff, keyed by its Volume so one document's diffs run in order. */
     static void queue(Connection c, UUID diffId) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO work_queue (kind, partition_key, payload) SELECT ?, volume_node_id::text, "
@@ -117,11 +164,12 @@ public final class DiffStore {
     }
 
     /**
-     * Writes a finished result into the diff's row, which is locked first: its items and its DONE state, or TOO_LARGE with nothing. Writes
+     * Writes a finished result into the diff's row, which is locked first: its items and its DONE state, or TOO_LARGE with nothing, and the
+     * readings it was worked out from (taken in the same snapshot as the sides). Writes
      * nothing when the row is finished already or gone; reports SHREDDED when the schema refuses because a card is shredded (the caller rolls
      * back).
      */
-    public static Written write(Connection c, UUID diffId, DiffResult r) throws SQLException {
+    public static Written write(Connection c, UUID diffId, DiffResult r, Readings readings) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT state FROM edition_diffs WHERE diff_id = ? FOR UPDATE")) {
             ps.setObject(1, diffId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -139,7 +187,7 @@ public final class DiffStore {
                 insertItems(c, diffId, r.items());
             }
             try (PreparedStatement ps = c.prepareStatement("UPDATE edition_diffs SET state = ?, diff_sha256 = ?, counts = ?::jsonb, coarse = ?, "
-                    + "ontologies_differ = ?, computed_at = now() WHERE diff_id = ?")) {
+                    + "ontologies_differ = ?, readings_a = ?, readings_b = ?, computed_at = now() WHERE diff_id = ?")) {
                 ps.setString(1, r.state().name());
                 ps.setString(2, r.diffSha256());
                 if (r.counts() == null) {
@@ -149,7 +197,9 @@ public final class DiffStore {
                 }
                 ps.setBoolean(4, r.coarse());
                 ps.setBoolean(5, r.ontologiesDiffer());
-                ps.setObject(6, diffId);
+                ps.setString(6, readings.a());
+                ps.setString(7, readings.b());
+                ps.setObject(8, diffId);
                 ps.executeUpdate();
             }
         } catch (SQLException e) {

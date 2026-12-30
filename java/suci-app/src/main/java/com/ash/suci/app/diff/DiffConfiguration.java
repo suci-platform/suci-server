@@ -27,8 +27,8 @@ public class DiffConfiguration {
     static final int INLINE_THREADS = 2;
 
     @Bean
-    SideReader diffSideReader(EditionKeys keys, DataSource ds) {
-        return new SideReader(new EditionUnsealer(keys), new ShaclSingleValued(ds));
+    SideReader diffSideReader(EditionKeys keys) {
+        return new SideReader(new EditionUnsealer(keys), new ShaclSingleValued());
     }
 
     @Bean

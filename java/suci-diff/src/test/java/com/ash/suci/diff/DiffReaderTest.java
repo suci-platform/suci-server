@@ -44,8 +44,8 @@ class DiffReaderTest {
     static final String TITLE = "Market Risk Limits Policy";
     static final String OLD = "The VaR limit for the trading desk is EUR 12m at 99% confidence over one day.";
     static final String NEW = "The VaR limit for the trading desk is EUR 10m at 99% confidence over one day.";
-    static final CallNumber V = vol("V"), H = vol("H"), W = vol("W"), X = vol("X"), NOPE = vol("Nope");
-    static UUID v1, v2, v3, h1, h2, w1, w2, x1, x2;
+    static final CallNumber V = vol("V"), H = vol("H"), W = vol("W"), X = vol("X"), Y = vol("Y"), NOPE = vol("Nope");
+    static UUID v1, v2, v3, h1, h2, w1, w2, x1, x2, y1, y2;
 
     static CallNumber vol(String name) {
         return CallNumber.parse("cn=" + name + ",ou=S,ou=Risk,o=Bank");
@@ -70,7 +70,7 @@ class DiffReaderTest {
         dir.add(CallNumber.parse("o=Bank"), NodeType.LIBRARY, "Bank");
         dir.add(CallNumber.parse("ou=Risk,o=Bank"), NodeType.WING, "Risk");
         dir.add(CallNumber.parse("ou=S,ou=Risk,o=Bank"), NodeType.STACK, "S");
-        for (CallNumber v : List.of(V, H, W, X)) {
+        for (CallNumber v : List.of(V, H, W, X, Y)) {
             dir.add(v, NodeType.VOLUME, v.rdns().getFirst().value());
         }
         exec("INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('sk-test', 'test', '\\x00', '\\x00', 'LOCAL')");
@@ -86,6 +86,8 @@ class DiffReaderTest {
         exec("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + w1 + "', 'SHREDDED', 'test')");
         x1 = edition(X, 1, OLD, "12000000");
         x2 = edition(X, 2, NEW, "10000000");
+        y1 = edition(Y, 1, OLD, "12000000");
+        y2 = edition(Y, 2, NEW, "10000000");
         pool = Executors.newFixedThreadPool(2);
         sides = new SideReader((card, ordinal, keyId, sealed) -> {
             throw new IllegalStateException("No passage here is sealed.");
@@ -162,16 +164,47 @@ class DiffReaderTest {
         Map<String, Object> f = items(forward).getFirst(), b = items(back).getFirst();
         assertEquals(side(f, "a").get("value"), side(b, "b").get("value"));
         assertEquals("2000000", b.get("difference"));
-        String once = job.compute(v1, v2).orElseThrow().diffSha256(), twice = job.compute(v1, v2).orElseThrow().diffSha256();
+        String once = job.compute(v1, v2).orElseThrow().result().diffSha256(), twice = job.compute(v1, v2).orElseThrow().result().diffSha256();
         assertEquals(once, twice);
         assertEquals(once, ((DiffReader.Shown) forward).body().get("diffSha256"));
+    }
+
+    /** A tier run again on a side after its diff was stored (Tier 3 runs after publish): the stored diff is not used, and is worked out again. */
+    @Test
+    void aTierRunAgainAfterTheDiffIsWorkedOutAgain() throws SQLException {
+        DiffReader.Answer first = reader.read(reader(), req(Y, n(1), n(2)));
+        assertEquals("10000000", side(items(first).getFirst(), "b").get("value"));
+        String before = strings("SELECT diff_id FROM edition_diffs WHERE card_a = '" + y1 + "'").getFirst();
+        exec("UPDATE facts SET value = 9000000, value_text = 'EUR 9000000' WHERE card_id = '" + y2 + "'");       // the tier's rewrite of (card, tier)
+        DiffReader.Answer again = reader.read(reader(), req(Y, n(1), n(2)));
+        assertEquals("9000000", side(items(again).getFirst(), "b").get("value"));
+        assertEquals("-3000000", items(again).getFirst().get("difference"));
+        String after = strings("SELECT diff_id FROM edition_diffs WHERE card_a = '" + y1 + "'").getFirst();
+        assertFalse(before.equals(after), "the stale row was replaced");
+        assertEquals(strings("SELECT diff_sha256 FROM edition_diffs WHERE card_a = '" + y1 + "'").getFirst(), ((DiffReader.Shown) again).body().get("diffSha256"));
+    }
+
+    /** The Edition given now needs only the scope now; an earlier one, the caller's card at either end of a stretch it was shown. */
+    @Test
+    void theCurrentEditionNeedsOnlyTheScopeNow() throws SQLException {
+        DiffViewer.Covers compare = n -> V.contains(n) || X.contains(n);
+        DiffViewer late = new DiffViewer("u2", null, false, compare, DiffViewer.Covers.NONE, (v, at) -> false, DiffViewer.Graphs.NONE);
+        assertInstanceOf(DiffReader.Shown.class, reader.read(late, req(X, n(2), n(2))), "granted after Edition 2 was published, it reads it now");
+        assertEquals(new DiffReader.Missing(DiffReader.missing(X)), reader.read(late, req(X, n(1), n(2))), "Edition 1 was never theirs");
+        Instant p1 = Instant.parse(strings("SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM edition_events "
+                + "WHERE card_id = '" + x1 + "' AND kind = 'PUBLISHED'").getFirst());
+        Instant p2 = Instant.parse(strings("SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM edition_events "
+                + "WHERE card_id = '" + x2 + "' AND kind = 'PUBLISHED'").getFirst());
+        Instant mid = p1.plusNanos(java.time.Duration.between(p1, p2).toNanos() / 2 / 1000 * 1000);
+        DiffViewer midway = new DiffViewer("u3", null, false, compare, DiffViewer.Covers.NONE, (v, at) -> !at.isBefore(mid), DiffViewer.Graphs.NONE);
+        assertInstanceOf(DiffReader.Shown.class, reader.read(midway, req(X, n(1), n(2))), "granted while Edition 1 was shown: the end of its stretch");
     }
 
     /** A missing Volume, a hidden one, a missing Edition, a held one, one before anything was published: one 404, one sentence. */
     @Test
     void eitherSideHiddenOrMissingIsTheOne404() throws SQLException {
-        assertEquals(new DiffReader.Missing("There is no volume " + H + "."), reader.read(reader(), req(H, n(1), n(2))));
-        assertEquals(new DiffReader.Missing("There is no volume " + NOPE + "."), reader.read(reader(), req(NOPE, n(1), n(2))));
+        assertEquals(new DiffReader.Missing("There is no node " + H + "."), reader.read(reader(), req(H, n(1), n(2))));
+        assertEquals(new DiffReader.Missing("There is no node " + NOPE + "."), reader.read(reader(), req(NOPE, n(1), n(2))));
         DiffReader.Answer missing = reader.read(reader(), req(V, n(1), n(9)));
         assertEquals(new DiffReader.Missing(DiffReader.missing(V)), missing);
         assertEquals(missing, reader.read(reader(), req(V, n(1), n(3))), "a held Edition, for a reader");
