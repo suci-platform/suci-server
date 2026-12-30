@@ -59,7 +59,7 @@ class PgIdentitiesTest {
         UserProfile p = ids.verify("priya", "priya-long-password").orElseThrow();
         assertEquals("Priya Raman", p.displayName());
         assertEquals(List.of("reader"), p.roles());
-        assertEquals(List.of("content.read", "librarian.ask", "shelf.create"), p.powers());
+        assertEquals(List.of("content.read", "edition.compare", "librarian.ask", "shelf.create"), p.powers());
         assertFalse(p.admin());
         UserProfile r = ids.verify("root", "root-long-password!").orElseThrow();
         assertTrue(r.admin(), "admin holds ADMIN-area permissions");

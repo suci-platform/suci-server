@@ -33,6 +33,9 @@
     <module>suci-trust</module>
     <module>suci-records</module>
     <module>suci-shelves</module>
+    <!-- Semantic Diff and Impact Ripple (S16): after suci-shelves, before suci-app; suci-ripple uses suci-diff's items and references -->
+    <module>suci-diff</module>
+    <module>suci-ripple</module>
     <module>suci-mcp</module>
     <module>suci-eval</module>
     <module>suci-admin</module>

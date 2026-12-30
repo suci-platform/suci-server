@@ -31,6 +31,8 @@ The design is in the [product document](https://github.com/suci-platform/suci-do
 | `suci-trust` | `com.ash.suci.trust` | Answer Receipts (ML-DSA + Ed25519), the Merkle log, time-stamps, C2PA, the Time Machine. |
 | `suci-records` | `com.ash.suci.records` | Retention, legal hold, disposition, workflow, attestation. |
 | `suci-shelves` | `com.ash.suci.shelves` | Shelves, Reading Rooms, Study Tables, the Exam Room. |
+| `suci-diff` | `com.ash.suci.diff` | Semantic Diff: two Editions of a document compared, numbers first, then triples, then text; references only, no model. |
+| `suci-ripple` | `com.ash.suci.ripple` | Impact Ripple: after a publish, tasks for the owners of dependent documents, never across a read boundary. |
 | `suci-mcp` | `com.ash.suci.mcp` | The MCP server (official MCP Java SDK): Sūci's tools for agents, under the reader's Library Card. |
 | `suci-eval` | `com.ash.suci.eval` | The Library Exam harness and the leakage suite. |
 | `suci-app` | `com.ash.suci.app` | The server: REST (OpenAPI 3.1), events and wiring of every module. |

@@ -87,8 +87,8 @@ class LibrarianSchemaTest {
                 strings("SELECT role_id FROM role_permissions WHERE permission = 'librarian.ask' ORDER BY 1"));
         assertEquals(List.of(), strings("SELECT permission FROM role_permissions WHERE role_id = 'agent' AND permission = 'librarian.ask'"),
                 "the agent role never asks the Librarian (owner decision 3)");
-        assertEquals(List.of("content.read", "shelf.create"), strings("SELECT permission FROM role_permissions WHERE role_id = 'agent' ORDER BY 1"),
-                "and gains nothing else");
+        assertEquals(List.of("content.read", "edition.compare", "shelf.create"), strings("SELECT permission FROM role_permissions WHERE role_id = 'agent' ORDER BY 1"),
+                "and gains nothing else (edition.compare: S16, cut by the agent's intersection)");
         for (String role : List.of("auditor", "compliance-officer", "examiner", "admin", "model-validator", "key-custodian", "provisioner")) {
             assertEquals(List.of(), strings("SELECT 1 FROM role_permissions WHERE role_id = '" + role + "' AND permission = 'librarian.ask'"), role);
         }

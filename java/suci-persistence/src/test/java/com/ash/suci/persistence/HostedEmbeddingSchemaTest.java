@@ -20,7 +20,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Schema 0.27.0 (Sprint 15 foundation): embedding models of either kind (a file, or a hosted model pinned by its identity and its canary), the
+ * Schema 0.27.0 (Sprint 15 foundation, kept in 0.28.0): embedding models of either kind (a file, or a hosted model pinned by its identity and its canary), the
  * one model in use as a row, vectors with no size in the table but always their model's, bits as long as the model's vectors (Hamming distance
  * with no cast), one HNSW index per model on the vector cast to its size, a switch that serves the new model's vectors and bits, embedding
  * policies (none means local) and the daily usage counts. Each test works in a transaction it rolls back, so the seeded model stays in use.
@@ -107,7 +107,6 @@ class HostedEmbeddingSchemaTest {
 
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
-        assertEquals("0.27.0", SchemaFile.VERSION);
         try (Connection c = open()) {
             assertEquals(SchemaFile.VERSION, one(c, "SELECT version FROM schema_info"));
         }
