@@ -38,7 +38,7 @@ public final class ShelfBackfill {
     public static final int BATCH = 5_000;
     /** Backfills running at once in the installation (S13 §2 caps). */
     public static final int MAX_RUNNING = 2;
-    /** Claims of one piece of work before it is given up as FAILED. */
+    /** Claims in a row that committed no batch before the work is given up as FAILED. */
     static final int MAX_ATTEMPTS = 10;
 
     /** A claimed backfill. */
@@ -213,7 +213,8 @@ public final class ShelfBackfill {
                 }
             }
             if (to < upper) {
-                try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET claim_expires = now() + make_interval(secs => ?) WHERE work_id = ?")) {
+                // progress: the attempts count claims that got nowhere, so a long backfill survives any number of node restarts
+                try (PreparedStatement ps = c.prepareStatement("UPDATE work_queue SET claim_expires = now() + make_interval(secs => ?), attempts = 0 WHERE work_id = ?")) {
                     ps.setDouble(1, ttl.toMillis() / 1000.0);
                     ps.setLong(2, claim.workId());
                     ps.executeUpdate();
