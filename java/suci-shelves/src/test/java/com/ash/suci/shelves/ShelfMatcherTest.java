@@ -34,9 +34,16 @@ class ShelfMatcherTest {
     static final String LOAN = "urn:x:Loan", MORTGAGE = "urn:x:Mortgage";
     /** The newest ontology Edition: v1 declares Loan; v2 adds Mortgage under it. */
     static volatile boolean v2;
-    static final TypeExpander TYPES = (cls, pinned) -> (pinned.isEmpty() ? v2 : pinned.contains("urn:o:v2"))
-            ? new TypeExpander.Expansion(Set.of(LOAN, MORTGAGE), Set.of("urn:o:v2"))
-            : new TypeExpander.Expansion(Set.of(LOAN), Set.of("urn:o:v1"));
+    /** The newest Editions cannot be read (a recompile then fails). */
+    static volatile boolean broken;
+    static final TypeExpander TYPES = (cls, pinned) -> {
+        if (broken && pinned.isEmpty()) {
+            throw new IllegalStateException("the ontology store is not answering");
+        }
+        return (pinned.isEmpty() ? v2 : pinned.contains("urn:o:v2"))
+                ? new TypeExpander.Expansion(Set.of(LOAN, MORTGAGE), Set.of("urn:o:v2"))
+                : new TypeExpander.Expansion(Set.of(LOAN), Set.of("urn:o:v1"));
+    };
     static final String POLICY = "{\"and\":[{\"under\":[\"ou=Risk,o=Bank\"]},{\"meta\":{\"source\":\"collected\",\"key\":\"t\",\"op\":\"eq\",\"value\":\"policy\"}}]}";
     static final Duration TTL = Duration.ofSeconds(30);
 
@@ -190,5 +197,62 @@ class ShelfMatcherTest {
         } finally {
             v2 = false;
         }
+    }
+
+    @Test
+    void aRecompileThatFailsIsQueuedAndTriedAgain() throws SQLException {
+        String typed = "{\"and\":[{\"under\":[\"ou=Risk,o=Bank\"]},{\"type\":\"" + LOAN + "\"}]}";
+        v2 = false;
+        UUID id = dynamic(typed);
+        backfill();
+        matcher.runOnce();
+        String queued = "SELECT count(*) FROM work_queue WHERE kind = 'shelf.recompile' AND partition_key = '" + id + "'";
+        v2 = true;
+        broken = true;
+        try {
+            w.exec("INSERT INTO publication_log (kind, subject) VALUES ('ONTOLOGY_PUBLISHED', 'urn:o')");
+            matcher.runOnce();
+            assertEquals(1, w.count(queued + " AND state = 'READY'"), "the failed recompile is queued, not lost");
+            assertEquals(0, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL"));
+            assertEquals(0, matcher.retryRecompiles(10), "not before its pause");
+            broken = false;
+            w.exec("UPDATE work_queue SET available_at = now() WHERE kind = 'shelf.recompile' AND state = 'READY'");
+            assertTrue(matcher.retryRecompiles(100) >= 1);
+            assertEquals(1, w.count(queued + " AND state = 'DONE'"));
+            assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL "
+                    + "AND compiled_for = '{urn:o:v2}'"), "tried again, it proposes the version the Edition called for");
+            backfill();
+            assertEquals("ACTIVE", shelves.get(cara(), id).state());
+        } finally {
+            v2 = false;
+            broken = false;
+        }
+    }
+
+    @Test
+    void aRecompileThatKeepsFailingIsGivenUpAudited() throws SQLException {
+        v2 = false;
+        UUID id = dynamic("{\"and\":[{\"under\":[\"ou=Risk,o=Bank\"]},{\"type\":\"" + LOAN + "\"}]}");
+        try (java.sql.Connection c = db.ds.getConnection()) {
+            c.setAutoCommit(false);
+            ShelfRecompiler.requeue(c, id);
+            ShelfRecompiler.requeue(c, id);
+            c.commit();
+            c.setAutoCommit(true);
+        }
+        String queued = "SELECT count(*) FROM work_queue WHERE kind = 'shelf.recompile' AND partition_key = '" + id + "'";
+        assertEquals(1, w.count(queued), "queued once while one waits");
+        w.exec("UPDATE work_queue SET available_at = now(), attempts = " + (ShelfRecompiler.MAX_ATTEMPTS - 1) + " WHERE kind = 'shelf.recompile' "
+                + "AND partition_key = '" + id + "'");
+        broken = true;
+        try {
+            assertTrue(matcher.retryRecompiles(100) >= 1);
+        } finally {
+            broken = false;
+        }
+        assertEquals(1, w.count(queued + " AND state = 'FAILED' AND error = 'The recompile failed again.'"));
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE action = 'shelf.rule.recompile' AND target = '" + id + "' AND outcome = 'FAILED'"));
+        assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL"),
+                "the Shelf keeps the version it has");
     }
 }

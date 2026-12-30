@@ -205,6 +205,44 @@ class ShelfBackfillTest {
     }
 
     @Test
+    void aRenameCommittedWhileTheLastBatchWaitsStillSwitches() throws Exception {
+        UUID id = dynamic(POLICY);
+        ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "n1");
+        ShelfBackfill.Claim k = b.claim(TTL).orElseThrow();
+        RuleSql.Compiled rule = b.compile(k);
+        try (java.sql.Connection rename = db.ds.getConnection()) {
+            rename.setAutoCommit(false);
+            // what PgShelves.update does: the Shelf's lock, then every open row closed and written again with the new name
+            ShelfVersions.lockShelf(rename, id);
+            try (java.sql.PreparedStatement ps = rename.prepareStatement("WITH old AS (UPDATE shelf_versions SET tx_to = now() WHERE shelf_id = ? "
+                    + "AND tx_to IS NULL AND state IN ('ACTIVE', 'PENDING') RETURNING *) INSERT INTO shelf_versions (shelf_id, version, name, description, "
+                    + "mode, rule, rule_sha256, compiled_for, expires_at, state, active_from, created_by, valid_from) SELECT shelf_id, version, 'Renamed', "
+                    + "description, mode, rule, rule_sha256, compiled_for, expires_at, state, active_from, created_by, valid_from FROM old")) {
+                ps.setObject(1, id);
+                ps.executeUpdate();
+            }
+            java.util.concurrent.CompletableFuture<ShelfBackfill.Outcome> last = java.util.concurrent.CompletableFuture.supplyAsync(() -> b.batch(k, rule, TTL));
+            untilABackendWaitsForALock();
+            rename.commit();
+            assertEquals(ShelfBackfill.Outcome.ACTIVE, last.get(30, java.util.concurrent.TimeUnit.SECONDS), "the batch reads the renamed rows, not none");
+        }
+        assertEquals("ACTIVE", state(id));
+        assertEquals("Renamed", shelves.get(cara(), id).name());
+        assertEquals(0, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL"), "nothing stranded");
+        assertEquals(1, w.count("SELECT count(*) FROM shelf_backfills WHERE shelf_id = '" + id + "' AND state = 'DONE'"));
+    }
+
+    static void untilABackendWaitsForALock() throws Exception {
+        for (int i = 0; i < 200; i++) {
+            if (w.count("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") > 0) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("the last batch never waited for the rename");
+    }
+
+    @Test
     void theDockIsSeenWaiting() throws SQLException {
         ShelfBackfill b = new ShelfBackfill(db.ds, TypeExpander.NONE, "n1");
         assertEquals(false, b.dockWaiting());

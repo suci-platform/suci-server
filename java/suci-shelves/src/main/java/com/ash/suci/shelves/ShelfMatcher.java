@@ -32,7 +32,8 @@ import javax.sql.DataSource;
  * <li>PUBLISHED and RELEASED: the card is evaluated against every ACTIVE and PENDING version whose {@code under} roots cover its Volume
  * (routed by {@code shelf_rule_roots}' GiST index, so rules × Editions is never scanned).</li>
  * <li>SHREDDED: the card's matches are deleted, after any backfill batch already running (ShelfMatches#fenceShreds).</li>
- * <li>ONTOLOGY_PUBLISHED: rules whose expansion changed get a new PENDING version ({@link ShelfRecompiler}).</li>
+ * <li>ONTOLOGY_PUBLISHED: rules whose expansion changed get a new PENDING version ({@link ShelfRecompiler}); one that cannot be recompiled
+ * then is queued as {@code shelf.recompile} and tried again ({@link #retryRecompiles}).</li>
  * <li>Everything else (SUPERSEDED, QUARANTINED, windows, holds) needs nothing: {@code reader_edition} decides at read time.</li>
  * </ul>
  *
@@ -115,6 +116,36 @@ public final class ShelfMatcher {
             throw new IllegalStateException("the shelf matcher could not run: " + e.getMessage(), e);
         }
         return new Run(true, rows, position);
+    }
+
+    /**
+     * Tries again the recompiles that failed when their ontology Edition was matched ({@code shelf.recompile} work), at most {@code most},
+     * each in a transaction of its own; how many it ran. Any node may run them: each row is held by the transaction that runs it. Needs no
+     * lease and touches no field, so it is safe beside {@link #runOnce()}.
+     */
+    public int retryRecompiles(int most) {
+        int done = 0;
+        for (int i = 0; i < most; i++) {
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(false);
+                try {
+                    boolean ran = ShelfRecompiler.retryOne(c, types, node);
+                    c.commit();
+                    if (!ran) {
+                        break;
+                    }
+                    done++;
+                } catch (SQLException | RuntimeException e) {
+                    c.rollback();
+                    throw e;
+                } finally {
+                    c.setAutoCommit(true);
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException("the shelf recompiles could not be tried again: " + e.getMessage(), e);
+            }
+        }
+        return done;
     }
 
     /** Gives the lease up (a clean stop), so the next node need not wait for it to run out. */

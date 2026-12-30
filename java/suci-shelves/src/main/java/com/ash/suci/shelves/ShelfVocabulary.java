@@ -13,8 +13,8 @@ public final class ShelfVocabulary {
     /** Maker-checker kinds ({@code admin_changes.kind}): a share that widens, a new home, a Study Table made a homed Shelf. */
     public static final String SHARE_CHANGE = "shelf.share", REHOME_CHANGE = "shelf.rehome", PUBLISH_CHANGE = "shelf.publish";
 
-    /** {@code work_queue} kinds: a rule version's backfill; a Study Table's expiry. */
-    public static final String BACKFILL_WORK = "shelf.backfill", EXPIRE_WORK = "shelf.expire";
+    /** {@code work_queue} kinds: a rule version's backfill; a Study Table's expiry; a recompile that failed and is tried again. */
+    public static final String BACKFILL_WORK = "shelf.backfill", EXPIRE_WORK = "shelf.expire", RECOMPILE_WORK = "shelf.recompile";
 
     /** The cache epoch that follows shelves, shelf_versions, shelf_members and shelf_shares ({@code Epochs.SHELVES}). */
     public static final String EPOCH = "shelves";

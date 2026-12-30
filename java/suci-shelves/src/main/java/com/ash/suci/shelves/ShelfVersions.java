@@ -10,6 +10,11 @@ import java.util.UUID;
 /**
  * Version state changes, in the caller's transaction: a change is the open row closed and a new one written, never an update. The backfill
  * (S13 §2) ends with {@link #activate}; a rule changed again while its backfill runs calls {@link #abandon} first.
+ *
+ * <p><b>One lock order.</b> Every transaction that changes a Shelf's versions takes {@link #lockShelf} first, then the version rows, then its
+ * {@code shelf_backfills} row. The {@code shelves} row is never replaced, so a writer that waited for it reads, in its next statement, the
+ * rows the one before it committed: a rename that closed and rewrote the open rows while the last backfill batch waited can no longer leave
+ * that batch locking nothing and the version PENDING for ever.
  */
 public final class ShelfVersions {
 
@@ -23,6 +28,7 @@ public final class ShelfVersions {
      * a half-built one. False (and nothing written) when that version is no longer the PENDING one.
      */
     public static boolean activate(Connection c, UUID shelf, int version) throws SQLException {
+        lockShelf(c, shelf);
         if (!lockPending(c, shelf, version)) {
             return false;
         }
@@ -38,6 +44,7 @@ public final class ShelfVersions {
 
     /** Abandons the PENDING version, if there is one, and its backfill; false when there was none. */
     public static boolean abandon(Connection c, UUID shelf) throws SQLException {
+        lockShelf(c, shelf);
         Integer v = null;
         try (PreparedStatement ps = c.prepareStatement("SELECT version FROM shelf_versions WHERE shelf_id = ? AND state = 'PENDING' AND tx_to IS NULL FOR UPDATE")) {
             ps.setObject(1, shelf);
@@ -57,6 +64,17 @@ public final class ShelfVersions {
             ps.executeUpdate();
         }
         return true;
+    }
+
+    /**
+     * The Shelf's writer lock, held to the end of the caller's transaction: its {@code shelves} row, FOR NO KEY UPDATE, so it never waits on
+     * (nor blocks) the key-share locks a foreign key takes. Taking it again in the same transaction is harmless.
+     */
+    public static void lockShelf(Connection c, UUID shelf) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM shelves WHERE shelf_id = ? FOR NO KEY UPDATE")) {
+            ps.setObject(1, shelf);
+            ps.executeQuery().close();
+        }
     }
 
     private static boolean lockPending(Connection c, UUID shelf, int version) throws SQLException {
