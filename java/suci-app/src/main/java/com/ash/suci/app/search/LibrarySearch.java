@@ -3,6 +3,7 @@ package com.ash.suci.app.search;
 
 import com.ash.suci.app.api.ErrorCode;
 import com.ash.suci.app.api.SuciException;
+import com.ash.suci.app.asof.AsOfScope;
 import com.ash.suci.app.graph.GraphScopes;
 import com.ash.suci.app.graph.ShelfScopes;
 import com.ash.suci.app.profile.ProductionProfile;
@@ -87,6 +88,8 @@ public class LibrarySearch {
 
     private final Map<String, Integer> running = new ConcurrentHashMap<>();
     private final ShelfScopes shelves;
+    /** The Time Machine's helper (S14 §5): the reader's scope as of a time, and the cap of two as-of requests per reader. */
+    private final AsOfScope asOfScope;
     private final GraphScopes scopes;
     private final PgStacks stacks;
     private final Authority authority;
@@ -125,8 +128,10 @@ public class LibrarySearch {
             @org.springframework.beans.factory.annotation.Value("${suci.search.words-gin-first:false}") boolean ginFirst,
             @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
             @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost,
-            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves) {
+            @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves,
+            AsOfScope asOfScope) {
         this.shelves = shelves;
+        this.asOfScope = asOfScope;
         String refusal = ginFirstRefusal(profile, ginFirst);
         if (refusal != null) {
             throw new IllegalStateException(ProductionProfile.message(List.of(refusal)));
@@ -174,7 +179,6 @@ public class LibrarySearch {
         }
         Instant now = Instant.now();
         Instant validAt = instant(body, "validAt"), knownAt = instant(body, "knownAt");
-        boolean asOf = validAt != null || knownAt != null;
         Instant valid = validAt == null ? now : validAt, known = knownAt == null ? now : knownAt;
         if (valid.isAfter(now) || known.isAfter(now)) {
             throw bad((valid.isAfter(now) ? "validAt" : "knownAt") + " may not be later than now.");
@@ -195,8 +199,9 @@ public class LibrarySearch {
             done(who);
             throw new SuciException(ErrorCode.TOO_MANY, "You have " + AT_ONCE + " searches running already.");
         }
-        try {
-            return answer(who, via, query, terms, modes, under, shelf, asOf, valid, known, limit, perEdition);
+        AsOfScope.Pair at = AsOfScope.Pair.of(validAt, knownAt, now);
+        try (AsOfScope.Permit p = asOfScope.permit(who, at)) {
+            return answer(who, via, query, terms, modes, under, shelf, at, limit, perEdition);
         } finally {
             done(who);
         }
@@ -207,8 +212,11 @@ public class LibrarySearch {
     }
 
     private Map<String, Object> answer(String who, String via, String query, Map<String, Set<String>> terms, Set<String> modes, CallNumber under,
-            UUID shelf, boolean asOf, Instant validAt, Instant knownAt, int limit, int perEdition) {
-        GraphScopes.Reader reader = scopes.forReader(who, validAt, knownAt);
+            UUID shelf, AsOfScope.Pair at, int limit, int perEdition) {
+        boolean asOf = at.asOf();
+        Instant validAt = at.validAt(), knownAt = at.knownAt();
+        // as of a time (S14 §5): the reader's card now met with their card then, and the Editions of the as-of rule (still readable now)
+        GraphScopes.Reader reader = scopes.forReader(who, at);
         String target = "sha256:" + sha256(query);
         Map<String, Object> detail = new TreeMap<>();
         detail.put("via", via);
@@ -284,7 +292,8 @@ public class LibrarySearch {
             AtomicBoolean conceptsCut = new AtomicBoolean();
             Lane<List<Long>> about = named.isEmpty() ? null : lane(CONCEPTS, asOf, budget, lane -> {
                 // the graph is asked first, and waited for only as long as a reader should wait
-                FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, validAt, knownAt, conceptWait));
+                // a search of now asks the graph of now (no instants: no as-of scope is worked out); as of a time, at the same pair
+                FutureTask<Set<String>> graph = new FutureTask<>(() -> concepts.near(who, named, asOf ? validAt : null, asOf ? knownAt : null, conceptWait));
                 Thread.ofVirtual().name("suci-search-graph").start(graph);
                 Set<String> beside;
                 try {

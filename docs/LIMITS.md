@@ -489,3 +489,36 @@ The words-skipped class answers by meaning only, with `wordsSkipped` in the answ
 - **One request at a time** per node.
 - **Windows:** `llama-server.exe` is not code-signed. AppLocker or WDAC may refuse it from a data folder; allow it by its SHA-256 (in `runtime.json`) and unpack it under the program folder (`suci.llm.bundled.runtime-dir`).
 - **Linux runtime:** the linux-x64 runtime in `suci-models` today is the build machine's own (glibc 2.43) and does not start on RHEL 8 or 9; the manylinux_2_28 build (`tools/llama-runtime/`) replaces it.
+
+## The Time Machine (S14)
+
+- **With `knownAt` earlier than now, the reader's card then, met with their card now.** A reader granted since sees nothing known before the grant; a reader revoked since does not read again by scrubbing back. The card then is taken as of `knownAt` (valid and known at that instant). With `validAt` alone, `knownAt` is now and the card now applies. Node moves, sponsors and role definitions are today's, as in the Access Explorer.
+- **An Edition withdrawn since is hidden at every instant.** As of a time, readers see the Edition the rule gave then only if it is still readable now. A later quarantine or shred hides it everywhere and never brings back the Edition before it. Each graph with a card costs one more `edition_readable` probe, also on reads of now (where it changes nothing).
+- **At most two as-of requests per reader at once, per server node**, across the explorer, `POST /graph/query` and MCP `query_graph`, search, facts, Shelf members (REST and MCP), the Edition door and ticks. A third is refused (429, one sentence). A SPARQL read made from inside a search or a Librarian question takes no second place. The refusal is audited DENIED on every door except search, where (as for its own cap of searches running) it is not.
+- **The Edition door reads as of a time** (`GET /api/v1/editions`, `/editions/{card}/content` and `/extracts` take `validAt` and `knownAt`). A reader may open the Edition the rule gave then, under their card then and now, if it is still readable now; one quarantined or shredded since is a 404, as one that does not exist. Curators see what they see now.
+- **Ticks are on the diagonal.** `GET /api/v1/stacks/{volume}/ticks` marks each Edition once, at the first commit, effective, publish, release or window time where `validAt = knownAt = t` gives it and the reader's card then covers the Volume. An Edition seen only off the diagonal (valid earlier than known) has no mark. A mark can sit at a release time, which shows that the Edition was held or quarantined until then; a reader saw the same then. At most 200 marks, the latest, with `truncated`. The statement has the explorer's 20 s budget; past it the answer has no marks and says `truncated`. Every answer and every 404 is audited (`stacks.ticks`).
+- **The cost of ticks grows with the Volume's Editions.** Each Edition costs one "readable now" probe; each readable one costs a `reader_edition` probe per instant tried, and inside each of those every hidden newer Edition is probed again: per hidden Edition, per instant tried. It does not grow with what is hidden elsewhere. Leakage v8 measures it.
+- **The explorer reads SQL as of a time and on a Shelf.** The Graph Lens is now-only and knows no Shelf. On an external graph store with no history, Domain KG graphs as they were known earlier are refused on the explorer: "This graph store cannot read Domain KG graphs as they were known earlier; ask without knownAt."
+
+### As-of doors (S14)
+
+Every door that reads as of a time. "Scope then ∩ now" means the reader's card as of `knownAt` (when it is earlier than now) met with their card now, for an agent with the people behind it at both instants (`AsOfScope`). "Readable now" means the Edition the rule gave then, kept only if it is still readable now (`ReaderSql.editionAsOf` / `publishedAsOf`). A missing instant is now; neither may be later than now.
+
+| Door | Instants | As-of place | Applies |
+|---|---|---|---|
+| `POST /api/v1/graph/query` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now |
+| MCP `query_graph` | `validAt` | yes | scope now (known now); readable now |
+| SPARQL read from inside a search or a Librarian question (`via` search, librarian) | as the caller | no: the caller holds one | as the caller |
+| `GET /api/v1/graph/node` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` cut to members seen then |
+| `GET /api/v1/graph/neighbourhood` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` as node |
+| `GET /api/v1/graph/expand` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` as node |
+| `POST /api/v1/search` | `validAt`, `knownAt` | yes, one for the whole search (its concept lane included) | scope then ∩ now; readable now in every lane |
+| MCP `search_catalog` | `validAt` | yes (through search) | scope now (known now); readable now |
+| `GET /api/v1/facts` | `validAt`, `knownAt` | yes | scope then ∩ now; readable now; `shelf` cut to members seen then |
+| `GET /api/v1/shelves/{id}/members` | `validAt`, `knownAt` | yes | Shelf visible now; members under scope then ∩ now; readable now |
+| MCP `get_shelf` | `validAt` | yes | Shelf visible now; members under scope now (known now); readable now |
+| `GET /api/v1/editions` | `validAt`, `knownAt` | yes | `content.read` now; the card then must cover the Volume; readable now (curators: what they see now) |
+| `GET /api/v1/editions/{card}/content`, `/extracts` | `validAt`, `knownAt` | yes, taken before the lookup | as `GET /api/v1/editions`; anything else is a 404 |
+| `GET /api/v1/stacks/{volume}/ticks` | none: every instant on the diagonal | yes | Volume readable now; each mark under the card at its instant; readable now |
+
+Not on the Time Machine's rule, by design: the change feed (event history, the raw rule), the Access Explorer (`/api/v1/access/why|who|what`: rights as of a time, visibility now) and `GET /api/v1/stacks/ontologies` (bindings as of a time, no Editions). They take no as-of place.

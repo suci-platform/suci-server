@@ -11,7 +11,8 @@ import java.util.UUID;
  * The one membership rule in SQL (S13 §1): which Volumes of a Shelf a reader sees at (validAt, knownAt), and which Edition of each. Member
  * reads, Tier C's shelf selector and {@code shelf=} on search all use this text, so membership has one meaning. A reader sees Volume V when:
  * <ol>
- * <li>the Edition the reader sees of V at (validAt, knownAt) ({@code ReaderSql.editionOf}), e, is not null;</li>
+ * <li>the Edition the reader sees of V at (validAt, knownAt) ({@code ReaderSql.editionAsOf}: the rule then, still readable now, S14 §5), e, is
+ * not null;</li>
  * <li>V is in the reader's scope ({@link NodeScope}, already met with every person behind an agent);</li>
  * <li>no EXCLUDE covers V;</li>
  * <li>and (a) an INCLUDE without a pin covers V, and V has no pin; or (b) V's pin is {@code e}, or the reader may read history (curate) and
@@ -132,7 +133,7 @@ public final class MembershipSql {
         // reader_edition probe (inlined, the probe was repeated for every member row, hidden ones included, and its time followed them); and
         // each candidate's via is worked out once (inlined, its EXISTS probes ran again in every clause that reads via)
         return "WITH cand AS MATERIALIZED (" + String.join(" UNION ", branches) + "), "
-                + "seen AS MATERIALIZED (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
+                + "seen AS MATERIALIZED (SELECT cand.*, " + ReaderSql.editionAsOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
                 + "chosen AS MATERIALIZED (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
                 + "AND NOT EXISTS (SELECT 1 " + onPath("sn.ltree_path", "x", s, "sm.effect = 'EXCLUDE'", va, ka) + "))";
     }
