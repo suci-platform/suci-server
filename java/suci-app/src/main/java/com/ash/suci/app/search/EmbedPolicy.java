@@ -2,6 +2,7 @@
 package com.ash.suci.app.search;
 
 import com.ash.suci.hosted.Residencies;
+import com.ash.suci.llm.store.Jdbc;
 import com.ash.suci.persistence.PgEditions;
 import javax.sql.DataSource;
 
@@ -15,8 +16,8 @@ import javax.sql.DataSource;
  * {@code local}, so approving a hosted model sends nothing until a policy is widened.</li>
  * </ol>
  *
- * <p>S15 foundation: the signature and rule 1. The {@code s15-models} lane reads the policies (rule 2); until then every Edition answers as if
- * no policy were set, which is {@code local} only.
+ * <p>Rule 2 reads {@link EmbedPolicies} each time it is asked (one indexed query on the Edition's path), so a narrowing stops the next send at
+ * once, on every node. Without a database (tests of rule 1) every Edition answers {@code local}. Stateless; safe on any thread.
  */
 public class EmbedPolicy {
 
@@ -43,7 +44,10 @@ public class EmbedPolicy {
 
     /** How far the nearest policy above the Edition's node lets its passages travel; {@code local} where there is none. */
     protected String furthest(PgEditions.Card edition) {
-        return Residencies.LOCAL;
+        if (ds == null || edition.volume() == null) {
+            return Residencies.LOCAL;
+        }
+        return Jdbc.tx(ds, c -> EmbedPolicies.furthest(c, edition.volume()));
     }
 
     protected DataSource dataSource() {

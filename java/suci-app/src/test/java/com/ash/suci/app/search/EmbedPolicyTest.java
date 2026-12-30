@@ -12,8 +12,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Rule 1 of {@link EmbedPolicy}, which is never cut (S15 §2): a sealed Edition's passages go only to a {@code local} embedder, whatever a
- * policy says; any protection but {@code NONE} (a null one, or one added later) counts as sealed. Rule 2 answers {@code local} until the
- * s15-models lane reads the policies. No database: rule 1 is decided before one is read.
+ * policy says; any protection but {@code NONE} (a null one, or one added later) counts as sealed. Without a database rule 2 answers
+ * {@code local}; {@code ModelSwitchTest} reads the policies. No database here: rule 1 is decided before one is read.
  */
 class EmbedPolicyTest {
 

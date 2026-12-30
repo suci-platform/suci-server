@@ -59,6 +59,11 @@ public final class SuciAdmin {
               graph plugin-sha256 PLUGIN                      the digest of a graph plugin (a jar or a folder of jars), for graph.plugin-sha256
               tier3 reextract [--under DN]                    queue Tier 3 again for Editions with no run under the model and prompt now in use
                                                               (without --under: every Library you manage); run in the background, newest first
+              search model list [--coverage]                  the embedding models, the one in use, and how much of what policy lets go to each has its vector
+              search model use ID [--reason TEXT]             propose searching with another model (refused under 99% coverage; a second approver)
+              search model drop-vectors ID                    delete a model not in use's old vectors (the model stays; a re-embed makes them again)
+              search reindex --model ID [--under DN]          embed with a model beside the one in use (its canary is checked first; readers see no change)
+                                                              (without --under: every Library you manage); run in the background
 
             """ + ScimCommands.USAGE + """
 
@@ -307,12 +312,69 @@ public final class SuciAdmin {
                 JsonNode r = call("POST", "/api/v1/llm/reextract", body);
                 show(r, () -> out.println("queued " + r.path("queued").asInt() + " Editions for Tier 3 again under " + join(r.path("under"))));
             }
+            case "search" -> search(a);
             default -> throw new Misuse("there is no command '" + name + "'");
         }
         if (!a.positional.isEmpty()) {
             throw new Misuse("too many arguments: " + String.join(" ", a.positional));
         }
         return 0;
+    }
+
+    /** {@code search model list|use|drop-vectors} and {@code search reindex} (S15 §3). */
+    private void search(Args a) throws IOException, InterruptedException {
+        String sub = a.required("a search command (model, reindex)");
+        switch (sub) {
+            case "reindex" -> {
+                ObjectNode body = JSON.createObjectNode().put("model", a.requiredOption("model"));
+                if (a.option("under") != null) {
+                    body.put("under", a.option("under"));
+                }
+                JsonNode r = call("POST", "/api/v1/search/reindex", body);
+                show(r, () -> out.println("queued " + r.path("queued").asInt() + " Editions to be embedded with " + r.path("model").asText() + " under "
+                        + join(r.path("under"))));
+            }
+            case "model" -> {
+                String what = a.required("a search model command (list, use, drop-vectors)");
+                switch (what) {
+                    case "list" -> {
+                        JsonNode r = call("GET", "/api/v1/search/models" + query("coverage", a.flag("coverage") ? "true" : null), null);
+                        show(r, () -> {
+                            for (JsonNode m : r.path("models")) {
+                                String where = m.path("residency").isNull() ? "not reachable here"
+                                        : m.path("residency").asText() + (m.path("host").isNull() ? "" : " at " + m.path("host").asText());
+                                String covered = m.has("coveragePercent") ? String.format(java.util.Locale.ROOT, "  %s%% of %d passages, ~%d tokens to go",
+                                        m.path("coveragePercent").asText(), m.path("passagesAllowed").asLong(), m.path("tokensEstimated").asLong()) : "";
+                                out.printf("%s %-40s %-6s %5d  %s%s%n", m.path("inUse").asBoolean() ? "*" : " ", m.path("modelId").asText(), m.path("kind").asText(),
+                                        m.path("dimensions").asInt(), where, covered);
+                            }
+                        });
+                    }
+                    case "use" -> {
+                        String id = a.required("ID");
+                        ObjectNode body = JSON.createObjectNode();
+                        if (a.option("reason") != null) {
+                            body.put("reason", a.option("reason"));
+                        }
+                        done(call("POST", "/api/v1/search/models/" + seg(id) + "/use", body), null);
+                    }
+                    case "drop-vectors" -> {
+                        String id = a.required("ID");
+                        long dropped = 0;
+                        JsonNode r;
+                        do {                                                       // each request deletes for up to 20 seconds
+                            r = call("POST", "/api/v1/search/models/" + seg(id) + "/drop-vectors", JSON.createObjectNode());
+                            dropped += r.path("dropped").asLong();
+                        } while (r.path("more").asBoolean());
+                        long total = dropped;
+                        JsonNode last = r;
+                        show(last, () -> out.println("dropped " + total + " vectors of " + id));
+                    }
+                    default -> throw new Misuse("there is no search model command '" + what + "'; search model list|use|drop-vectors");
+                }
+            }
+            default -> throw new Misuse("there is no search command '" + sub + "'; search model ... or search reindex --model ID");
+        }
     }
 
     /** One API call. Writes carry an Idempotency-Key and are sent again (same key) when the connection drops. */
@@ -496,7 +558,7 @@ public final class SuciAdmin {
     static final class Args {
         final Deque<String> positional = new ArrayDeque<>();
         final Map<String, String> options = new LinkedHashMap<>();
-        private static final List<String> FLAGS = List.of("json", "help", "privileged", "no-files", "rebuild");
+        private static final List<String> FLAGS = List.of("json", "help", "privileged", "no-files", "rebuild", "coverage");
 
         Args(String[] argv) {
             for (int i = 0; i < argv.length; i++) {

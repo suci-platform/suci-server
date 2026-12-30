@@ -58,6 +58,28 @@ public final class PgVectors {
         }
     }
 
+    /** A model by its id, whether or not it is in use. */
+    public static Optional<Model> byId(Connection c, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT model_id, sha256, dimensions, kind, identity::text FROM embed_models WHERE model_id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new Model(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getString(4), rs.getString(5))) : Optional.empty();
+            }
+        }
+    }
+
+    /** Every model in {@code embed_models}, oldest first. */
+    public static List<Model> all(Connection c) throws SQLException {
+        List<Model> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT model_id, sha256, dimensions, kind, identity::text FROM embed_models ORDER BY added_at, model_id");
+                ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.add(new Model(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getString(4), rs.getString(5)));
+            }
+        }
+        return out;
+    }
+
     public static boolean anyPassage(Connection c, UUID card) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM catalog_chunks WHERE card_id = ?)")) {
             ps.setObject(1, card);

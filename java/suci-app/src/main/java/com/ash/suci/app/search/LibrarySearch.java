@@ -115,6 +115,8 @@ public class LibrarySearch {
     private final int efSearch;
     /** The most documents a search as of a time may cover ({@code suci.search.as-of-most-documents}), set from the bench (p95 under 3 s). */
     private final int asOfMost;
+    /** Whether a model switch is still being swept into readers' copy (S15 §3.4): one fact for the installation. */
+    private final ChunkIndexSweeper sweeper;
 
     /** Why the production profile refuses {@code suci.search.words-gin-first=true}, or null when it does not (development, or off). */
     static String ginFirstRefusal(String profile, boolean ginFirst) {
@@ -129,7 +131,8 @@ public class LibrarySearch {
             @org.springframework.beans.factory.annotation.Value("${suci.search.ef-search:" + MeaningLane.EF_SEARCH + "}") int efSearch,
             @org.springframework.beans.factory.annotation.Value("${suci.search.as-of-most-documents:" + KeywordSearch.MOST_VOLUMES_AS_OF + "}") int asOfMost,
             @org.springframework.beans.factory.annotation.Value("${" + ProductionProfile.PROPERTY + ":}") String profile, ShelfScopes shelves,
-            AsOfScope asOfScope) {
+            AsOfScope asOfScope, ChunkIndexSweeper sweeper) {
+        this.sweeper = sweeper;
         this.shelves = shelves;
         this.asOfScope = asOfScope;
         String refusal = ginFirstRefusal(profile, ginFirst);
@@ -292,6 +295,7 @@ public class LibrarySearch {
         List<Map<String, Object>> hits = new ArrayList<>();
         boolean truncated = false;
         String model = null;
+        boolean meaningOff = false;
         List<String> late = new ArrayList<>();
         String wordsSkipped = null;
         if (nodes.isPresent() && !nodes.get().allowed().isEmpty()) {
@@ -314,10 +318,25 @@ public class LibrarySearch {
             int budget = budget(scope, laneBudget);
             // the lanes run side by side, each on its own connection: the query's embedding first, as it takes longest to start
             boolean byMeaning = modes.contains(MEANING) && vectors.on();
+            PgVectors.Model inUse = byMeaning ? Jdbc.tx(ds, PgVectors::model) : null;
+            // S15 ruling 2: the Librarian's search runs with meaning=false when the embedder in use leaves the host, so the reader's question
+            // never leaves through the Librarian; the answer record's search_request says so (meaningOff)
+            if (byMeaning && LIBRARIAN.equals(via) && vectors.leavesHost(inUse)) {
+                byMeaning = false;
+                meaningOff = true;
+                detail.put("meaningOff", true);
+            }
+            if (byMeaning) {
+                vectors.info(inUse).ifPresent(embedder -> {
+                    detail.put("embedPath", embedder.path());        // S15 §2: search.query names the embedder's path and residency
+                    detail.put("embedResidency", embedder.residency());
+                });
+            }
             Lane<ByMeaning> meaning = byMeaning ? lane(MEANING, asOf, budget, lane -> {
-                PgVectors.Model m = Jdbc.tx(ds, PgVectors::model);
-                Optional<String> vector = vectors.of(query, m);
-                return vector.isEmpty() ? new ByMeaning(List.of(), null) : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), m.id(), efSearch)), m.id());
+                Optional<String> vector = vectors.of(query, inUse);
+                // review L5: the cast's size is the model's; a vector of another size (a switch between the two reads) is no vector
+                return vector.isEmpty() ? new ByMeaning(List.of(), null)
+                        : new ByMeaning(lane.read(c -> MeaningLane.nearest(c, scope, vector.get(), inUse, efSearch)), inUse.id());
             }) : null;
             boolean skipWords = modes.contains(WORDS) && wordsSkipped(scope);
             if (skipWords) {
@@ -368,6 +387,12 @@ public class LibrarySearch {
         out.put("knownAt", knownAt.toString());
         out.put("statsVersion", stats.values().iterator().next().version());
         out.put("embedModel", model);                                 // null: searched by words alone
+        if (model != null && sweeper != null && sweeper.partial()) {
+            out.put("meaningPartial", true);                          // S15 §3.4: a switch is being swept; the same for every reader
+        }
+        if (meaningOff) {
+            out.put("meaningOff", true);                              // the Librarian's own search only (via=librarian)
+        }
         if (wordsSkipped != null) {                                   // a carved scope too wide for words: answered by meaning only
             out.put("wordsSkipped", wordsSkipped);
         }
