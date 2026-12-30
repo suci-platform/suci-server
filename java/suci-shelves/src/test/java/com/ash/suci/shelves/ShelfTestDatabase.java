@@ -19,8 +19,10 @@ import org.junit.jupiter.api.Assumptions;
 final class ShelfTestDatabase implements AutoCloseable {
 
     private final String admin;
-    private final String user;
-    private final String password;
+    /** The database's own URL, user and password: a child process (the backfill kill test) connects with them. */
+    final String url;
+    final String user;
+    final String password;
     private final String name = "suci_stest_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     final HikariDataSource ds;
 
@@ -31,7 +33,7 @@ final class ShelfTestDatabase implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(admin, user, password); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
         }
-        String url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
+        url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, password)) {
             SchemaFile.build(c);
         }

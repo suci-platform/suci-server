@@ -8,8 +8,9 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * A node that does nothing but backfill, for {@link ShelvesProofTest} to kill: it says {@code claimed} after each claim and {@code batch}
- * after each committed batch. Arguments: database URL, user, password, node id, batch size. Leaves when there is no backfill left.
+ * A node that does nothing but backfill, for {@link ShelfProofTest} to kill: it says {@code claimed} after its claim and {@code batch
+ * <outcome>} after each batch it ran (MORE or ACTIVE: committed), one line each, flushed at once. Arguments: database URL, user, password,
+ * node id, batch size. Leaves when there is no backfill left.
  */
 public final class ShelfBackfillChild {
 
@@ -27,17 +28,23 @@ public final class ShelfBackfillChild {
                     Thread.sleep(50);
                     continue;
                 }
-                System.out.println("claimed");
+                say("claimed");
                 RuleSql.Compiled rule = b.compile(claim.get());
                 ShelfBackfill.Outcome o;
                 do {
                     o = b.batch(claim.get(), rule, ttl);
-                    System.out.println("batch");
+                    say("batch " + o);
                 } while (o == ShelfBackfill.Outcome.MORE);
-                System.out.println("done " + o);
+                say("done " + o);
                 return;
             }
-            System.out.println("nothing");
+            say("nothing");
         }
+    }
+
+    /** One line, flushed: the test reads each as soon as it is written, and a kill must not lose a line already said. */
+    private static void say(String line) {
+        System.out.println(line);
+        System.out.flush();
     }
 }
