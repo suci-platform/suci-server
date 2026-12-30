@@ -48,8 +48,9 @@ import java.util.UUID;
  * </ol>
  * The newest Edition of a live Volume is erased only after the older readable ones ({@link #NEWEST}): readers would otherwise fall back to an
  * older Edition by the publication rule. Erasing part of a document is a successor Edition without the personal data, published by its curator,
- * then the older Editions erased. A caller without the right hears the 404 of a missing erasure ({@link #NO_REQUEST}). The request's reason is
- * accepted and not stored: erasure_requests has no sealed column for it yet. Keeps only final configuration.
+ * then the older Editions erased. A caller without the right hears the 404 of a missing erasure ({@link #NO_REQUEST}), before anything it
+ * sent is judged. A request and its approval take no reason (S17 review, privacy ruling 1): the basis and the case say why, and a free
+ * sentence could name the subject. Keeps only final configuration.
  */
 public final class PgErasures implements Erasures {
 
@@ -57,6 +58,7 @@ public final class PgErasures implements Erasures {
     public static final String NO_EDITION = "There is no such Edition.";
     public static final String NEWEST = "Erase the older readable Editions of this Volume first: readers would otherwise fall back to them.";
     public static final String NO_KEY = "This Edition has no key, so it cannot be erased by key.shred.";
+    public static final String SHARED_KEY = "An Edition named shares its key with an Edition not named: name every Edition under the key.";
     public static final String NOT_APPROVED = "Only an Edition of an approved erasure is destroyed, once.";
     public static final String FAILED_WHOLE = "The erasure failed and left the key whole; try again.";
     /** The most Editions one request names. */
@@ -76,28 +78,28 @@ public final class PgErasures implements Erasures {
     }
 
     @Override
-    public UUID propose(ErasureBasis basis, UUID caseId, List<UUID> cards, String reason, String actor) {
-        if (basis == null) {
-            throw new RecordsException(Kind.INVALID, "An erasure's basis is DSAR, RETENTION or ORDER.");
-        }
-        if (cards == null || cards.isEmpty() || cards.size() > MOST || cards.contains(null)) {
-            throw new RecordsException(Kind.INVALID, "An erasure names 1 to " + MOST + " Editions.");
-        }
-        if ((basis == ErasureBasis.DSAR) != (caseId != null)) {
-            throw new RecordsException(Kind.INVALID, "An erasure names its DSAR case exactly when its basis is DSAR.");
-        }
-        if (reason != null && !reason.isBlank()) {
-            RecordsStore.sentence(reason, "An erasure's reason");
-        }
-        List<UUID> named = List.copyOf(new LinkedHashSet<>(cards));
+    public UUID propose(ErasureBasis basis, UUID caseId, List<UUID> cards, String actor) {
         UUID id = UUID.randomUUID();
         record Proposed(UUID id, String refusal) {
         }
         Proposed p = store.act(RecordsVocabulary.AUDIT_ERASURE, id.toString(), actor, c -> {
+            // the right first, then the values: a caller without it hears the missing erasure, whatever it sent (S17 review B3p)
             if (!holds(c, actor, RecordsVocabulary.ERASURE_PROPOSE, "")) {
                 throw new RecordsException(Kind.MISSING, NO_REQUEST);
             }
-            if (caseId != null && !exists(c, "SELECT 1 FROM dsar_cases WHERE case_id = ? AND state <> 'PROPOSED'", caseId)) {
+            if (basis == null) {
+                throw new RecordsException(Kind.INVALID, "An erasure's basis is DSAR, RETENTION or ORDER.");
+            }
+            if (cards == null || cards.isEmpty() || cards.size() > MOST || cards.contains(null)) {
+                throw new RecordsException(Kind.INVALID, "An erasure names 1 to " + MOST + " Editions.");
+            }
+            if ((basis == ErasureBasis.DSAR) != (caseId != null)) {
+                throw new RecordsException(Kind.INVALID, "An erasure names its DSAR case exactly when its basis is DSAR.");
+            }
+            List<UUID> named = List.copyOf(new LinkedHashSet<>(cards));
+            // naming a case reads that it exists, which is the case manager's to know (L4p)
+            if (caseId != null && (!holds(c, actor, RecordsVocabulary.DSAR_MANAGE, "")
+                    || !exists(c, "SELECT 1 FROM dsar_cases WHERE case_id = ? AND state <> 'PROPOSED'", caseId))) {
                 throw new RecordsException(Kind.MISSING, PgDsarCases.NO_CASE);
             }
             for (UUID card : named) {
@@ -105,6 +107,16 @@ public final class PgErasures implements Erasures {
                         + "AND e.kind = 'SHREDDED')", card)) {
                     throw new RecordsException(Kind.MISSING, NO_EDITION);
                 }
+            }
+            // an erasure is a key.shred: an Edition with no key cannot be erased, and a key shared with an Edition not named would take that one too (L3p)
+            for (UUID card : named) {
+                if (RecordsStore.one(c, "SELECT key_id FROM catalog_cards WHERE card_id = ?", card) == null) {
+                    throw new RecordsException(Kind.REFUSED, NO_KEY);
+                }
+            }
+            if (exists(c, "SELECT 1 FROM catalog_cards o WHERE o.key_id IN (SELECT cc.key_id FROM catalog_cards cc WHERE cc.card_id = ANY (?)) "
+                    + "AND o.card_id <> ALL (?)", c.createArrayOf("uuid", named.toArray()), c.createArrayOf("uuid", named.toArray()))) {
+                throw new RecordsException(Kind.REFUSED, SHARED_KEY);
             }
             exec(c, "INSERT INTO erasure_requests (request_id, basis, case_id, proposed_by) VALUES (?, ?, ?, ?)", id, basis.name(), caseId, actor);
             for (UUID card : named) {
@@ -133,13 +145,19 @@ public final class PgErasures implements Erasures {
     }
 
     @Override
-    public UUID proposeApproval(UUID request, String reason, String actor) {
-        String why = RecordsStore.sentence(reason, "An approval's reason");
+    public UUID proposeApproval(UUID request, String actor) {
         return store.act("change.propose", String.valueOf(request), actor, c -> {
-            String state = request == null || !holds(c, actor, RecordsVocabulary.ERASURE_PROPOSE, "") ? null
-                    : RecordsStore.one(c, "SELECT state FROM erasure_requests WHERE request_id = ? FOR UPDATE", request);
-            if (state == null) {
+            record Req(String state, String proposedBy) {
+            }
+            List<Req> found = request == null || !holds(c, actor, RecordsVocabulary.ERASURE_PROPOSE, "") ? List.of()
+                    : rows(c, "SELECT state, proposed_by FROM erasure_requests WHERE request_id = ? FOR UPDATE", rs -> new Req(rs.getString(1), rs.getString(2)), request);
+            if (found.isEmpty()) {
                 throw new RecordsException(Kind.MISSING, NO_REQUEST);
+            }
+            String state = found.getFirst().state();
+            // the request's first seat files its approval (L2p): a second proposer would make the approver the only other person
+            if (!actor.equals(found.getFirst().proposedBy())) {
+                throw new RecordsException(Kind.REFUSED, "Only the person who proposed this erasure files it for approval.");
             }
             if (!"PROPOSED".equals(state)) {
                 throw new RecordsException(Kind.REFUSED, "REFUSED_HOLD".equals(state) ? RecordsVocabulary.REFUSED_HOLD : "This erasure is no longer waiting for approval.");
@@ -153,7 +171,7 @@ public final class PgErasures implements Erasures {
                 throw new RecordsException(Kind.REFUSED, "An approval of this erasure is already waiting for a second person.");
             }
             try {
-                return changes.propose(c, RecordsVocabulary.CHANGE_ERASURE_APPROVE, Payload.of("request", request.toString()), why, actor);
+                return changes.propose(c, RecordsVocabulary.CHANGE_ERASURE_APPROVE, Payload.of("request", request.toString()), ErasureChanges.REASON, actor);
             } catch (PgAdminChanges.Refusal e) {
                 throw new RecordsException(e.status() == 404 || e.status() == 403 ? Kind.MISSING : e.status() == 400 ? Kind.INVALID : Kind.REFUSED,
                         e.status() == 404 || e.status() == 403 ? NO_REQUEST : PgDsarCases.sentence(e.getMessage()));
@@ -193,6 +211,10 @@ public final class PgErasures implements Erasures {
                 Instant at = RecordsStore.now(c);
                 // every Edition under the key is one of this request's (PgEditionKeys refused the shred otherwise); each gets its certificate
                 for (UUID gone : shred.cards()) {
+                    // judged again under the key's lock, for every Edition the key takes (L1p): an Edition published since the check stays behind
+                    if (newestOfLive(c, gone, shred.cards())) {
+                        throw new RecordsException(Kind.REFUSED, NEWEST);
+                    }
                     Target g = target(c, request, gone);
                     if (g == null || !exists(c, "SELECT 1 FROM erasure_request_cards WHERE request_id = ? AND card_id = ? AND state IN ('PENDING','FAILED') FOR UPDATE",
                             request, gone)) {
@@ -232,6 +254,13 @@ public final class PgErasures implements Erasures {
             boolean rule = !refused.equals("The records store failed.");
             afterward(request, card, actor, rule ? "refused" : "shred.failed", rule ? "DENIED" : "FAILED", c -> null);
             throw new RecordsException(rule ? Kind.REFUSED : Kind.FAILED, rule ? refused : busyOr(e), e);
+        } catch (RecordsException e) {
+            if (e.kind() != Kind.REFUSED) {
+                afterward(request, card, actor, "shred.failed", "FAILED", c -> null);
+                throw new RecordsException(Kind.FAILED, FAILED_WHOLE, e);
+            }
+            afterward(request, card, actor, null, "DENIED", c -> null);
+            throw e;
         } catch (RuntimeException e) {
             afterward(request, card, actor, "shred.failed", "FAILED", c -> null);
             throw new RecordsException(Kind.FAILED, FAILED_WHOLE, e);
@@ -273,6 +302,11 @@ public final class PgErasures implements Erasures {
     /** Whether {@code actor} may read erasures: erasure.propose, keys.manage, audit.read or change.approve (the approver sees what they approve). */
     public boolean mayRead(String actor) {
         return store.read(c -> mayRead(c, actor));
+    }
+
+    /** Whether {@code actor} may propose erasures (erasure.propose over the installation). */
+    public boolean mayPropose(String actor) {
+        return store.read(c -> holds(c, actor, RecordsVocabulary.ERASURE_PROPOSE, ""));
     }
 
     private static boolean mayRead(Connection c, String actor) throws SQLException {
@@ -321,11 +355,16 @@ public final class PgErasures implements Erasures {
      * back to readers (the same test as disposition's).
      */
     static boolean newestOfLive(Connection c, UUID card) throws SQLException {
+        return newestOfLive(c, card, List.of());
+    }
+
+    /** {@link #newestOfLive(Connection, UUID)}, where the Editions {@code going} with it do not count as left behind. */
+    static boolean newestOfLive(Connection c, UUID card, List<UUID> going) throws SQLException {
         return exists(c, "SELECT 1 FROM catalog_cards cc WHERE cc.card_id = ? AND edition_readable(cc.card_id, now()) "
                 + "AND NOT EXISTS (SELECT 1 FROM catalog_cards n WHERE n.volume_node_id = cc.volume_node_id AND n.version_num > cc.version_num "
                 + "AND edition_readable(n.card_id, now())) "
                 + "AND EXISTS (SELECT 1 FROM catalog_cards o WHERE o.volume_node_id = cc.volume_node_id AND o.version_num < cc.version_num "
-                + "AND edition_readable(o.card_id, now()))", card);
+                + "AND edition_readable(o.card_id, now()) AND o.card_id <> ALL (?))", card, c.createArrayOf("uuid", going.toArray()));
     }
 
     private static boolean samePerson(Connection c, String a, String b) {

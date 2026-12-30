@@ -2610,7 +2610,7 @@ CREATE TRIGGER ripple_runs_no_truncate BEFORE TRUNCATE ON ripple_runs FOR EACH S
 -- then from the references. DONE and DISMISSED take one sentence of note from the person closing it (closed_why PERSON), sealed: note_enc is
 -- AES-256-GCM under the task's own data key, bound to task_id, and key_enc that key wrapped by a key ring's master key. A shred of the source
 -- card, of either card of its run, or of the dependent Edition empties detail and the note and dismisses an open task (closed_why SHREDDED);
--- the row stays.
+-- the row stays. A task whose subject ended with no person (a DSAR case ran out) is DISMISSED by nobody with no note (closed_why EXPIRED).
 -- Sprint 17 adds its kinds, each about a subject_id (never a ripple's columns): review.step (a workflow run, workflow_runs.run_id),
 -- disposition.review (a disposition item), dsar.review (a DSAR case), each also about one Edition (card_id) and its Volume (node_id);
 -- hold.notice (a legal matter, to a custodian), breakglass.review (a break-glass grant) and crossing.review (a wall crossing), about no
@@ -2635,7 +2635,7 @@ CREATE TABLE tasks (
   replaced_at         TIMESTAMPTZ,                     -- when a later ripple last replaced its references
   closed_by           TEXT REFERENCES principals(principal_id),
   closed_at           TIMESTAMPTZ,
-  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED')),
+  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED','EXPIRED')),   -- S17: EXPIRED, its subject ended with no person (a case ran out)
   note_enc            BYTEA,
   key_enc             BYTEA,
   shredded_at         TIMESTAMPTZ,
@@ -2657,7 +2657,9 @@ CREATE TABLE tasks (
   CONSTRAINT tasks_sealed CHECK ((note_enc IS NULL) = (key_enc IS NULL) AND (note_enc IS NULL OR closed_why = 'PERSON')),
   CONSTRAINT tasks_note CHECK (closed_why IS DISTINCT FROM 'PERSON' OR note_enc IS NOT NULL OR shredded_at IS NOT NULL),
   CONSTRAINT tasks_shredded CHECK (shredded_at IS NULL OR (detail IS NULL AND note_enc IS NULL AND key_enc IS NULL)),
-  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')));
+  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')),
+  -- S17 (S17 review, privacy ruling 2): a task the system closes because its subject ended (a DSAR case ran out) is DISMISSED, by nobody, with no note
+  CONSTRAINT tasks_expired CHECK (closed_why IS DISTINCT FROM 'EXPIRED' OR state = 'DISMISSED'));
 CREATE UNIQUE INDEX tasks_one_open ON tasks (node_id, source_volume, kind, shelf_id) NULLS NOT DISTINCT WHERE state = 'OPEN' AND kind LIKE 'ripple.%';
 CREATE UNIQUE INDEX tasks_one_open_subject ON tasks (kind, subject_id, card_id, assignee_principal, assignee_group, by_permission) NULLS NOT DISTINCT
   WHERE state = 'OPEN' AND kind NOT LIKE 'ripple.%';
@@ -3625,7 +3627,7 @@ CREATE TRIGGER dsar_cases_check BEFORE INSERT OR UPDATE OR DELETE ON dsar_cases 
 CREATE TRIGGER dsar_cases_no_truncate BEFORE TRUNCATE ON dsar_cases FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- Where a case's subject is named: references only, each in its own column, and no column that could hold text. PASSAGE: a passage's
--- ordinal; MENTION: a Tier 2 extraction (tier, ordinal); FACT: a fact's key (tier, ordinal); TRIPLE: a quad's four ids; ANSWER: a
+-- ordinal; MENTION: an extraction of any tier (tier, ordinal; S17 review, privacy ruling 4); FACT: a fact's key (tier, ordinal); TRIPLE: a quad's four ids; ANSWER: a
 -- Librarian answer asked by the subject; AUDIT: an audit line about the subject (cut line 7: ANSWER and AUDIT). review: the officer, or
 -- outside the officer's scope the Volume's owner or curators through a dsar.review task, marks a hit INCLUDED or EXCLUDED, once. A shred of
 -- the card deletes its hits (records_forget), and nothing else does.
@@ -3645,7 +3647,7 @@ CREATE TABLE dsar_hits (
   found_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT dsar_hits_ref CHECK (COALESCE(CASE kind
     WHEN 'PASSAGE' THEN card_id IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_tier, ref_quad, ref_answer, ref_audit) = 0
-    WHEN 'MENTION' THEN card_id IS NOT NULL AND ref_tier = 2 AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
+    WHEN 'MENTION' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
     WHEN 'FACT' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
     WHEN 'TRIPLE' THEN card_id IS NOT NULL AND array_ndims(ref_quad) = 1 AND cardinality(ref_quad) = 4 AND array_position(ref_quad, NULL) IS NULL
                        AND num_nonnulls(ref_tier, ref_ordinal, ref_answer, ref_audit) = 0

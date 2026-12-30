@@ -20,9 +20,12 @@ record Subject(String reason, List<String> names) {
 
     /** The most forms of a name or identifier one case searches for. */
     static final int MOST_FORMS = 20;
+    /** The shortest form holding a digit (an identifier); a form of letters only is at least {@link #SHORTEST_WORDS} (L10p: "AG" hits everywhere). */
     static final int SHORTEST = 2;
+    static final int SHORTEST_WORDS = 3;
     static final int LONGEST = 200;
-    static final String INVALID = "A case names its subject in 1 to " + MOST_FORMS + " forms, each one line of " + SHORTEST + " to " + LONGEST + " characters.";
+    static final String INVALID = "A case names its subject in 1 to " + MOST_FORMS + " forms, each one line of " + SHORTEST_WORDS + " to " + LONGEST
+            + " characters (" + SHORTEST + " if it holds a digit).";
     private static final String VERSION = "v1";
 
     Subject {
@@ -43,7 +46,8 @@ record Subject(String reason, List<String> names) {
         List<String> out = new ArrayList<>();
         for (String g : given) {
             String s = g == null ? "" : g.strip();
-            if (s.length() < SHORTEST || s.length() > LONGEST || s.chars().anyMatch(Character::isISOControl)) {
+            boolean digit = s.chars().anyMatch(Character::isDigit);
+            if (s.length() < (digit ? SHORTEST : SHORTEST_WORDS) || s.length() > LONGEST || s.chars().anyMatch(Character::isISOControl)) {
                 throw new RecordsException(Kind.INVALID, INVALID);
             }
             if (seen.add(s.toLowerCase(Locale.ROOT))) {

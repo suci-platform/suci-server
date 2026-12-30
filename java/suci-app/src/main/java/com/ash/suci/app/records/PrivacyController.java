@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -42,10 +44,13 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  * <li>{@code GET /api/v1/dsar/cases}; {@code POST /api/v1/dsar/cases} {@code {"names":[…],"reason"?}} (dsar.manage; a second person opens it
  * at {@code /api/v1/admin/changes/{id}/approve}); {@code GET /api/v1/dsar/cases/{id}}; {@code POST …/close}.</li>
- * <li>{@code GET /api/v1/dsar/cases/{id}/hits}; {@code POST /api/v1/dsar/cases/{id}/hits/{hit}/review} {@code {"review":"INCLUDED"|"EXCLUDED"}}.</li>
+ * <li>{@code GET /api/v1/dsar/cases/{id}/subject}: a PROPOSED case's names and reason, for a holder of change.approve who is not the
+ * proposer, audited, no-store; the case opens only for an approver who read it.</li>
+ * <li>{@code GET /api/v1/dsar/cases/{id}/hits} (outside the caller's scope one row per Edition and kind, no reference);
+ * {@code POST /api/v1/dsar/cases/{id}/hits/{hit}/review} {@code {"review":"INCLUDED"|"EXCLUDED"}}.</li>
  * <li>{@code GET /api/v1/dsar/tasks/{task}}: a dsar.review task's Edition hits and the subject's identifiers, for its reviewer only.</li>
- * <li>{@code GET /api/v1/erasures}; {@code POST /api/v1/erasures} {@code {"basis","caseId"?,"cards":[…],"reason"?}} (erasure.propose; a held
- * Edition answers 409 with the hold sentence); {@code GET /api/v1/erasures/{id}}; {@code POST …/approve} {@code {"reason"}} (proposes the
+ * <li>{@code GET /api/v1/erasures}; {@code POST /api/v1/erasures} {@code {"basis","caseId"?,"cards":[…]}} (erasure.propose; a held
+ * Edition answers 409 with the hold sentence); {@code GET /api/v1/erasures/{id}}; {@code POST …/approve} (its proposer files the
  * erasure.approve change); {@code POST …/editions/{card}/destroy} (keys.manage, a third person).</li>
  * </ul>
  */
@@ -68,10 +73,7 @@ public class PrivacyController {
     public record Review(String review) {
     }
 
-    public record Reason(String reason) {
-    }
-
-    public record Erase(String basis, String caseId, List<String> cards, String reason) {
+    public record Erase(String basis, String caseId, List<String> cards) {
     }
 
     // ------------------------------------------------------------------------------------------------------------------------ cases
@@ -87,10 +89,8 @@ public class PrivacyController {
     public Map<String, Object> propose(@RequestBody(required = false) Propose b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         RecordsHttp.readable(call(() -> cases.mayRead(who)), PgDsarCases.NO_CASE);
-        if (b == null || b.names() == null) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A case names its subject's names and identifiers.");
-        }
-        DsarCases.Proposal made = call(() -> cases.propose(b.names(), b.reason(), who));
+        // the store checks the right again before it judges the names (one transaction), so a malformed body tells a stranger nothing
+        DsarCases.Proposal made = call(() -> cases.propose(b == null ? null : b.names(), b == null ? null : b.reason(), who));
         return Map.of("caseId", made.caseId().toString(), "changeId", made.changeId().toString(), "state", "PROPOSED");
     }
 
@@ -128,16 +128,26 @@ public class PrivacyController {
         } catch (IllegalArgumentException e) {
             r = null;
         }
-        if (r == null || r == HitReview.PENDING) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "A hit is reviewed INCLUDED or EXCLUDED.");
-        }
+        // a malformed review goes to the store as none: it checks the right first, so a stranger hears the missing hit (S17 review B3p)
         HitReview decided = r;
         run(() -> cases.review(c, h, decided, who));
         return Map.of("hitId", h.toString(), "review", decided.name());
     }
 
+    @GetMapping("/api/v1/dsar/cases/{id}/subject")
+    public ResponseEntity<Map<String, Object>> subject(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+        String who = entitlements.requireUser(p);
+        UUID c = id(id, PgDsarCases.NO_CASE);
+        DsarCases.SubjectView v = call(() -> cases.subject(c, who)).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, PgDsarCases.NO_CASE));
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("caseId", v.caseId().toString());
+        o.put("names", v.names());
+        o.put("reason", v.reason());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(o);
+    }
+
     @GetMapping("/api/v1/dsar/tasks/{task}")
-    public Map<String, Object> task(@PathVariable("task") String task, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public ResponseEntity<Map<String, Object>> task(@PathVariable("task") String task, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID t = id(task, "There is no such task.");
         ReviewTask r = call(() -> cases.task(t, who)).orElseThrow(() -> new SuciException(ErrorCode.NOT_FOUND, "There is no such task."));
@@ -149,7 +159,7 @@ public class PrivacyController {
         o.put("edition", r.edition());
         o.put("identifiers", r.identifiers());
         o.put("hits", r.hits().stream().map(PrivacyController::hitOf).toList());
-        return o;
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(o);
     }
 
     // ------------------------------------------------------------------------------------------------------------------------ erasures
@@ -164,22 +174,25 @@ public class PrivacyController {
     @PostMapping("/api/v1/erasures")
     public Map<String, Object> erase(@RequestBody(required = false) Erase b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
-        RecordsHttp.readable(call(() -> erasures.mayRead(who)), PgErasures.NO_REQUEST);
-        if (b == null || b.basis() == null || b.cards() == null) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "An erasure names its basis and its Editions.");
-        }
+        RecordsHttp.readable(call(() -> erasures.mayPropose(who)), PgErasures.NO_REQUEST);
+        // what does not parse goes to the store as none: it checks the right first, then refuses the values in one sentence
         ErasureBasis basis;
         try {
-            basis = ErasureBasis.valueOf(b.basis().strip().toUpperCase(Locale.ROOT));
+            basis = b == null || b.basis() == null ? null : ErasureBasis.valueOf(b.basis().strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new SuciException(ErrorCode.BAD_REQUEST, "An erasure's basis is DSAR, RETENTION or ORDER.");
+            basis = null;
         }
-        UUID caseId = b.caseId() == null || b.caseId().isBlank() ? null : id(b.caseId(), PgDsarCases.NO_CASE);
-        List<UUID> cards = new ArrayList<>();
-        for (String card : b.cards()) {
-            cards.add(id(card, PgErasures.NO_EDITION));
+        UUID caseId = b == null || b.caseId() == null || b.caseId().isBlank() ? null : id(b.caseId(), PgDsarCases.NO_CASE);
+        List<UUID> cards = null;
+        if (b != null && b.cards() != null) {
+            cards = new ArrayList<>();
+            for (String card : b.cards()) {
+                cards.add(id(card, PgErasures.NO_EDITION));
+            }
         }
-        UUID made = call(() -> erasures.propose(basis, caseId, cards, b.reason(), who));
+        ErasureBasis given = basis;
+        List<UUID> named = cards;
+        UUID made = call(() -> erasures.propose(given, caseId, named, who));
         return one(made, who);
     }
 
@@ -190,10 +203,10 @@ public class PrivacyController {
     }
 
     @PostMapping("/api/v1/erasures/{id}/approve")
-    public Map<String, Object> approve(@PathVariable("id") String id, @RequestBody(required = false) Reason b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public Map<String, Object> approve(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID r = id(id, PgErasures.NO_REQUEST);
-        return RecordsHttp.proposed(call(() -> erasures.proposeApproval(r, b == null ? null : b.reason(), who)));
+        return RecordsHttp.proposed(call(() -> erasures.proposeApproval(r, who)));
     }
 
     @PostMapping("/api/v1/erasures/{id}/editions/{card}/destroy")
@@ -226,6 +239,15 @@ public class PrivacyController {
 
     static Map<String, Object> hitOf(DsarHit h) {
         Map<String, Object> o = new LinkedHashMap<>();
+        if (!h.readable()) {
+            // outside the caller's scope: one row per Edition and kind, with no id or reference (how often and where is content)
+            o.put("callNumber", RecordsHttp.text(h.volume()));
+            o.put("edition", h.edition());
+            o.put("kind", h.kind().name());
+            o.put("review", h.review().name());
+            o.put("readable", false);
+            return o;
+        }
         o.put("hitId", h.id().toString());
         o.put("cardId", RecordsHttp.text(h.cardId()));
         o.put("callNumber", RecordsHttp.text(h.volume()));
@@ -239,7 +261,7 @@ public class PrivacyController {
         o.put("review", h.review().name());
         o.put("readable", h.readable());
         // the words come only from the ordinary Edition read, which applies the caller's scope again
-        o.put("read", h.readable() && h.cardId() != null ? "/api/v1/editions/" + h.cardId() + "/content" : null);
+        o.put("read", h.cardId() != null ? "/api/v1/editions/" + h.cardId() + "/content" : null);
         return o;
     }
 

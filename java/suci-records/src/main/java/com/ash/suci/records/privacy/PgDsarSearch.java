@@ -30,15 +30,17 @@ import java.util.logging.Logger;
  * <ul>
  * <li>the stored terms of its passages ({@code catalog_chunks.lex}): each form as a phrase of the analyzer's terms, in each language group
  * (exact words, not meaning: no vector is consulted, because a neighbour is not evidence that a person is named);</li>
- * <li>its Tier 2 entity mentions ({@code extractions}, ENTITY), its facts' text as written, and its graph's literals (Edition graphs held in
- * PostgreSQL), each matched as the whole form between word boundaries, case ignored.</li>
+ * <li>every string in its extractions of every tier ({@code extractions}: Tier 1 identifiers, Tier 2 mentions, Tier 3 facts and relations),
+ * its facts' text as written, and the literals of every graph of the Edition held in PostgreSQL (Edition graphs and DOMAIN slices alike),
+ * each matched as the whole form between word boundaries, case ignored.</li>
  * </ul>
  * Only references are written ({@code dsar_hits}); outside the officer's own scope now, each Edition with hits gets a dsar.review task for its
  * Volume's owner, or else for whoever curates there. The case becomes SEARCHED. Answers and audit lines about a subject who is a user (cut line
  * 7) are not searched.
  *
  * <p>The subject is opened in memory only. Nothing about it is logged or audited: a failure logs its SQL state, never a message that could
- * quote a parameter, and the audit line names the case. Keeps only final configuration.
+ * quote a parameter, and the audit line names the case. It does not run at all while PostgreSQL may log statement parameters ({@link #LOGGED}).
+ * Keeps only final configuration.
  */
 public final class PgDsarSearch implements DsarSearch {
 
@@ -50,6 +52,8 @@ public final class PgDsarSearch implements DsarSearch {
     /** How many times a job is tried before it is left FAILED. */
     static final int MOST_ATTEMPTS = 5;
     static final String FAILED = "The DSAR search failed and will be tried again.";
+    /** Why a search does not run on a database that may log its parameters (B6p). */
+    public static final String LOGGED = "The DSAR search does not run while PostgreSQL may log statement parameters: set log_parameter_max_length to 0 for Sūci's role.";
     /** An Edition still there: never shredded (dsar_hits refuses a reference to a shredded one). */
     private static final String LIVE = " AND NOT EXISTS (SELECT 1 FROM edition_events ev WHERE ev.card_id = %s AND ev.kind = 'SHREDDED')";
 
@@ -75,6 +79,15 @@ public final class PgDsarSearch implements DsarSearch {
                 c.rollback();
                 throw e;
             }
+        } catch (RecordsException e) {
+            if (LOGGED.equals(e.getMessage())) {
+                LOG.log(Level.WARNING, LOGGED);
+                store.alone(WORKER, RecordsVocabulary.AUDIT_DSAR, String.valueOf(caseId), "DENIED");
+                throw e;
+            }
+            LOG.log(Level.WARNING, "DSAR search of case {0} failed ({1})", new Object[] {caseId, e.getClass().getSimpleName()});
+            store.alone(WORKER, RecordsVocabulary.AUDIT_DSAR, String.valueOf(caseId), "FAILED");
+            throw new RecordsException(Kind.FAILED, FAILED);
         } catch (SQLException | RuntimeException e) {
             // never the message: a database error may quote what it was given
             LOG.log(Level.WARNING, "DSAR search of case {0} failed ({1})", new Object[] {caseId, e instanceof SQLException q ? q.getSQLState() : e.getClass().getSimpleName()});
@@ -92,6 +105,7 @@ public final class PgDsarSearch implements DsarSearch {
             return 0;
         }
         Case k = found.getFirst();
+        quiet(c);
         Subject subject = Subject.read(store.open(c, Subject.aad(caseId), k.enc(), k.key()));
         int written = 0;
         List<String> groups = new ArrayList<>(terms.stemmed());
@@ -108,19 +122,35 @@ public final class PgDsarSearch implements DsarSearch {
                         + " ON CONFLICT DO NOTHING", caseId, stemmed, terms.other(), group, query);
             }
             String re = pattern(name);
-            written += update(c, "INSERT INTO dsar_hits (case_id, card_id, kind, ref_tier, ref_ordinal) SELECT ?, e.card_id, 'MENTION', 2, e.ordinal FROM extractions e "
-                    + "WHERE e.tier = 2 AND e.kind = 'ENTITY' AND (e.value ->> 'text') ~* ?" + LIVE.formatted("e.card_id") + " ON CONFLICT DO NOTHING", caseId, re);
+            // every tier's extractions (Tier 2 mentions, Tier 3 facts and relations, Tier 1 identifiers and front matter): any string in the value
+            written += update(c, "INSERT INTO dsar_hits (case_id, card_id, kind, ref_tier, ref_ordinal) SELECT ?, e.card_id, 'MENTION', e.tier, e.ordinal "
+                    + "FROM extractions e WHERE EXISTS (SELECT 1 FROM jsonb_path_query(e.value, 'lax $.**') v WHERE jsonb_typeof(v) = 'string' "
+                    + "AND (v #>> '{}') ~* ?)" + LIVE.formatted("e.card_id") + " ON CONFLICT DO NOTHING", caseId, re);
             written += update(c, "INSERT INTO dsar_hits (case_id, card_id, kind, ref_tier, ref_ordinal) SELECT ?, f.card_id, 'FACT', f.tier, f.ordinal FROM facts f "
                     + "WHERE f.value_text ~* ?" + LIVE.formatted("f.card_id") + " ON CONFLICT DO NOTHING", caseId, re);
             written += update(c, "INSERT INTO dsar_hits (case_id, card_id, kind, ref_quad) SELECT DISTINCT ?::uuid, g.card_id, 'TRIPLE', ARRAY[q.g, q.s, q.p, q.o] "
                     + "FROM rdf_terms t JOIN rdf_quads q ON q.o = t.term_id AND q.tx_to IS NULL "
-                    + "JOIN rdf_graphs g ON g.graph_id = q.g AND g.tier = 'EDITION' AND g.card_id IS NOT NULL AND g.dropped_at IS NULL "
+                    + "JOIN rdf_graphs g ON g.graph_id = q.g AND g.card_id IS NOT NULL AND g.dropped_at IS NULL "
                     + "WHERE t.kind = 3 AND t.lexical ~* ?" + LIVE.formatted("g.card_id") + " ON CONFLICT DO NOTHING", caseId, re);
         }
         reviewTasks(c, caseId, k.openedBy());
         exec(c, "UPDATE dsar_cases SET state = 'SEARCHED' WHERE case_id = ?", caseId);
         store.audit(c, WORKER, RecordsVocabulary.AUDIT_DSAR, caseId.toString(), "ALLOWED", "search");
         return written;
+    }
+
+    /**
+     * Refuses to search (one sentence; the case stays OPEN and the job waits) unless PostgreSQL cannot write a statement's parameters to its log
+     * (S17 review B6p): every name form is a bind parameter of statements that scan whole tables, and a slow-statement or {@code mod} log
+     * would otherwise keep the sealed subject in the clear. CONFIGURATION: {@code ALTER ROLE <suci> SET log_parameter_max_length = 0} (and
+     * {@code log_parameter_max_length_on_error = 0}, its default).
+     */
+    static void quiet(Connection c) throws SQLException {
+        String max = RecordsStore.one(c, "SELECT current_setting('log_parameter_max_length', true)");
+        String onError = RecordsStore.one(c, "SELECT current_setting('log_parameter_max_length_on_error', true)");
+        if (!"0".equals(max) || !(onError == null || "0".equals(onError))) {
+            throw new RecordsException(Kind.REFUSED, LOGGED);
+        }
     }
 
     /**
@@ -137,18 +167,23 @@ public final class PgDsarSearch implements DsarSearch {
             return;
         }
         CardScope scope = access.scope(officer, Permission.READ, AsOf.now());
-        String kind = RecordsVocabulary.TASK_DSAR_REVIEW;
         for (Place p : places) {
-            if (scope.covers(p.callNumber())) {
-                continue;
+            if (!scope.covers(p.callNumber())) {
+                reviewTask(c, caseId, p.card());
             }
-            exec(c, "INSERT INTO tasks (kind, node_id, card_id, subject_id, assignee_principal, assignee_group, by_permission) "
-                    + "SELECT ?, ?, ?, ?, o.principal_id, o.group_id, NULL FROM volume_owners o WHERE o.node_id = ? AND o.tx_to IS NULL "
-                    + "AND o.valid_from <= now() AND (o.valid_to IS NULL OR o.valid_to > now()) "
-                    + "UNION ALL SELECT ?, ?, ?, ?, NULL, NULL, 'content.curate' WHERE NOT EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = ? AND o.tx_to IS NULL "
-                    + "AND o.valid_from <= now() AND (o.valid_to IS NULL OR o.valid_to > now())) ON CONFLICT DO NOTHING",
-                    kind, p.volume(), p.card(), caseId, p.volume(), kind, p.volume(), p.card(), caseId, p.volume());
         }
+    }
+
+    /** The dsar.review task of one case and Edition: to the Volume's owner, or with none to whoever holds content.curate there. */
+    static void reviewTask(Connection c, UUID caseId, UUID card) throws SQLException {
+        String kind = RecordsVocabulary.TASK_DSAR_REVIEW;
+        exec(c, "INSERT INTO tasks (kind, node_id, card_id, subject_id, assignee_principal, assignee_group, by_permission) "
+                + "SELECT ?, cc.volume_node_id, cc.card_id, ?, o.principal_id, o.group_id, NULL FROM catalog_cards cc JOIN volume_owners o ON o.node_id = cc.volume_node_id "
+                + "AND o.tx_to IS NULL AND o.valid_from <= now() AND (o.valid_to IS NULL OR o.valid_to > now()) WHERE cc.card_id = ? "
+                + "UNION ALL SELECT ?, cc.volume_node_id, cc.card_id, ?, NULL, NULL, 'content.curate' FROM catalog_cards cc WHERE cc.card_id = ? "
+                + "AND NOT EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = cc.volume_node_id AND o.tx_to IS NULL "
+                + "AND o.valid_from <= now() AND (o.valid_to IS NULL OR o.valid_to > now())) ON CONFLICT DO NOTHING",
+                kind, caseId, card, kind, caseId, card);
     }
 
     // ------------------------------------------------------------------------------------------------------------------- the queue
@@ -176,6 +211,12 @@ public final class PgDsarSearch implements DsarSearch {
             tx(c -> exec(c, "UPDATE work_queue SET state = 'DONE', finished_at = now(), claim_expires = NULL, error = NULL WHERE work_id = ? AND claimed_by = ?",
                     cl.workId(), node));
         } catch (RecordsException e) {
+            if (LOGGED.equals(e.getMessage())) {
+                // a setting, not a failure of this case: it waits without spending an attempt
+                tx(c -> exec(c, "UPDATE work_queue SET state = 'READY', claim_expires = NULL, attempts = attempts - 1, error = 'search.logged', "
+                        + "available_at = now() + interval '5 minutes' WHERE work_id = ? AND claimed_by = ?", cl.workId(), node));
+                return true;
+            }
             boolean last = cl.attempts() >= MOST_ATTEMPTS;
             tx(c -> exec(c, "UPDATE work_queue SET state = ?, claim_expires = NULL, error = 'search.failed', finished_at = CASE WHEN ? THEN now() END, "
                     + "available_at = now() + make_interval(mins => ?) WHERE work_id = ? AND claimed_by = ?", last ? "FAILED" : "READY", last, cl.attempts(),
@@ -184,9 +225,21 @@ public final class PgDsarSearch implements DsarSearch {
         return true;
     }
 
-    /** Closes every case whose time ran out (its review tasks stay until a person closes them); how many. */
+    /**
+     * Closes every case whose time ran out, dismisses its open review tasks as EXPIRED (by nobody, with no note: S17 review, privacy ruling 2),
+     * and writes one audit line per case; how many cases.
+     */
     public int expire() {
-        return tx(c -> exec(c, "UPDATE dsar_cases SET state = 'CLOSED', closed_at = now() WHERE state IN ('OPEN','SEARCHED') AND expires_at <= now()"));
+        return tx(c -> {
+            List<String> ended = RecordsStore.strings(c, "UPDATE dsar_cases SET state = 'CLOSED', closed_at = now() WHERE state IN ('OPEN','SEARCHED') "
+                    + "AND expires_at <= now() RETURNING case_id::text");
+            for (String id : ended) {
+                exec(c, "UPDATE tasks SET state = 'DISMISSED', closed_at = now(), closed_why = 'EXPIRED' WHERE kind = ? AND subject_id = ?::uuid AND state = 'OPEN'",
+                        RecordsVocabulary.TASK_DSAR_REVIEW, id);
+                store.audit(c, WORKER, RecordsVocabulary.AUDIT_DSAR, id, "ALLOWED", "expire");
+            }
+            return ended.size();
+        });
     }
 
     private static UUID caseOf(String s) {

@@ -20,10 +20,28 @@ public interface DsarCases {
 
     Optional<DsarCase> read(UUID caseId, String actor);
 
+    /** A proposed case's sealed names and reason, as its approver reads them before opening it. */
+    record SubjectView(UUID caseId, List<String> names, String reason) {
+        public SubjectView {
+            names = List.copyOf(names);
+        }
+
+        @Override
+        public String toString() {
+            return "SubjectView[" + caseId + ", ••••]";
+        }
+    }
+
+    /** The names and reason of a PROPOSED case, for a second person who may open it (change.approve, not the proposer); audited. */
+    Optional<SubjectView> subject(UUID caseId, String actor);
+
     /** Every case, for dsar.manage; nothing for anyone else. */
     List<DsarCase> cases(String actor);
 
-    /** The case's hits, every place, with words available only where {@link DsarHit#readable}. */
+    /**
+     * The case's places: every hit where {@link DsarHit#readable} (the words then come from the ordinary Edition read); elsewhere one row per
+     * Edition and kind with no reference.
+     */
     List<DsarHit> hits(UUID caseId, String actor);
 
     /** Marks a hit INCLUDED or EXCLUDED, once: the officer inside their scope, or the reviewer a dsar.review task names (one document only). */

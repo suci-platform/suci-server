@@ -594,3 +594,11 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A custodian holds what they own as a person.** A CUSTODIAN scope holds the Editions the person (or an agent of theirs) acquired and the Volumes they have owned since the scope was added; Volumes owned by a group they belong to are not held through them.
 - **A scope is never removed.** To narrow a matter, open the narrower matter and release the wide one, which takes a second person. Moving a node out from under a held node is refused while the matter is open.
 - **HELD on an item is a label.** The sweep follows the matters once a pass; the destruction judges the hold again, in its own transaction.
+
+## DSAR and erasure (S17)
+
+- **A DSAR finds exact words, not meaning.** Each name form is matched as a phrase of passage terms and as a whole form in extractions of every tier, facts and graph literals (Edition graphs and DOMAIN slices); no vector is consulted. Answers and audit lines about a subject who is a user are not searched. A form of letters only is at least 3 characters; one holding a digit at least 2.
+- **Outside the officer's scope a case shows places only:** one row per Call Number, Edition and kind, without a count, a passage number or a term. The words are judged by the Volume's owner (or its curators) through a review task. A closed case shows its state only.
+- **The approver of a case reads its names first** at `GET /api/v1/dsar/cases/{id}/subject`; an approval without that audited read fails, and the officer proposes the case again.
+- **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
+- **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.

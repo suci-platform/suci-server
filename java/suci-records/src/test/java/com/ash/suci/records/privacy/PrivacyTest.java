@@ -92,7 +92,11 @@ class PrivacyTest {
         DsarCases.Proposal p = w.cases.propose(List.of(names), "The subject asked for their data under GDPR article 15.", "priya");
         assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(p.changeId(), "priya", null, null), "never opened by its proposer");
         assertEquals(DsarState.PROPOSED, w.cases.read(p.caseId(), "priya").orElseThrow().state());
+        assertTrue(w.cases.subject(p.caseId(), "priya").isEmpty(), "the proposer is not the one who reads it to approve it");
+        assertTrue(w.cases.subject(p.caseId(), "ivy").isEmpty(), "nor is a reader");
+        assertEquals(List.of(names), w.cases.subject(p.caseId(), "cora").orElseThrow().names(), "the approver reads what will be searched for");
         w.changes.approve(p.changeId(), "cora", null, null);
+        assertTrue(w.cases.subject(p.caseId(), "cora").isEmpty(), "only while the case waits");
         assertEquals(DsarState.OPEN, w.cases.read(p.caseId(), "priya").orElseThrow().state());
         while (w.search.work("n1")) {
             // every queued search, this case's among them
@@ -115,18 +119,27 @@ class PrivacyTest {
 
         UUID id = searched(JANE, ACCOUNT);
         List<DsarHit> hits = w.cases.hits(id, "priya");
-        Set<UUID> cards = hits.stream().map(DsarHit::cardId).collect(Collectors.toSet());
-        assertEquals(Set.of(limits, procedure, client), cards, "every place across the bank, the walled one included; a phrase, not two loose words");
-        Map<UUID, Set<HitKind>> kinds = hits.stream().collect(Collectors.groupingBy(DsarHit::cardId, Collectors.mapping(DsarHit::kind, Collectors.toSet())));
+        Set<UUID> cards = hits.stream().filter(DsarHit::readable).map(DsarHit::cardId).collect(Collectors.toSet());
+        assertEquals(Set.of(procedure, client), cards, "every place inside priya's scope; a phrase, not two loose words");
+        Map<UUID, Set<HitKind>> kinds = hits.stream().filter(DsarHit::readable)
+                .collect(Collectors.groupingBy(DsarHit::cardId, Collectors.mapping(DsarHit::kind, Collectors.toSet())));
         assertEquals(Set.of(HitKind.PASSAGE, HitKind.MENTION), kinds.get(procedure));
         assertEquals(Set.of(HitKind.FACT, HitKind.TRIPLE), kinds.get(client));
         for (DsarHit h : hits) {
-            assertEquals(!h.cardId().equals(limits), h.readable(), "words only inside priya's own scope: " + h.volume());
             assertNotNull(h.volume(), "the place is shown: Call Number and Edition");
         }
-        DsarHit walled = hits.stream().filter(h -> h.cardId().equals(limits)).findFirst().orElseThrow();
-        assertEquals(LIMITS, walled.volume());
-        assertEquals(PgDsarCases.NO_HIT, assertThrows(RecordsException.class, () -> w.cases.review(walled.id(), HitReview.INCLUDED, "priya")).getMessage(),
+        // behind the wall: the place (Call Number, Edition, kind) and nothing else, one row per Edition and kind
+        List<DsarHit> outside = hits.stream().filter(h -> !h.readable()).toList();
+        assertEquals(1, outside.size(), "the walled Edition is shown, once for its one kind");
+        DsarHit place = outside.getFirst();
+        assertEquals(LIMITS, place.volume());
+        assertEquals(1, place.edition());
+        assertEquals(HitKind.PASSAGE, place.kind());
+        assertTrue(place.id() == null && place.cardId() == null && place.tier() == null && place.ordinal() == null && place.quad() == null,
+                "no id, ordinal or term id: how often and where a phrase stands is content");
+        assertEquals(HitReview.PENDING, place.review());
+        UUID walledHit = UUID.fromString(w.one("SELECT hit_id FROM dsar_hits WHERE case_id = '" + id + "' AND card_id = '" + limits + "'"));
+        assertEquals(PgDsarCases.NO_HIT, assertThrows(RecordsException.class, () -> w.cases.review(walledHit, HitReview.INCLUDED, "priya")).getMessage(),
                 "the officer does not judge words she may not read");
 
         // the owner task: one, to olga, for the walled Edition only
@@ -137,14 +150,17 @@ class PrivacyTest {
         assertEquals(List.of(JANE, ACCOUNT), seen.identifiers(), "the reviewer judges by the subject's identifiers");
         assertTrue(seen.hits().stream().allMatch(h -> h.cardId().equals(limits)), "and sees that one Edition's hits, nothing of the others");
         assertEquals(1, seen.hits().size());
+        assertEquals(walledHit, seen.hits().getFirst().id(), "the reviewer works from the references");
+        assertEquals(1, w.count("SELECT count(*) FROM audit_log WHERE target = '" + id + "' AND principal_id = 'olga' AND detail ->> 'kind' = 'subject.read'"),
+                "opening the identifiers is an audited read");
         for (String nobody : List.of("ivy", "cruz", "priya", "ada")) {
             assertTrue(w.cases.task(task, nobody).isEmpty(), nobody + " is not the reviewer");
         }
-        assertThrows(RecordsException.class, () -> w.cases.review(hits.stream().filter(h -> h.cardId().equals(procedure)).findFirst().orElseThrow().id(),
+        assertThrows(RecordsException.class, () -> w.cases.review(hits.stream().filter(h -> procedure.equals(h.cardId())).findFirst().orElseThrow().id(),
                 HitReview.INCLUDED, "olga"), "the owner reviews her own document's hits only");
-        w.cases.review(walled.id(), HitReview.INCLUDED, "olga");
+        w.cases.review(walledHit, HitReview.INCLUDED, "olga");
         assertEquals("DONE", w.one("SELECT state FROM tasks WHERE task_id = '" + task + "'"), "the task is done once its Edition's hits are reviewed");
-        assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class, () -> w.cases.review(walled.id(), HitReview.EXCLUDED, "olga")).kind(),
+        assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class, () -> w.cases.review(walledHit, HitReview.EXCLUDED, "olga")).kind(),
                 "reviewed once");
         for (DsarHit h : hits) {
             if (h.readable()) {
@@ -189,8 +205,8 @@ class PrivacyTest {
         w.passage(walled, 0, "zelda quorn is named behind the wall");
         UUID id = searched(name, "QX-55120");
         assertEquals(2, w.cases.hits(id, "priya").size());
-        UUID erasure = w.erasures.propose(ErasureBasis.DSAR, id, List.of(card), "Erase what names Zelda Quorn.", "priya");
-        w.changes.approve(w.erasures.proposeApproval(erasure, "The subject asked to be erased.", "priya"), "cole", null, null);
+        UUID erasure = w.erasures.propose(ErasureBasis.DSAR, id, List.of(card), "priya");
+        w.changes.approve(w.erasures.proposeApproval(erasure, "priya"), "cole", null, null);
         w.erasures.destroy(erasure, card, "kim");
 
         for (String needle : List.of("zelda", "quorn", "55120")) {
@@ -213,10 +229,11 @@ class PrivacyTest {
     void anErasureIsBlockedByAHoldAndCarriedOutByThreePeopleAfterTheRelease() throws SQLException {
         CallNumber volume = w.volume(CREDIT, "Held Client File");
         UUID card = w.edition(volume, 1);
-        UUID request = w.erasures.propose(ErasureBasis.ORDER, null, List.of(card), "A court ordered the file erased.", "priya");
+        UUID request = w.erasures.propose(ErasureBasis.ORDER, null, List.of(card), "priya");
         assertEquals(PgErasures.NO_REQUEST, assertThrows(RecordsException.class,
-                () -> w.erasures.proposeApproval(request, "Approve it.", "ivy")).getMessage(), "a reader hears of no erasure");
-        UUID approval = w.erasures.proposeApproval(request, "The order is genuine.", "priya");
+                () -> w.erasures.proposeApproval(request, "ivy")).getMessage(), "a reader hears of no erasure");
+        UUID approval = w.erasures.proposeApproval(request, "priya");
+        assertEquals(ErasureChanges.REASON, w.one("SELECT reason FROM admin_changes WHERE change_id = '" + approval + "'"), "a fixed sentence");
         assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(approval, "priya", null, null), "the proposer never approves");
         w.changes.approve(approval, "cole", null, null);
         assertEquals(ErasureState.APPROVED, w.erasures.read(request, "priya").orElseThrow().state());
@@ -229,7 +246,7 @@ class PrivacyTest {
         assertEquals("held", w.one("SELECT failure FROM erasure_request_cards WHERE request_id = '" + request + "'"));
 
         RecordsException refused = assertThrows(RecordsException.class,
-                () -> w.erasures.propose(ErasureBasis.ORDER, null, List.of(card), null, "priya"), "a held Edition refuses a new request at once");
+                () -> w.erasures.propose(ErasureBasis.ORDER, null, List.of(card), "priya"), "a held Edition refuses a new request at once");
         assertEquals(RecordsVocabulary.REFUSED_HOLD, refused.getMessage());
         assertEquals(1, w.count("SELECT count(*) FROM erasure_requests r JOIN erasure_request_cards rc USING (request_id) WHERE rc.card_id = '" + card
                 + "' AND r.state = 'REFUSED_HOLD'"), "recorded REFUSED_HOLD");
@@ -270,8 +287,8 @@ class PrivacyTest {
         w.exec("INSERT INTO tasks (kind, node_id, card_id, subject_id, by_permission) SELECT 'dsar.review', volume_node_id, card_id, '" + id
                 + "', 'content.curate' FROM catalog_cards WHERE card_id = '" + card + "'");
 
-        UUID request = w.erasures.propose(ErasureBasis.DSAR, id, List.of(card), "The subject asked to be erased.", "priya");
-        w.changes.approve(w.erasures.proposeApproval(request, "The request is genuine.", "priya"), "cora", null, null);
+        UUID request = w.erasures.propose(ErasureBasis.DSAR, id, List.of(card), "priya");
+        w.changes.approve(w.erasures.proposeApproval(request, "priya"), "cora", null, null);
         UUID certificate = w.erasures.destroy(request, card, "kim");
 
         for (String table : List.of("catalog_chunks", "extractions", "facts", "dsar_hits")) {
@@ -292,8 +309,8 @@ class PrivacyTest {
     void theNewestEditionOfALiveVolumeIsErasedAfterTheOlderOnes() throws SQLException {
         CallNumber volume = w.volume(CREDIT, "Two Editions File");
         UUID first = w.edition(volume, 1), second = w.edition(volume, 2);
-        UUID request = w.erasures.propose(ErasureBasis.ORDER, null, List.of(first, second), null, "priya");
-        w.changes.approve(w.erasures.proposeApproval(request, "Both Editions name the subject.", "priya"), "cole", null, null);
+        UUID request = w.erasures.propose(ErasureBasis.ORDER, null, List.of(first, second), "priya");
+        w.changes.approve(w.erasures.proposeApproval(request, "priya"), "cole", null, null);
         assertEquals(PgErasures.NEWEST, assertThrows(RecordsException.class, () -> w.erasures.destroy(request, second, "kim")).getMessage(),
                 "readers would fall back to the first");
         w.erasures.destroy(request, first, "kim");
@@ -302,6 +319,52 @@ class PrivacyTest {
         assertEquals(ErasureState.DONE, w.erasures.read(request, "priya").orElseThrow().state());
         assertTrue(w.erasures.read(request, "ivy").isEmpty(), "a reader sees no erasure");
         assertFalse(w.erasures.editions(request, "priya").isEmpty());
+    }
+
+    @Test
+    void theApproverReadsTheNamesBeforeOpeningACase() {
+        DsarCases.Proposal p = w.cases.propose(List.of("Unread Person"), null, "priya");
+        PgAdminChanges.Refusal blind = assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(p.changeId(), "cole", null, null));
+        assertEquals(409, blind.status(), "an approval without the audited read is refused");
+        assertEquals(DsarState.PROPOSED, w.cases.read(p.caseId(), "priya").orElseThrow().state(), "and the case is not opened");
+    }
+
+    @Test
+    void aMalformedRequestFromAStrangerIsAMissingThing() throws SQLException {
+        assertEquals(PgDsarCases.NO_CASE, assertThrows(RecordsException.class, () -> w.cases.propose(null, null, "ivy")).getMessage());
+        assertEquals(PgDsarCases.NO_CASE, assertThrows(RecordsException.class, () -> w.cases.propose(List.of("x"), null, "ivy")).getMessage(),
+                "the right before the names");
+        UUID card = w.edition(w.volume(CREDIT, "Stranger File"), 1);
+        w.passage(card, 0, "a note about ruth roe");
+        UUID id = searched("Ruth Roe");
+        UUID hit = UUID.fromString(w.one("SELECT hit_id FROM dsar_hits WHERE case_id = '" + id + "' LIMIT 1"));
+        assertEquals(PgDsarCases.NO_HIT, assertThrows(RecordsException.class, () -> w.cases.review(hit, null, "ivy")).getMessage());
+        assertEquals(PgErasures.NO_REQUEST, assertThrows(RecordsException.class, () -> w.erasures.propose(null, null, null, "ivy")).getMessage());
+        assertEquals(PgErasures.NO_REQUEST, assertThrows(RecordsException.class, () -> w.erasures.propose(ErasureBasis.ORDER, null, List.of(), "ivy")).getMessage());
+        assertEquals(RecordsException.Kind.INVALID, assertThrows(RecordsException.class, () -> w.erasures.propose(null, null, List.of(card), "priya")).kind(),
+                "the officer hears what is wrong");
+        w.cases.close(id, "priya");
+        assertTrue(w.cases.hits(id, "priya").isEmpty(), "a closed case shows its state only");
+    }
+
+    @Test
+    void theSearchDoesNotRunWhilePostgresMayLogItsParameters() throws SQLException {
+        DsarCases.Proposal p = w.cases.propose(List.of("Logged Person"), null, "priya");
+        w.cases.subject(p.caseId(), "cora");
+        w.changes.approve(p.changeId(), "cora", null, null);
+        w.databaseSetting("log_parameter_max_length", "-1");
+        w.databaseSetting("log_min_duration_statement", "0");
+        try {
+            RecordsException e = assertThrows(RecordsException.class, () -> w.search.search(p.caseId()));
+            assertEquals(PgDsarSearch.LOGGED, e.getMessage());
+            assertEquals(DsarState.OPEN, w.cases.read(p.caseId(), "priya").orElseThrow().state(), "the case waits");
+        } finally {
+            w.databaseSetting("log_min_duration_statement", "-1");
+            w.databaseSetting("log_parameter_max_length", "0");
+        }
+        synchronized (logged) {
+            assertTrue(logged.stream().noneMatch(l -> l.toLowerCase().contains("logged person")));
+        }
     }
 
     static String keyOf(UUID card) throws SQLException {
