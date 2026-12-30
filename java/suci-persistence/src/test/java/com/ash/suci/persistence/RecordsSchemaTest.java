@@ -70,8 +70,10 @@ class RecordsSchemaTest {
     void thePrivacyOfficerIsAPlatformRoleThatReadsNoContentAndAnAgentHoldsNoRecordsRight() throws SQLException {
         assertEquals(List.of("PLATFORM|t"), w.strings("SELECT level || '|' || built_in FROM roles WHERE role_id = 'privacy-officer'"));
         assertEquals(List.of("dsar.manage", "erasure.propose"), w.strings("SELECT permission FROM role_permissions WHERE role_id = 'privacy-officer' ORDER BY 1"));
-        assertEquals(List.of("content.read"), w.strings("SELECT permission FROM role_permissions WHERE role_id = 'agent'"),
-                "an agent reads; it never approves, crosses, breaks the glass or destroys");
+        assertEquals(List.of(), w.strings("SELECT permission FROM role_permissions WHERE role_id = 'agent' AND permission IN ('wall.manage', "
+                + "'wall.cross.approve', 'breakglass.request', 'breakglass.approve', 'breakglass.review', 'hold.manage', 'retention.manage', "
+                + "'disposition.decide', 'keys.manage', 'dsar.manage', 'erasure.propose', 'workflow.manage')"),
+                "an agent never approves, crosses, breaks the glass, holds or destroys");
         assertEquals(List.of(), w.strings("SELECT role_id || ' ' || permission FROM role_permissions WHERE permission LIKE 'content.%' "
                 + "AND role_id IN ('privacy-officer', 'compliance-officer', 'auditor', 'key-custodian')"), "the records roles read no content");
     }
@@ -91,21 +93,31 @@ class RecordsSchemaTest {
 
     @Test
     void aCertificateHoldsOnlyWhatACertificateMay() throws SQLException {
-        for (String ok : List.of("{\"v\":1}", "{\"v\":1,\"basis\":{\"code\":\"RS-7Y\",\"version\":1},\"removed\":{\"chunks\":12,\"facts\":0},\"limits\":\"x\"}")) {
+        String hex = "ab".repeat(32);
+        for (String ok : List.of("{\"v\":1}", "{\"v\":1,\"basis\":\"SCHEDULE\",\"schedule\":{\"code\":\"RS-7Y\",\"version\":1,\"citation\":\"SEC 17a-4(b)(4)\"},"
+                + "\"removed\":{\"chunks\":12,\"facts\":0},\"limits\":\"Backups keep what they hold.\",\"at\":\"2026-12-30T10:00:00Z\"}",
+                "{\"v\":1,\"basis\":\"ERASURE\",\"erasure\":{\"requestId\":\"" + UUID.randomUUID() + "\",\"basis\":\"ORDER\"},\"keyId\":\"k-AbC_d-123\"}")) {
             assertEquals("t", w.one("SELECT certificate_body_ok('" + ok + "')"), ok);
         }
-        for (String bad : List.of("[1]", "{\"title\":\"Limits\"}", "{\"v\":1,\"basis\":{\"contentHash\":\"ab\"}}", "{\"v\":1,\"removed\":{\"chunks\":-1}}",
-                "{\"v\":1,\"removed\":{\"chunks\":1.5}}", "{\"v\":1,\"sha256\":\"ab\"}", "{\"v\":1,\"basis\":{\"Text\":\"x\"}}",
-                "{\"v\":1,\"extra\":1}", "{\"v\":1,\"basis\":{\"passages\":[{\"body\":\"x\"}]}}")) {
+        for (String bad : List.of("[1]", "not json", "{\"title\":\"Limits\"}", "{\"v\":1,\"schedule\":{\"name\":\"Market Risk Limits\"}}",
+                "{\"v\":1,\"limits\":\"" + hex + "\"}", "{\"v\":1,\"callNumber\":\"cn=x " + "QUJD".repeat(11) + "\"}",
+                "{\"v\":1,\"v\":1}", "{\"v\":1,\"schedule\":{\"code\":\"RS\",\"code\":\"RS2\"}}", "{\"v\":1,\"callNumber\":5}",
+                "{\"v\":1,\"removed\":{\"chunks\":-1}}", "{\"v\":1,\"removed\":{\"chunks\":1.5}}", "{\"v\":1,\"removed\":{\"passages\":1}}",
+                "{\"v\":1,\"extra\":1}", "{\"v\":2}", "{\"v\":1,\"basis\":\"OTHER\"}", "{\"v\":1,\"limits\":\"" + "x".repeat(301) + "\"}")) {
             assertEquals("f", w.one("SELECT certificate_body_ok('" + bad + "')"), bad);
         }
         UUID card = w.card(PROCEDURE, 1, null);
-        assertEquals("23514", w.state("INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) VALUES ('" + card
+        assertEquals("42501", w.state(RecordsWorld.certificateSql(card)), "only after the Edition's key is destroyed");
+        String shred = RecordsWorld.shreddedSql(card);
+        assertEquals("23514", w.state(shred, "INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) VALUES ('" + card
                 + "', '{\"v\":1,\"cardId\":\"" + card + "\"}', repeat('0', 64), '\\x00', 'sk-test')"), "the stored hash is the body's");
-        assertEquals("23514", w.state("INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) SELECT '" + card
+        assertEquals("23514", w.state(shred, "INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) SELECT '" + card
                 + "', b, encode(sha256(convert_to(b, 'UTF8')), 'hex'), '\\x00', 'sk-test' FROM (SELECT '{\"v\":1,\"cardId\":\"" + UUID.randomUUID()
                 + "\"}'::text AS b) x"), "and names its own card");
-        w.inRollback(RecordsWorld.certificateSql(card));
+        assertEquals("23514", w.state(shred, "INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) SELECT '" + card
+                + "', b, encode(sha256(convert_to(b, 'UTF8')), 'hex'), '\\x00', 'sk-test' FROM (SELECT '{\"v\":1,\"cardId\":\"" + card
+                + "\",\"callNumber\":\"Market Risk Limits Policy\"}'::text AS b) x"), "a Call Number is the card's Call Number and nothing else");
+        w.inRollback(shred, RecordsWorld.certificateSql(card));
     }
 
     @Test

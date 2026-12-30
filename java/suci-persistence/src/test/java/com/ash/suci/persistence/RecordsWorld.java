@@ -73,10 +73,31 @@ final class RecordsWorld implements AutoCloseable {
         return one("SELECT node_id FROM library_nodes WHERE call_number = '" + cn + "'");
     }
 
-    /** An administrative change of {@code kind}, proposed by {@code by}, about {@code subject} (or nobody). */
+    /** An approved administrative change of {@code kind}, proposed by {@code by}, about {@code subject} (or nobody), decided by a third person. */
     String change(String kind, String by, String subject) throws SQLException {
+        String decider = java.util.stream.Stream.of("legal2", "approver", "officer").filter(d -> !d.equals(by) && !d.equals(subject)).findFirst().orElseThrow();
+        return changeDecidedBy(kind, by, subject, decider);
+    }
+
+    /** An approved administrative change of {@code kind}, proposed by {@code by}, about {@code subject}, decided by {@code decider}. */
+    String changeDecidedBy(String kind, String by, String subject, String decider) throws SQLException {
+        return one("INSERT INTO admin_changes (kind, payload, proposed_by, reason, subject_principal, state, decided_by, decided_at) VALUES ('" + kind
+                + "', '{}', '" + by + "', 'r', " + (subject == null ? "NULL" : "'" + subject + "'") + ", 'APPROVED', '" + decider + "', now()) RETURNING change_id");
+    }
+
+    /** A change of {@code kind} still waiting for its second person. */
+    String proposed(String kind, String by, String subject) throws SQLException {
         return one("INSERT INTO admin_changes (kind, payload, proposed_by, reason, subject_principal) VALUES ('" + kind + "', '{}', '" + by + "', 'r', "
                 + (subject == null ? "NULL" : "'" + subject + "'") + ") RETURNING change_id");
+    }
+
+    /** Records an Edition as shredded, as key.shred does (cards_shredded then holds for it). */
+    void shredded(UUID card) throws SQLException {
+        exec(shreddedSql(card));
+    }
+
+    static String shreddedSql(UUID card) {
+        return "INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'SHREDDED', 'custodian')";
     }
 
     /** Opens a matter with one scope; its id. */
@@ -107,11 +128,11 @@ final class RecordsWorld implements AutoCloseable {
                 + "current_date) RETURNING item_id");
         exec("UPDATE disposition_items SET decision = 'DESTROY', decided_by = '" + decider + "', decided_at = now() WHERE item_id = '" + item + "'");
         exec("UPDATE disposition_items SET state = 'APPROVED', approved_by = '" + approver + "', approved_at = now(), change_id = '"
-                + change("disposition.approve", decider, null) + "' WHERE item_id = '" + item + "'");
+                + changeDecidedBy("disposition.approve", decider, null, approver) + "' WHERE item_id = '" + item + "'");
         return item;
     }
 
-    /** SQL that writes a certificate for {@code card} (a body of what a certificate may hold) and returns its id. */
+    /** SQL that writes a certificate for {@code card}, already shredded (a body of what a certificate may hold), and returns its id. */
     static String certificateSql(UUID card) {
         String body = "{\"v\":1,\"cardId\":\"" + card + "\",\"edition\":1,\"keyId\":\"k\",\"removed\":{\"chunks\":3,\"facts\":0},\"at\":\"2026-12-30T10:00:00Z\"}";
         return "INSERT INTO destruction_certificates (card_id, body, body_sha256, signature, signing_key_id) SELECT '" + card + "', b, "
@@ -123,7 +144,7 @@ final class RecordsWorld implements AutoCloseable {
         String r = one("INSERT INTO erasure_requests (basis, proposed_by) VALUES ('ORDER', '" + proposer + "') RETURNING request_id");
         exec("INSERT INTO erasure_request_cards (request_id, card_id) VALUES ('" + r + "', '" + card + "')");
         exec("UPDATE erasure_requests SET state = 'APPROVED', approved_by = '" + approver + "', approved_at = now(), change_id = '"
-                + change("erasure.approve", proposer, null) + "' WHERE request_id = '" + r + "'");
+                + changeDecidedBy("erasure.approve", proposer, null, approver) + "' WHERE request_id = '" + r + "'");
         return r;
     }
 

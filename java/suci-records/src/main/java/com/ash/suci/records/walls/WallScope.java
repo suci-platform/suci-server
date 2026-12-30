@@ -10,8 +10,16 @@ import java.util.Optional;
 /**
  * What the scope query reads of walls and break-glass for one principal at one point (the schema's walled_paths and break_glass_paths). The
  * walls lane wires it into the one place scope is made: READ's allowed set gains {@link #breakGlass} first, then loses {@link #walled}
- * ({@code CardScope.walledOff}), so break-glass never crosses a wall and every door inherits both. As of a past point the Time Machine asks
- * the point and now (S14), so an ended crossing gives nothing for the days it was live either.
+ * ({@code CardScope.walledOff}), so break-glass never crosses a wall and every door inherits both.
+ *
+ * <p>For the walls lane (S17 review L1, a gate item): applying walls in {@code PgAccessControl.scope} alone is not enough. Apply them in
+ * {@code fold}, so {@code scope} and {@code derive} agree, and in {@code permissionsAt}, so {@code Authority.holds}/{@code require} give no
+ * CONTENT permission at a walled node to a curator or an administrator either. Add break-glass to READ lines only, before
+ * {@code walledOff} (the schema does not enforce the order). Bound the {@code NowAccess} caches by {@link #liveUntil}. Leakage v11 includes a
+ * {@code holds} door, and {@code candidates}/{@code derive} never name insiders.
+ *
+ * <p>Points in time (L2): ask at (known, known) for the past and at (now, now) for the present, never at (then, now): wall rows are closed in
+ * transaction time, so (then, known = now) forgets a wall that has closed since. The Time Machine's rule (S14) intersects the two answers.
  */
 public interface WallScope {
 

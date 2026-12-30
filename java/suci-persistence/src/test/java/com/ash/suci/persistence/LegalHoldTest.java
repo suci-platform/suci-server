@@ -83,6 +83,23 @@ class LegalHoldTest {
         assertEquals("42501", w.state("DELETE FROM legal_matters WHERE matter_id = '" + byCard + "'"), "never deleted");
         assertEquals("23514", w.state("UPDATE legal_matters SET state = 'RELEASED', released_at = now(), released_by = 'legal2' WHERE code = 'M-VOL'"),
                 "a release carries its approved change");
+        assertEquals("23514", w.state("UPDATE legal_matters SET state = 'RELEASED', released_at = now(), released_by = 'legal2', change_id = '"
+                + w.proposed("matter.release", "legal", null) + "' WHERE code = 'M-VOL'"), "an approved one, not a proposal");
+    }
+
+    /** B1: a custodian holds the Volumes they owned at any time since the scope was added; a change of owner, made at once, lifts nothing. */
+    @Test
+    void aChangeOfOwnerNeverLiftsACustodianHold() throws SQLException {
+        UUID card = w.card(PROCEDURE, 21, null);
+        String vol = w.node(PROCEDURE);
+        w.exec("INSERT INTO volume_owners (node_id, principal_id, set_by, change_id) VALUES ('" + vol + "', 'curator', 'officer', gen_random_uuid())");
+        String m = w.matter("M-OWNER", "CUSTODIAN", "principal_id", "curator");
+        assertTrue(w.held(card), "a custodian holds the Volumes they own");
+        w.exec("WITH old AS (UPDATE volume_owners SET tx_to = now() WHERE node_id = '" + vol + "' AND tx_to IS NULL RETURNING node_id) "
+                + "INSERT INTO volume_owners (node_id, principal_id, set_by, change_id) SELECT node_id, 'analyst', 'officer', gen_random_uuid() FROM old");
+        assertTrue(w.held(card), "a curator naming another owner does not lift the hold: only matter.release does");
+        w.release(m);
+        assertFalse(w.held(card));
     }
 
     /** §10 correctness: a hold placed at a Wing refuses key.shred, an approved disposition and an approved erasure; released, each succeeds. */
@@ -96,11 +113,15 @@ class LegalHoldTest {
 
         var e = assertThrows(KeyException.class, () -> keys.destroy(ka.keyId(), "custodian", UUID.randomUUID()));
         assertEquals(PgEditionKeys.LEGAL_HOLD, e.getMessage(), "key.shred");
-        assertTrue(w.message(destroyItem(item, b, "custodian")).contains("refused: under legal hold"), "an approved disposition");
-        assertTrue(w.message(destroyErased(erasure, c, "custodian")).contains("refused: under legal hold"), "an approved erasure");
-        assertEquals("42501", w.state(destroyItem(item, b, "custodian")));
+        assertTrue(w.message(markItem(item, "custodian")).contains("refused: under legal hold"), "an approved disposition");
+        assertTrue(w.message(markErased(erasure, c, "custodian")).contains("refused: under legal hold"), "an approved erasure");
+        assertEquals("42501", w.state(markItem(item, "custodian")));
 
         w.release(wing);
+        assertTrue(w.message(markItem(item, "custodian")).contains("only after its key"), "L5: never DESTROYED while the Edition is intact");
+        assertEquals("42501", w.state(RecordsWorld.certificateSql(b)), "nor a certificate");
+        w.shredded(b);
+        w.shredded(c);
         w.exec(destroyItem(item, b, "custodian"));
         w.exec(destroyErased(erasure, c, "custodian"));
         keys.destroy(ka.keyId(), "custodian", UUID.randomUUID());
@@ -148,6 +169,8 @@ class LegalHoldTest {
     @Test
     void theThreeSeatsOfADestructionAreThreeDifferentPeople() throws SQLException {
         UUID d1 = w.card(PROCEDURE, 11, null), d2 = w.card(PROCEDURE, 12, null);
+        w.shredded(d1);
+        w.shredded(d2);
         String item = one("INSERT INTO disposition_items (card_id, schedule_id, schedule_version, due_on) VALUES ('" + d1 + "', '" + schedule + "', 1, current_date) "
                 + "RETURNING item_id");
         String decide = "UPDATE disposition_items SET decision = 'DESTROY', decided_by = 'decider', decided_at = now() WHERE item_id = '" + item + "'";
@@ -163,10 +186,10 @@ class LegalHoldTest {
 
         String r = one("INSERT INTO erasure_requests (basis, proposed_by) VALUES ('ORDER', 'privacy') RETURNING request_id");
         w.exec("INSERT INTO erasure_request_cards (request_id, card_id) VALUES ('" + r + "', '" + d2 + "')");
-        String approveErasure = "UPDATE erasure_requests SET state = 'APPROVED', approved_by = '%s', approved_at = now(), change_id = '"
-                + w.change("erasure.approve", "privacy", null) + "' WHERE request_id = '" + r + "'";
-        assertEquals("23514", w.state(approveErasure.formatted("privacy")), "the proposer does not approve");
-        w.exec(approveErasure.formatted("officer"));
+        assertEquals("23514", w.state(approveErasure(r, "privacy")), "the proposer does not approve");
+        assertEquals("23514", w.state("UPDATE erasure_requests SET state = 'APPROVED', approved_by = 'officer', approved_at = now(), change_id = '"
+                + w.changeDecidedBy("erasure.approve", "privacy", null, "legal") + "' WHERE request_id = '" + r + "'"), "the approver is the change's");
+        w.exec(approveErasure(r, "officer"));
         assertEquals("23514", w.state(destroyErased(r, d2, "privacy")), "the proposer does not destroy");
         assertEquals("23514", w.state(destroyErased(r, d2, "officer")), "the approver does not destroy");
         w.exec(destroyErased(r, d2, "custodian"));
@@ -179,9 +202,25 @@ class LegalHoldTest {
         return w.one(sql);
     }
 
+    /** {@code who} approves the change and the item; the change is proposed by legal, so only the item's seats can refuse it. */
     private static String approve(String item, String who) throws SQLException {
         return "UPDATE disposition_items SET state = 'APPROVED', approved_by = '" + who + "', approved_at = now(), change_id = '"
-                + w.change("disposition.approve", "decider", null) + "' WHERE item_id = '" + item + "'";
+                + w.changeDecidedBy("disposition.approve", "legal", null, who) + "' WHERE item_id = '" + item + "'";
+    }
+
+    private static String approveErasure(String request, String who) throws SQLException {
+        return "UPDATE erasure_requests SET state = 'APPROVED', approved_by = '" + who + "', approved_at = now(), change_id = '"
+                + w.changeDecidedBy("erasure.approve", "legal", null, who) + "' WHERE request_id = '" + request + "'";
+    }
+
+    /** Marks an item DESTROYED with no certificate: what the trigger refuses before the constraints are read. */
+    private static String markItem(String item, String who) {
+        return "UPDATE disposition_items SET state = 'DESTROYED', destroyed_by = '" + who + "', destroyed_at = now() WHERE item_id = '" + item + "'";
+    }
+
+    private static String markErased(String request, UUID card, String who) {
+        return "UPDATE erasure_request_cards SET state = 'DESTROYED', destroyed_by = '" + who + "', destroyed_at = now() WHERE request_id = '" + request
+                + "' AND card_id = '" + card + "'";
     }
 
     /** Marks an item DESTROYED with a new certificate, in one statement. */

@@ -51,10 +51,10 @@ class WalledPathsTest {
         }
     }
 
-    /** Opens a wall around one node; its id. */
+    /** Opens a wall around one node, at once and with no insiders (ruling 8); its id. */
     static String wall(String code, CallNumber node) throws SQLException {
         String id = w.one("INSERT INTO walls (code, created_by) VALUES ('" + code + "', 'officer') RETURNING wall_id");
-        w.exec("INSERT INTO wall_states (wall_id, state, set_by, change_id) VALUES ('" + id + "', 'OPEN', 'officer', '" + w.change("wall.open", "officer", null) + "')");
+        w.exec("INSERT INTO wall_states (wall_id, state, set_by) VALUES ('" + id + "', 'OPEN', 'officer')");
         w.exec("INSERT INTO wall_nodes (wall_id, node_id, set_by) SELECT '" + id + "', node_id, 'officer' FROM library_nodes WHERE call_number = '" + node + "'");
         return id;
     }
@@ -98,6 +98,9 @@ class WalledPathsTest {
     @Test
     void aCrossingLiftsTheWallOnlyWhileLiveAndOnlyForItsPerson() throws SQLException {
         assertEquals(List.of(MARKET.toString()), walled("crosser"));
+        assertEquals("23514", w.state("INSERT INTO wall_crossings (wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + rates
+                + "', 'crosser', '\\x01', '\\x02', now() + interval '1 day', '" + w.proposed("wall.cross", "officer", "crosser") + "')"),
+                "B2: a proposed change opens nothing");
         String change = w.change("wall.cross", "officer", "crosser");
         String crossing = w.one("INSERT INTO wall_crossings (wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + rates
                 + "', 'crosser', '\\x01', '\\x02', now() + interval '1 day', '" + change + "') RETURNING crossing_id");
@@ -109,8 +112,7 @@ class WalledPathsTest {
         assertEquals(List.of(MARKET.toString()), walled("crosser"), "ended early: walled again at once");
         String now = w.one("SELECT clock_timestamp()");
         assertEquals(List.of(), walled("crosser", live, live), "as it was known while live");
-        // per instant: live then; the Time Machine asks then and now (S14), and now it is walled, so a past view through it shows nothing
-        assertEquals(List.of(), walled("crosser", live, now));
+        // the Time Machine asks (then, then) and (now, now) and intersects them (L2): walled now, so a past view through the crossing shows nothing
         assertEquals(List.of(MARKET.toString()), walled("crosser", now, now));
         assertEquals("42501", w.state("UPDATE wall_crossings SET ended_at = now() + interval '1 hour' WHERE crossing_id = '" + crossing + "'"),
                 "ended once");
@@ -119,10 +121,15 @@ class WalledPathsTest {
         assertEquals("23514", w.state("INSERT INTO wall_crossings (wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + rates
                 + "', 'crosser', '\\x01', '\\x02', now() + interval '91 days', '" + change + "')"), "at most 90 days");
         assertEquals("42501", w.state("DELETE FROM wall_crossings WHERE crossing_id = '" + crossing + "'"), "never deleted");
+        assertEquals("23505", w.state("INSERT INTO wall_crossings (wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + rates
+                + "', 'crosser', '\\x01', '\\x02', now() + interval '1 day', '" + change + "')"), "one approval opens one crossing");
     }
 
     @Test
     void breakGlassOpensOnlyItsNodeForItsWindowAndDoesNotCrossAWall() throws SQLException {
+        assertEquals("23514", w.state("INSERT INTO break_glass_grants (principal_id, node_id, reason_enc, key_enc, mode, expires_at, change_id) SELECT "
+                + "'analyst', node_id, '\\x01', '\\x02', 'APPROVED', now() + interval '4 hours', '" + w.proposed("breakglass.open", "analyst", "analyst")
+                + "' FROM library_nodes WHERE call_number = '" + LIMITS + "'"), "B2: a proposed change opens nothing");
         String change = w.change("breakglass.open", "analyst", "analyst");
         w.exec("INSERT INTO break_glass_grants (principal_id, node_id, reason_enc, key_enc, mode, expires_at, change_id) SELECT 'analyst', node_id, "
                 + "'\\x01', '\\x02', 'APPROVED', now() + interval '4 hours', '" + change + "' FROM library_nodes WHERE call_number = '" + LIMITS + "'");
@@ -148,6 +155,23 @@ class WalledPathsTest {
                 + w.change("wall.close", "officer", null) + "' FROM old");
         assertEquals(List.of(MARKET.toString()), walled("analyst"), "closed: walls nobody");
         assertEquals(List.of(MARKET.toString(), OPS.toString()), walled("analyst", open, open), "as it stood while open");
+    }
+
+    /** B3: removing a node writes a successor with its approved change; adding the node back is a tightening and applies at once. */
+    @Test
+    void aRemovedNodeCarriesItsChangeAndCanBeAddedBack() throws SQLException {
+        String desk = wall("W-DESK", RecordsWorld.DESK);
+        String node = w.node(RecordsWorld.DESK);
+        assertEquals("23514", w.state("WITH old AS (UPDATE wall_nodes SET tx_to = now() WHERE wall_id = '" + desk + "' AND tx_to IS NULL RETURNING *) "
+                + "INSERT INTO wall_nodes (wall_id, node_id, valid_from, valid_to, set_by) SELECT wall_id, node_id, valid_from, now(), 'officer' FROM old"),
+                "a removal loosens: it carries its change");
+        w.exec("WITH old AS (UPDATE wall_nodes SET tx_to = now() WHERE wall_id = '" + desk + "' AND tx_to IS NULL RETURNING *) "
+                + "INSERT INTO wall_nodes (wall_id, node_id, valid_from, valid_to, set_by, change_id) SELECT wall_id, node_id, valid_from, now(), 'officer', '"
+                + w.change("wall.node.remove", "officer", null) + "' FROM old");
+        assertFalse(walled("analyst").contains(RecordsWorld.DESK.toString()));
+        w.exec("INSERT INTO wall_nodes (wall_id, node_id, set_by) VALUES ('" + desk + "', '" + node + "', 'officer')");
+        assertTrue(walled("analyst").contains(RecordsWorld.DESK.toString()), "added back at once");
+        w.exec("UPDATE wall_nodes SET tx_to = now() WHERE wall_id = '" + desk + "' AND tx_to IS NULL AND valid_to IS NULL");
     }
 
     @Test

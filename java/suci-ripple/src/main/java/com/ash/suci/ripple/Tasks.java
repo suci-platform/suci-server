@@ -201,9 +201,10 @@ public final class Tasks {
 
     // ------------------------------------------------------------------------------------------------------------------------------ reading
 
+    // ripple tasks only: the S17 kinds (review.step, disposition.review, ...) share the table and are read by their own lanes
     private static final String SELECT = "SELECT t.task_id, t.kind, t.node_id, n.call_number, t.shelf_id, t.state, t.created_at, t.replaced_at, t.closed_at, "
             + "t.closed_why, t.note_enc, t.key_enc, t.source_volume, sn.call_number, t.source_card, sc.version_num, r.previous_card_id, pc.version_num, "
-            + "t.shredded_at IS NOT NULL, t.detail IS NOT NULL FROM tasks t JOIN library_nodes n ON n.node_id = t.node_id "
+            + "t.shredded_at IS NOT NULL, t.detail IS NOT NULL FROM tasks t JOIN library_nodes n ON n.node_id = t.node_id AND t.kind LIKE 'ripple.%' "
             + "LEFT JOIN library_nodes sn ON sn.node_id = t.source_volume LEFT JOIN catalog_cards sc ON sc.card_id = t.source_card "
             + "LEFT JOIN ripple_runs r ON r.run_id = t.source_run LEFT JOIN catalog_cards pc ON pc.card_id = r.previous_card_id";
 

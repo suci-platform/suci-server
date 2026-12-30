@@ -13,8 +13,14 @@ import java.util.UUID;
  */
 public interface Walls {
 
-    /** Opens a wall around {@code nodes} with its first insiders; the id of the proposed wall.open change. */
-    UUID proposeOpen(String code, List<CallNumber> nodes, List<Insider> insiders, String reason, String actor);
+    /**
+     * Opens a wall around {@code nodes} at once, with no insiders (ruling 8: opening only takes away); its id. The first insiders, who
+     * would otherwise lose their own desk's documents, come through {@link #proposeInsiders}: one wall.open change a second person approves.
+     */
+    UUID open(String code, List<CallNumber> nodes, String reason, String actor);
+
+    /** Proposes the first insiders of a wall just opened; the id of the wall.open change that names them. */
+    UUID proposeInsiders(UUID wall, List<Insider> insiders, String reason, String actor);
 
     /** Adds a node to an open wall, at once. */
     void addNode(UUID wall, CallNumber node, String actor);

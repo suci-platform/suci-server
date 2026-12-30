@@ -118,8 +118,8 @@ class PgEditionKeysTest {
 
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             String change;
-            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('matter.release', '{}', 'legal', 'settled') "
-                    + "RETURNING change_id")) {
+            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason, state, decided_by, decided_at) VALUES ('matter.release', '{}', "
+                    + "'legal', 'settled', 'APPROVED', 'legal2', now()) RETURNING change_id")) {
                 rs.next();
                 change = rs.getString(1);
             }
