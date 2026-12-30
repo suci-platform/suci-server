@@ -255,4 +255,66 @@ class ShelfMatcherTest {
         assertEquals(1, w.count("SELECT count(*) FROM shelf_versions WHERE shelf_id = '" + id + "' AND state = 'PENDING' AND tx_to IS NULL"),
                 "the Shelf keeps the version it has");
     }
+
+    /** Waits until {@code n} backends of this database wait for a lock. */
+    static void untilWaiting(int n) throws Exception {
+        for (int i = 0; i < 400; i++) {
+            if (w.count("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") >= n) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError(n + " backends never waited for a lock");
+    }
+
+    @Test
+    void aRuleMadeWhileItsUnderMovesFollowsTheMoveInBothOrders() throws Exception {
+        com.ash.suci.persistence.PgStacks stacks = new com.ash.suci.persistence.PgStacks(db.ds);
+        for (int i = 0; i < 100; i++) {
+            boolean moveFirst = i % 2 == 0;
+            String tag = "X" + UUID.randomUUID().toString().substring(0, 8);
+            CallNumber x = RISK.child("ou", tag), vol = x.child("cn", "D"), to = ShelfWorld.OPS.child("ou", tag);
+            PgDirectory dir = new PgDirectory(db.ds);
+            dir.add(x, NodeType.STACK, tag);
+            dir.add(vol, NodeType.VOLUME, "Doc");
+            UUID volId = w.nodeId(vol), xId = w.nodeId(x);
+            UUID card = w.published(vol, 1, "{\"t\":\"policy\"}");
+            String rule = "{\"and\":[{\"under\":[\"" + x + "\"]},{\"meta\":{\"source\":\"collected\",\"key\":\"t\",\"op\":\"eq\",\"value\":\"policy\"}}]}";
+            java.util.concurrent.CompletableFuture<UUID> made;
+            java.util.concurrent.CompletableFuture<?> moved;
+            try (java.sql.Connection gate = db.ds.getConnection()) {
+                gate.setAutoCommit(false);
+                try (java.sql.Statement st = gate.createStatement()) {
+                    if (moveFirst) {
+                        // the move takes the roots' lock, then stops at the Volume's row; the rule then waits for the move
+                        st.execute("SELECT 1 FROM library_nodes WHERE node_id = '" + volId + "' FOR UPDATE");
+                    } else {
+                        // the rule writes its roots under the shared lock, then stops reading catalog_cards; the move then waits for the rule
+                        st.execute("LOCK TABLE catalog_cards IN ACCESS EXCLUSIVE MODE");
+                    }
+                }
+                if (moveFirst) {
+                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(x, to, "cara"));
+                    untilWaiting(1);
+                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule));
+                } else {
+                    made = java.util.concurrent.CompletableFuture.supplyAsync(() -> dynamic(rule));
+                    untilWaiting(1);
+                    moved = java.util.concurrent.CompletableFuture.runAsync(() -> stacks.move(x, to, "cara"));
+                }
+                untilWaiting(2);
+                gate.commit();
+            }
+            moved.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            UUID id = made.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            String order = moveFirst ? "move first, run " + i : "rule first, run " + i;
+            assertEquals(1, w.count("SELECT count(*) FROM shelf_rule_roots r JOIN library_nodes n ON n.node_id = r.root_node_id WHERE r.shelf_id = '" + id
+                    + "' AND r.root_node_id = '" + xId + "' AND r.root_path = n.ltree_path"), "the root is at the node's new path: " + order);
+            assertEquals(1, w.count("SELECT count(*) FROM work_queue WHERE kind = 'shelf.rematch' AND payload->>'nodeId' = '" + xId + "'"),
+                    "the rematch row is always written: " + order);
+            backfill();
+            matcher.runOnce();
+            assertTrue(matched(id, card), "every document under the node is matched: " + order);
+        }
+    }
 }

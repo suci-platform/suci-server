@@ -301,11 +301,12 @@ public final class ShelfMatcher {
         }
         List<Version> versions = new ArrayList<>();
         // only versions whose roots touch a moved node, or that hold a match of a moved Edition (moved out)
-        try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT ON (sv.shelf_id, sv.version) sv.shelf_id, sv.version, sv.rule::text, sv.compiled_for "
-                + "FROM shelf_versions sv WHERE sv.rule IS NOT NULL AND sv.state <> 'ABANDONED' AND (EXISTS (SELECT 1 FROM shelf_rule_roots r "
+        // each version's newest row first, then the filter: a version abandoned after an earlier PENDING row is not matched again
+        try (PreparedStatement ps = c.prepareStatement("SELECT sv.shelf_id, sv.version, sv.rule::text, sv.compiled_for FROM (SELECT DISTINCT ON (shelf_id, version) * "
+                + "FROM shelf_versions WHERE rule IS NOT NULL ORDER BY shelf_id, version, tx_from DESC) sv WHERE sv.state <> 'ABANDONED' AND (EXISTS (SELECT 1 FROM shelf_rule_roots r "
                 + "JOIN library_nodes m ON r.root_path @> m.ltree_path OR r.root_path <@ m.ltree_path WHERE r.shelf_id = sv.shelf_id AND r.version = sv.version "
                 + "AND m.node_id = ANY (?::uuid[])) OR EXISTS (SELECT 1 FROM shelf_matches x WHERE x.shelf_id = sv.shelf_id AND x.version = sv.version "
-                + "AND x.card_id = ANY (?::uuid[]))) ORDER BY sv.shelf_id, sv.version, sv.tx_from DESC")) {
+                + "AND x.card_id = ANY (?::uuid[]))) ORDER BY sv.shelf_id, sv.version")) {
             ps.setArray(1, c.createArrayOf("uuid", nodes.toArray()));
             ps.setArray(2, c.createArrayOf("uuid", moved));
             try (ResultSet rs = ps.executeQuery()) {

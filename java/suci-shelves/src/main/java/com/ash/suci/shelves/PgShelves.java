@@ -1146,6 +1146,11 @@ public final class PgShelves {
             ps.setString(9, by);
             ps.executeUpdate();
         }
+        // shared with every other rule, exclusive against a node move (PgStacks.move): the paths read below are the ones a move running now
+        // leaves, or the move sees these rows and moves them
+        try (PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock_shared(hashtext('suci.shelf-roots'))")) {
+            ps.execute();
+        }
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO shelf_rule_roots (shelf_id, version, root_node_id, root_path) "
                 + "SELECT ?, ?, node_id, ltree_path FROM library_nodes WHERE node_id = ANY (?::uuid[])")) {
             ps.setObject(1, id);
