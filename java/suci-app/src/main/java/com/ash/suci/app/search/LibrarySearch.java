@@ -387,7 +387,7 @@ public class LibrarySearch {
         out.put("knownAt", knownAt.toString());
         out.put("statsVersion", stats.values().iterator().next().version());
         out.put("embedModel", model);                                 // null: searched by words alone
-        if (model != null && sweeper != null && sweeper.partial()) {
+        if (model != null && sweeper != null && sweeper.partial(model)) {
             out.put("meaningPartial", true);                          // S15 §3.4: a switch is being swept; the same for every reader
         }
         if (meaningOff) {

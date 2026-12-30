@@ -92,6 +92,47 @@ final class FakeMessagesServer implements AutoCloseable {
         return new Step(200, m.toString(), Map.of(), 0);
     }
 
+    /**
+     * The JSON Schema keywords the provider's structured output takes (its documented schema rules, 2026-12-30); {@code minItems} only 0 or 1.
+     * Anything else the real provider refuses with a 400, or accepts without enforcing; this fake refuses it (review B1).
+     */
+    static final java.util.Set<String> SCHEMA_KEYWORDS = java.util.Set.of("type", "properties", "required", "additionalProperties", "items", "enum",
+            "const", "anyOf", "allOf", "$ref", "$defs", "definitions", "default", "format", "pattern", "minItems", "description", "title");
+
+    /** The keywords of {@code schema} (at any depth) that are not in {@link #SCHEMA_KEYWORDS}, or a {@code minItems} above 1. */
+    static List<String> offList(JsonNode schema) {
+        List<String> out = new ArrayList<>();
+        walk(schema, out);
+        return out;
+    }
+
+    private static void walk(JsonNode node, List<String> out) {
+        if (node == null || !node.isObject()) {
+            return;
+        }
+        node.fieldNames().forEachRemaining(k -> {
+            JsonNode v = node.get(k);
+            if (!SCHEMA_KEYWORDS.contains(k) || k.equals("minItems") && v.asInt() > 1) {
+                out.add(k);
+            }
+            switch (k) {
+                case "properties", "$defs", "definitions" -> v.forEach(child -> walk(child, out));
+                case "items" -> walk(v, out);
+                case "anyOf", "allOf" -> v.forEach(child -> walk(child, out));
+                default -> {
+                }
+            }
+        });
+    }
+
+    /** Answers {@code ok}, or a 400 when the request's schema holds a keyword the provider would refuse. */
+    static FakeMessagesServer strict(Step ok) throws IOException {
+        return answering(r -> {
+            JsonNode schema = r.json().path("output_config").path("format").path("schema");
+            return offList(schema).isEmpty() ? ok : status(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\"}}", null);
+        });
+    }
+
     /** An error answer; {@code retryAfter} null for none. */
     static Step status(int status, String body, String retryAfter) {
         return new Step(status, body, retryAfter == null ? Map.of() : Map.of("Retry-After", retryAfter), 0);

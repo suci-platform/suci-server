@@ -46,7 +46,7 @@ class SearchCommandsTest {
             seen.add(new Seen(ex.getRequestMethod(), path, body));
             String answer;
             int status = 200;
-            if (path.startsWith("/api/v1/search/reindex")) {
+            if (path.endsWith("/reindex")) {
                 answer = "{\"model\":\"m-1024\",\"under\":[\"ou=Risk,o=Bank\"],\"queued\":7}";
             } else if (path.startsWith("/api/v1/search/models?") || path.equals("/api/v1/search/models")) {
                 answer = "{\"models\":[{\"modelId\":\"multilingual-e5-small\",\"kind\":\"file\",\"dimensions\":384,\"inUse\":true,\"residency\":\"local\",\"host\":null,"
@@ -92,9 +92,8 @@ class SearchCommandsTest {
         assertEquals(0, r.code(), r.err());
         assertEquals(1, seen.size());
         assertEquals("POST", seen.getFirst().method());
-        assertEquals("/api/v1/search/reindex", seen.getFirst().path());
-        assertTrue(seen.getFirst().body().contains("\"model\":\"m-1024\"") && seen.getFirst().body().contains("\"under\":\"ou=Risk,o=Bank\""),
-                seen.getFirst().body());
+        assertEquals("/api/v1/search/models/m-1024/reindex", seen.getFirst().path());
+        assertTrue(seen.getFirst().body().contains("\"under\":\"ou=Risk,o=Bank\""), seen.getFirst().body());
         assertTrue(r.out().contains("queued 7 Editions to be embedded with m-1024 under ou=Risk,o=Bank"), r.out());
     }
 

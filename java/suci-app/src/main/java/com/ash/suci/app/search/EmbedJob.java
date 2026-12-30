@@ -127,7 +127,14 @@ public class EmbedJob implements DockJob {
         Embedder.Facts runtime = null;
         Sent sent = new Sent();
         Embedder.Pin pin = new Embedder.Pin(model.id(), model.sha256(), model.dimensions());
+        boolean narrowed = false;
         for (int from = 0; from < todo.size(); from += batch) {
+            if (from > 0 && !policy.allows(card, info.residency())) {
+                // review L5: a policy narrowed during a long run stops the rest of it; what was stored stays (narrowing deletes nothing)
+                status.keptInside();
+                narrowed = true;
+                break;
+            }
             List<PgVectors.Passage> some = todo.subList(from, Math.min(todo.size(), from + batch));
             List<Embedder.Text> texts = new ArrayList<>(some.size());
             for (PgVectors.Passage p : some) {
@@ -182,6 +189,9 @@ public class EmbedJob implements DockJob {
         detail.put("millis", (System.nanoTime() - t0) / 1_000_000);
         if (!readers) {
             detail.put("alongside", true);
+        }
+        if (narrowed) {
+            detail.put("keptInside", true);
         }
         ctx.done(c -> {
             if (readers) {

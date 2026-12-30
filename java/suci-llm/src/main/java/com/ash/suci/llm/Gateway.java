@@ -171,7 +171,8 @@ public final class Gateway implements LlmGateway {
         Prompt.Rendered rendered = prompt.render(redaction.text(), schema);
         int maxTokens = cfg.maxTokens();
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("temperature", 0);
+        // review B2: the record says what was sent; a provider that takes no temperature sampled at its own default, recorded as null
+        params.put("temperature", route.resilient().provider().samples() ? 0 : null);
         params.put("seed", info.seeds() ? SEED : null);
         params.put("maxTokens", maxTokens);
         String paramsJson = Hashes.canonical(params);
@@ -306,7 +307,8 @@ public final class Gateway implements LlmGateway {
         Prompt.Rendered rendered = prompt.renderAnswer(r.question(), texts, schema, Prompt.delimiterTag(r.answerId()));
         int maxTokens = Math.min(r.maxAnswerTokens(), route.config().maxTokens());
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("temperature", 0);
+        // review B2: the record says what was sent; a provider that takes no temperature sampled at its own default, recorded as null
+        params.put("temperature", route.resilient().provider().samples() ? 0 : null);
         params.put("seed", info.seeds() ? SEED : null);
         params.put("maxTokens", maxTokens);
         String paramsJson = Hashes.canonical(params);

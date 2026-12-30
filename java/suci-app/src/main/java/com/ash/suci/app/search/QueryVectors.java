@@ -66,12 +66,12 @@ public final class QueryVectors implements AutoCloseable {
     }
 
     /**
-     * Whether a query embedded for {@code model} leaves this host (S15 ruling 2): true for a hosted model whose endpoint is off this host or is
-     * declared other than {@code local}, and, failing closed, for a hosted model this node cannot reach. A file model runs in this server or on
-     * the installation's own worker, which is not leaving. Nothing is sent to find out.
+     * Whether a query embedded for {@code model} leaves this host (S15 ruling 2; Fable's review B4): its embedder's {@link Embedder.Info#leavesHost}
+     * (a hosted endpoint off this host, and a worker on another host too: the contract's literal rule), or an embedder declared other than
+     * {@code local}; failing closed, true when this node has no embedder for the model. Nothing is sent to find out.
      */
     public boolean leavesHost(PgVectors.Model model) {
-        if (model == null || !model.hosted()) {
+        if (model == null) {
             return false;
         }
         if (embedders == null) {

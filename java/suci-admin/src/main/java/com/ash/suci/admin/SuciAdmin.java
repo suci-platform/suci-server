@@ -326,13 +326,14 @@ public final class SuciAdmin {
         String sub = a.required("a search command (model, reindex)");
         switch (sub) {
             case "reindex" -> {
-                ObjectNode body = JSON.createObjectNode().put("model", a.requiredOption("model"));
+                String model = a.requiredOption("model");
+                ObjectNode body = JSON.createObjectNode();
                 if (a.option("under") != null) {
                     body.put("under", a.option("under"));
                 }
-                JsonNode r = call("POST", "/api/v1/search/reindex", body);
-                show(r, () -> out.println("queued " + r.path("queued").asInt() + " Editions to be embedded with " + r.path("model").asText() + " under "
-                        + join(r.path("under"))));
+                JsonNode r = call("POST", "/api/v1/search/models/" + seg(model) + "/reindex", body);
+                show(r, () -> out.println((r.has("queued") ? "queued " + r.path("queued").asInt() + " Editions" : "queued the Editions") + " to be embedded with "
+                        + r.path("model").asText() + " under " + join(r.path("under"))));
             }
             case "model" -> {
                 String what = a.required("a search model command (list, use, drop-vectors)");

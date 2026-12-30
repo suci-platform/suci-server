@@ -60,6 +60,14 @@ public final class PgReindex {
      * releases run, versions are not compared, or each would undo the other's work. Returns how many it queued.
      */
     public static int sweep(DataSource ds, String version, boolean vectors, int most) throws SQLException {
+        return sweep(ds, version, vectors, most, 0);
+    }
+
+    /**
+     * {@link #sweep(DataSource, String, boolean, int)} for an embedder in use of residency rank {@code rank} (S15, review B2): an Edition that rule 1
+     * or its policy keeps from that embedder is not queued for vectors, so it is not closed unsent and queued again every sweep.
+     */
+    public static int sweep(DataSource ds, String version, boolean vectors, int most, int rank) throws SQLException {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -72,8 +80,8 @@ public final class PgReindex {
                                 + "WHERE m.heartbeat_at > now() - interval '1 minute') <= 1))", room, version);
                     }
                     if (vectors && room > queued) {
-                        queued += due(c, EMBED, "s.passages > 0 AND s.vectors_of IS DISTINCT FROM (SELECT embed_model_used())",
-                                room - queued);
+                        queued += due(c, EMBED, "s.passages > 0 AND s.vectors_of IS DISTINCT FROM (SELECT embed_model_used())"
+                                + PgEmbedPolicies.allowed(rank), room - queued);
                     }
                 }
                 c.commit();

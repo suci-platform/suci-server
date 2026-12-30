@@ -32,7 +32,9 @@ import javax.sql.DataSource;
  */
 public final class SearchModels {
 
-    public static final String REINDEX = "search.reindex";
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(SearchModels.class);
+
+    public static final String REINDEX = "search.reembed";
     public static final String DROP = "search.model.drop-vectors";
     /** Rows deleted per statement when old vectors are dropped, and how long one request goes on deleting. */
     private static final int DROP_BATCH = 20_000;
@@ -75,6 +77,22 @@ public final class SearchModels {
         return Jdbc.tx(ds, c -> {
             String inUse = PgVectors.model(c).id();
             List<Map<String, Object>> out = new ArrayList<>();
+            java.util.function.Supplier<EmbedPolicies.Counts> all = new java.util.function.Supplier<>() {
+                private EmbedPolicies.Counts counted;                 // every passage, counted once per list, confined to this call
+
+                @Override
+                public EmbedPolicies.Counts get() {
+                    if (counted == null) {
+                        try {
+                            counted = EmbedPolicies.allowed(c, Residencies.LOCAL, null);
+                        } catch (SQLException e) {
+                            LOG.warn("Search: the passages could not be counted: {}", e.getMessage());
+                            throw new IllegalStateException("The passages could not be counted.", e);
+                        }
+                    }
+                    return counted;
+                }
+            };
             for (PgVectors.Model m : PgVectors.all(c)) {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("modelId", m.id());
@@ -91,6 +109,8 @@ public final class SearchModels {
                     row.put("covered", n.covered());
                     row.put("coveragePercent", n.percent());
                     row.put("tokensEstimated", n.tokens() * (n.passages() - n.covered()) / Math.max(1, n.passages()));
+                    // passages policy or the sealed-content rule keeps from this model: they get no vector of it (review L8)
+                    row.put("passagesKeptInside", all.get().passages() - n.passages());
                 }
                 out.add(row);
             }
@@ -115,7 +135,8 @@ public final class SearchModels {
         try {
             canary = OpenAiEmbedder.takeCanary(settings.hosted().endpoint(), identity, settings.hostedSettings());
         } catch (HostedException | Embedder.Unavailable | Embedder.Refused e) {
-            throw new IllegalStateException("The endpoint gave no canary for " + modelId + ": " + e.getMessage());
+            LOG.warn("Embeddings: no canary for the proposed model {}: {}", modelId, e.getMessage());
+            throw new IllegalStateException("The endpoint gave no canary for " + modelId + ", so it was not proposed; the node's log says why.");
         }
         return changes.propose(SearchModelChange.ADD, SearchModelChange.Add.hosted(modelId, identity.canonical(), Canary.json(canary), licence), reason, who);
     }
@@ -141,7 +162,7 @@ public final class SearchModels {
     public int reindex(String modelId, List<CallNumber> nodes, String who) {
         String target = "model=" + modelId + " under=" + String.join(";", nodes.stream().map(CallNumber::toString).toList());
         PgVectors.Model model = Jdbc.tx(ds, c -> PgVectors.byId(c, modelId)).orElseThrow(() -> {
-            audit.record(who, REINDEX, target, "DENIED", false);
+            audit.record(who, REINDEX, target, "FAILED", false);          // nobody was refused a right: the model is not there (review L15)
             return new IllegalArgumentException("There is no embedding model " + modelId + ".");
         });
         Optional<Reach> r = reach(settings).apply(model);
@@ -152,7 +173,8 @@ public final class SearchModels {
             embedders.check(model);                                         // the canary, before anything is queued (S15 §1)
         } catch (Embedder.Unavailable | Embedder.Refused e) {
             audit.record(who, REINDEX, target, "FAILED", false);
-            throw new IllegalStateException("The re-embed with " + modelId + " was not started: " + e.getMessage());
+            LOG.warn("Embeddings: the re-embed with {} was not started: {}", modelId, e.getMessage());
+            throw new IllegalStateException("The re-embed with " + modelId + " was not started, because this node cannot reach the model or its canary moved.");
         }
         int queued = 0;
         try {
@@ -176,7 +198,7 @@ public final class SearchModels {
                     + "JOIN library_nodes n ON n.node_id = cc.volume_node_id JOIN chunk_state s ON s.card_id = cc.card_id "
                     + "WHERE n.ltree_path <@ ?::ltree AND s.passages > 0"
                     // rule 1, then the node's policy: an Edition kept inside is not queued (the job would close it unsent anyway)
-                    + (rank == 0 ? "" : " AND cc.protection = '" + EmbedPolicy.CLEAR + "' AND " + EmbedPolicies.FURTHEST.formatted("n.ltree_path") + " >= " + rank)
+                    + com.ash.suci.persistence.PgEmbedPolicies.allowed(rank)
                     + " AND EXISTS (SELECT 1 FROM catalog_chunks k WHERE k.card_id = cc.card_id AND NOT EXISTS (SELECT 1 FROM chunk_vectors v "
                     + "WHERE v.chunk_id = k.chunk_id AND v.model_id = ?)) "
                     + "AND NOT EXISTS (SELECT 1 FROM work_queue q WHERE q.partition_key = cc.card_id::text AND q.kind = ? AND q.state IN ('READY','CLAIMED') "

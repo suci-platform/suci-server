@@ -147,7 +147,11 @@ public final class SearchModelChange {
                 ps.setObject(9, applying.changeId());
                 ps.executeUpdate();
             }
-            // the model's own HNSW index, empty: it holds off writes to chunk_index while it reads the table once (review L6; LIMITS says so)
+            // the model's own HNSW index, empty: it holds off writes to chunk_index while it reads the table once (review L6; LIMITS says so). An
+            // approval that cannot take the lock in 5 s (a bulk load is running) fails and is proposed again, so publishing never queues behind it
+            try (java.sql.Statement st = c.createStatement()) {
+                st.execute("SET LOCAL lock_timeout = '5s'");
+            }
             try (PreparedStatement ps = c.prepareStatement("SELECT embed_model_index(?)")) {
                 ps.setString(1, p.modelId());
                 ps.execute();
@@ -286,6 +290,12 @@ public final class SearchModelChange {
             SearchModels.Reach r = reach.apply(next).orElseThrow(() -> new IllegalStateException("This node reaches no endpoint for the hosted model "
                     + id + ", so the switch cannot be judged here."));
             EmbedPolicies.Counts n = EmbedPolicies.allowed(c, r.residency(), next.id());
+            long keptInside = EmbedPolicies.allowed(c, Residencies.LOCAL, null).passages() - n.passages();
+            if (n.passages() == 0 && keptInside > 0) {
+                // review L5: no passage may go to it, so meaning would find nothing while every query is sent
+                throw new IllegalStateException("No passage may be sent to " + id + " under the policies in force, so a switch to it would find nothing by "
+                        + "meaning; widen a policy first.");
+            }
             if (!n.enough()) {
                 throw new IllegalStateException("Only " + n.percent() + "% of the passages that may go to " + id + " have its vector, under the 99% a switch "
                         + "needs; re-embed first with suci-admin search reindex --model " + id + ".");
@@ -300,6 +310,7 @@ public final class SearchModelChange {
             after.put("passagesAllowed", n.passages());
             after.put("covered", n.covered());
             after.put("coveragePercent", n.percent());
+            after.put("passagesKeptInside", keptInside);
             String queries = "";
             if (next.hosted() || !Residencies.LOCAL.equals(r.residency())) {
                 after.put("host", r.host());
@@ -307,14 +318,19 @@ public final class SearchModelChange {
                 queries = " Every reader's query text will be sent to " + r.host() + " (" + r.residency() + ").";
             }
             return new Description("Search every reader's queries with " + next.id() + " in place of " + now.id() + "; " + n.percent()
-                    + "% of the passages that may go to it have its vector." + queries, write(Map.of("before", before, "after", after)));
+                    + "% of the " + n.passages() + " passages that may go to it have its vector, and " + keptInside + " are kept inside and get none."
+                    + queries, write(Map.of("before", before, "after", after)));
         }
 
-        /** The model in use: a switch approved meanwhile makes this one stale. */
+        /**
+         * The model in use, and where the model switched to sends from this node (review L6): a switch approved meanwhile, or an approver's node
+         * naming another endpoint than the one the approval screen showed, makes this one stale. Every node names the same endpoint (LIMITS).
+         */
         @Override
         public String basis(Connection c, String payloadJson) throws SQLException {
-            modelId(payloadJson);
-            return HostedIdentity.sha256(PgVectors.model(c).id());
+            String id = modelId(payloadJson);
+            String where = PgVectors.byId(c, id).flatMap(reach).map(r -> r.host() + "|" + r.residency()).orElse("unreached");
+            return HostedIdentity.sha256(PgVectors.model(c).id() + "\n" + id + "\n" + where);
         }
 
         @Override
