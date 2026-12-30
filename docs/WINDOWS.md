@@ -101,3 +101,16 @@ environment.
 - Files the lake replaces go through one retrying replace, since Windows refuses to replace a file another process holds open.
 - **Linux-only by design:** the scale bench (`java/suci-eval/bin/bench.sh`: bash, `nice`, `heavy.sh` and a bench container), `cluster-kit`
   (suci-platform) and the container images. On Windows run single test classes with `mvnw.cmd ... -Dtest=...` instead.
+
+## 6. Hosted models (Sprint 15)
+
+The settings are those of [CONFIGURATION.md](CONFIGURATION.md), "Hosted models"; with none, nothing leaves the host. The connection is the JDK's
+own HTTP client, with no native code. On Windows:
+
+- Write file paths with forward slashes: `ca-file=C:/ProgramData/Suci/tls/bank-ca.pem`. The same for `client-cert-file`, `client-key-file`,
+  `api-key-file` and `owner-public-key-file`.
+- Certificates and the client key are PEM files. A CA in the Windows certificate store is not read: export it as Base-64 and name it in `ca-file`.
+- Keep `secrets.ini` and any key file in a folder only the server's account can read (its ACL; there are no POSIX permissions).
+- A key may instead be an environment variable of the server's account or service: `set SUCI_SEARCH_EMBED_HOSTED_API_KEY=...`. Do not put it
+  in a script that others can read.
+- A proxy is not taken from Windows' own settings: name it in `proxy=host:port`.
