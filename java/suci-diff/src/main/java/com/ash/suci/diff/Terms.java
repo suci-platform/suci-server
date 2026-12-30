@@ -15,4 +15,14 @@ public interface Terms {
      * CHANGED, not a removal and an addition.
      */
     boolean singleValued(long predicate);
+
+    /**
+     * What a graph is, the same for both Editions: {@code edition} for the Edition graph, and for a slice the slice's IRI without the card it
+     * belongs to ({@code urn:kg:fibo/}, {@code urn:kg:mentions/}). Statements are compared within one such class, so a statement routed to a
+     * Domain KG is not confused with the same statement in the Edition graph, and a reader who cannot read that KG can be shown the diff
+     * without it. The default puts every graph in one class.
+     */
+    default String graphClass(long graph) {
+        return "";
+    }
 }

@@ -38,13 +38,23 @@ public record Side(UUID card, int version, List<Passage> passages, List<Fact> fa
     /**
      * A passage.
      *
-     * @param kind TEXT or TABLE ({@code catalog_chunks.kind})
-     * @param text its text: read for the comparison, never kept
+     * @param kind  TEXT or TABLE ({@code catalog_chunks.kind})
+     * @param text  its text: read for the comparison, never kept
+     * @param start where it starts in the Edition's text (the start of its {@code span_ref}): a fact's span is placed in it by this, so the
+     *              number pairing can find the fact's word offset inside the passage
      */
-    public record Passage(int ordinal, String chunkSha256, String kind, String text) {
+    public record Passage(int ordinal, String chunkSha256, String kind, String text, int start) {
         public Passage {
             new Ref.Passage(ordinal, chunkSha256);                        // the same checks as the reference it becomes
             Objects.requireNonNull(text, "text");
+            if (start < 0) {
+                throw new IllegalArgumentException("A passage starts at a place in the text that is not negative.");
+            }
+        }
+
+        /** A passage that starts at the beginning of the text (one-passage tests). */
+        public Passage(int ordinal, String chunkSha256, String kind, String text) {
+            this(ordinal, chunkSha256, kind, text, 0);
         }
 
         /** This passage as a diff reference. */
