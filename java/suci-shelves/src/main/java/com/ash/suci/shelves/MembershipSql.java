@@ -154,8 +154,8 @@ public final class MembershipSql {
 
     /**
      * The Shelf's member rows (alias {@code m}) in force at (validAt, knownAt) that match {@code where} (on alias {@code sm}), at a node on the
-     * path down to {@code path}, itself included: the node's ancestors found by their own paths (one unique-index probe a level), then this
-     * Shelf's rows at each by (shelf, node). A candidate's cost so follows the candidate's own depth, never how many members the Shelf holds
+     * path down to {@code path}, itself included: the node's ancestors found by their own paths (one ordered probe of the unique btree a level,
+     * never the GiST), then this Shelf's rows at each by (shelf, node). A candidate's cost so follows the candidate's own depth, never how many members the Shelf holds
      * elsewhere (hidden ones included), how many other Shelves hold the same node, nor statistics that would choose another plan.
      *
      * <p>Each step is a LATERAL subquery behind OFFSET 0, so the planner can neither reorder them nor lift the filters out: as plain joins, a
@@ -168,8 +168,13 @@ public final class MembershipSql {
     private static String onPath(String path, String m, String shelf, String where, String va, String ka) {
         String row = "sm.shelf_id = " + shelf + " AND sm.node_id = " + m + "_n.node_id AND " + where + " AND sm.valid_from <= " + va
                 + " AND (sm.valid_to IS NULL OR sm.valid_to > " + va + ") AND sm.tx_from <= " + ka;
-        return "FROM generate_series(1, nlevel(" + path + ")) " + m + "_k CROSS JOIN LATERAL (SELECT ln.node_id FROM library_nodes ln WHERE ln.ltree_path = "
-                + "subpath(" + path + ", 0, " + m + "_k) OFFSET 0) " + m + "_n CROSS JOIN LATERAL ((SELECT sm.member_id FROM shelf_members sm WHERE " + row
+        // the ancestor by an ordered probe: the first path at or after the ancestor's, which only the unique btree (library_nodes_ltree_path_key)
+        // gives in order and reads as one entry; the equality stays outside the LIMIT, or the planner sees the order as given and may take the
+        // GiST again (onPath ruling, s13-batch)
+        String ancestor = "subpath(" + path + ", 0, " + m + "_k)";
+        return "FROM generate_series(1, nlevel(" + path + ")) " + m + "_k CROSS JOIN LATERAL (SELECT a.node_id FROM (SELECT ln.node_id, ln.ltree_path "
+                + "FROM library_nodes ln WHERE ln.ltree_path >= " + ancestor + " ORDER BY ln.ltree_path LIMIT 1) a WHERE a.ltree_path = " + ancestor
+                + " OFFSET 0) " + m + "_n CROSS JOIN LATERAL ((SELECT sm.member_id FROM shelf_members sm WHERE " + row
                 + " AND sm.tx_to IS NULL OFFSET 0) UNION ALL (SELECT sm.member_id FROM shelf_members sm WHERE " + row + " AND sm.tx_to IS NOT NULL AND sm.tx_to > "
                 + ka + " OFFSET 0)) " + m;
     }

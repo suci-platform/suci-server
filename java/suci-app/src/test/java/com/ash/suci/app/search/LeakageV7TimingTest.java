@@ -551,7 +551,7 @@ class LeakageV7TimingTest {
      * One scan node of a plan: its kind, table (for a Bitmap Index Scan, the Bitmap Heap Scan above it), index, the watched columns its Index
      * Cond holds (unqualified, so the table's own), and loops × (rows + Rows Removed by Filter + Rows Removed by Index Recheck).
      */
-    record Scan(String kind, String table, String index, Set<String> keyed, double rowsRead) {
+    record Scan(String kind, String table, String index, Set<String> keyed, double rowsRead, String cond) {
     }
 
     static List<Scan> scans(List<String> plan) {
@@ -598,7 +598,7 @@ class LeakageV7TimingTest {
             }
             var a = ACTUAL.matcher(t);
             double read = a.find() ? Long.parseLong(a.group(2)) * (Double.parseDouble(a.group(1)) + removed) : 0;
-            out.add(new Scan(kind, table, index, keyed, read));
+            out.add(new Scan(kind, table, index, keyed, read, cond.toString()));
             if (kind.equals("Bitmap Heap Scan")) {
                 heapTables.add(table);
                 heaps.push(new int[] {k, heapTables.size() - 1});
@@ -607,6 +607,8 @@ class LeakageV7TimingTest {
         return out;
     }
 
+    /** The GiST's subtree read: {@code ltree_path <@ x} (or {@code x @> ltree_path}, as PostgreSQL may print it commuted). */
+    static final java.util.regex.Pattern GIST_SUBTREE = java.util.regex.Pattern.compile("(?<![.\\w])ltree_path <@ |@> (?<![.\\w])ltree_path\\b");
     static boolean watched(String table) {
         return WATCHED.matcher("on " + table).find();
     }
@@ -623,8 +625,17 @@ class LeakageV7TimingTest {
                 continue;
             }
             if (s.table().equals("library_nodes")) {
-                if (!s.keyed().contains("node_id") && !s.keyed().contains("ltree_path")) {
-                    out.add(s.kind() + " using " + s.index() + " on library_nodes is keyed by " + s.keyed() + ", not node_id or ltree_path");
+                // library_nodes_pkey by node_id, library_nodes_ltree_path_key by ltree_path; the GiST only with <@ in its cond (the INCLUDE
+                // branch's subtree read, cut to the reader's ranges): any other use, an ancestor looked up through it, is a finding (onPath ruling)
+                boolean ok = switch (s.index()) {
+                    case "library_nodes_pkey" -> s.keyed().contains("node_id");
+                    case "library_nodes_ltree_path_key" -> s.keyed().contains("ltree_path");
+                    case "library_nodes_path_gist" -> GIST_SUBTREE.matcher(s.cond()).find();
+                    default -> false;
+                };
+                if (!ok) {
+                    out.add(s.kind() + " using " + s.index() + " on library_nodes with " + s.cond() + ": library_nodes is read by library_nodes_pkey "
+                            + "(node_id), library_nodes_ltree_path_key (ltree_path), or library_nodes_path_gist with <@ in its cond");
                 }
                 continue;
             }
@@ -732,7 +743,8 @@ class LeakageV7TimingTest {
      * <li>A. no Seq Scan of a watched table (shelf_matches, library_nodes, shelf_members, shelf_volume_index), no hashed SubPlan over one, no
      * Hash whose hashed side scans one, in either world;</li>
      * <li>B. every Index Scan, Index Only Scan and Bitmap Index Scan of a watched table names an allowed index with every listed column in its
-     * Index Cond ({@link #KEYED}; library_nodes by node_id or ltree_path), in either world;</li>
+     * Index Cond ({@link #KEYED}; library_nodes through library_nodes_pkey by node_id, library_nodes_ltree_path_key by ltree_path, or
+     * library_nodes_path_gist with {@code <@} in its cond), in either world;</li>
      * <li>C. the reads, as (table, index, columns in the Index Cond), are the same set in both worlds, whatever node kinds carry them;</li>
      * <li>D. rows read from each watched table, loops × (rows + removed by filter + removed by index recheck), exceed world 0's in world 1 by
      * no more than the stated residuals ({@link #residual}).</li>

@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.ash.suci.app.leakage.MachineShared;
+import com.ash.suci.app.leakage.V7Timing;
 import com.ash.suci.app.security.SubtreeScope;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.directory.NodeType;
@@ -16,7 +18,6 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,8 +31,8 @@ import org.junit.jupiter.api.Test;
  * Leakage v5 by route (S11 search speed, R2 routes): two worlds identical in the reader's scope, differing only in hidden plants, must give the
  * same, non-empty passages in the same order on every route a carved reader can reach (the cover, words "scope", words "gin" (S12 GIN-first,
  * whose index scan reads the hidden plants' entries but not their rows), meaning "exact"), and the
- * medians of their times must not move by more than {@link #MAX_SHIFT_MILLIS} or {@link #MAX_SHIFT_SHARE} of the median, whichever is more
- * (K-S D and its self-control printed beside). The index routes (words "stop", meaning "unfiltered") run only for a reader of every Library
+ * time of each is judged by {@link V7Timing#judge} (the order-balanced paired shift within max(0.5 ms, 2%); FINDING fails, SHARED never
+ * passes, gate mode decides). The index routes (words "stop", meaning "unfiltered") run only for a reader of every Library
  * whole, for whom nothing is hidden, and a test proves a carved reader never reaches them. Every probe runs under {@link PlanGuard}, and a
  * further test reads each statement's plan. The plants, all in the second world at once:
  * <ol>
@@ -51,8 +52,6 @@ class SearchRoutesLeakageTest {
 
     static final String MODEL = "multilingual-e5-small";
     static final int DIM = 384, VISIBLE = 40, PER_DOC = 5, DUPLICATES = 5_000, DENIED_FEW = 10, DENIED_MANY = 10_000;
-    static final int SAMPLES = 400, WARM_UP = 20;
-    static final double MAX_D = 0.1;
     static final String OPEN = "ou=Open,o=Bank", DEN = "ou=Den," + OPEN, PUB = "ou=Pub," + OPEN, VAULT = "ou=Vault,ou=Shut,o=Bank";
 
     /** The two worlds: [0] as built, [1] a copy of it with the plants in. */
@@ -207,11 +206,15 @@ class SearchRoutesLeakageTest {
     // ---------------------------------------------------------------------------------------------------------------------- the worlds
 
     /** Puts the plants into a world, then vacuums it. */
+    /** The hidden INCLUDE rows the plants add to the Shelf (the denied Stack, the Vault): each read once, its node once (rule D's residual). */
+    static final int SHELF_HIDDEN_INCLUDE_ROWS = 2;
+
     static void plant(SearchDb world) throws SQLException {
         try (Connection c = world.ds.getConnection()) {
             c.setAutoCommit(true);
             {
-                // the Shelf's hidden members: the denied Stack (with the many documents planted below) and the Vault (with the duplicates)
+                // the Shelf's hidden members: the denied Stack (with the many documents planted below) and the Vault (with the duplicates);
+                // SHELF_HIDDEN_INCLUDE_ROWS is their count, rule D's residual
                 member(c, DEN);
                 member(c, VAULT);
                 for (long chunk : new long[] {hiddenChunk, otherChunk}) {
@@ -275,35 +278,6 @@ class SearchRoutesLeakageTest {
     record Probe(String name, Lane lane) {
     }
 
-    /**
-     * The gate on the medians' shift between the worlds: under this, or under {@link #MAX_SHIFT_SHARE} of the median when that is more. At test
-     * scale (times of a millisecond or two, a shared machine) two samples of one world differ by K-S D 0.15 to 0.45, so D is printed with the
-     * self-control beside it rather than held to 0.1; the bench reads D at 1M where its self-control allows.
-     */
-    static final double MAX_SHIFT_MILLIS = 0.5, MAX_SHIFT_SHARE = 0.02;
-
-    /**
-     * The order-balanced paired shift (second world less first, µs as the times): each sample's two worlds ran back to back, the first world
-     * first in even samples and second in odd ones; the median difference of each half, averaged, so the order effect cancels.
-     */
-    static double paired(double[][] t) {
-        int n = t[0].length;
-        double[] firstFirst = new double[(n + 1) / 2], secondFirst = new double[n / 2];
-        for (int i = 0; i < n; i++) {
-            (i % 2 == 0 ? firstFirst : secondFirst)[i / 2] = t[1][i] - t[0][i];
-        }
-        return (median(firstFirst) + median(secondFirst)) / 2;
-    }
-
-    /** The self-control: K-S D of one world's even samples against its odd ones. */
-    static double noise(double[] t) {
-        List<Double> a = new ArrayList<>(), b = new ArrayList<>();
-        for (int i = 0; i < t.length; i++) {
-            (i % 2 == 0 ? a : b).add(t[i]);
-        }
-        return LeakageV5ServerTest.ksD(a.stream().mapToDouble(x -> x).toArray(), b.stream().mapToDouble(x -> x).toArray());
-    }
-
     static final Map<String, Set<String>> TERMS = Map.of("en", Set.of("word"), Analyzer.OTHER, Set.of("word"));
 
     static List<Long> words(Connection c, KeywordSearch.Scope scope, WordsLane.Route route) throws SQLException {
@@ -354,51 +328,6 @@ class SearchRoutesLeakageTest {
     }
 
     /**
-     * The padded lane ends at its start plus a whole number of steps ({@link Pad}), and the scheduler's wake-up after it, which no data
-     * changes: so what its time can tell is that number, and that is what is compared.
-     */
-    static double steps(double nanos) {
-        return Math.floor(nanos / (Pad.STEP_MILLIS * 1e6)) + 1;
-    }
-
-    /** Per probe: its answer in the first world, what differed, and its times in each world. */
-    static final class Seen {
-        List<Long> first;
-        final List<String> differences = new ArrayList<>();
-        final double[][] times = new double[2][SAMPLES];
-    }
-
-    /**
-     * The two worlds sampled interleaved: each probe runs in one world then at once in the other, the first world alternating, so whatever
-     * else loads the machine falls on both alike.
-     */
-    static Map<String, Seen> measure() throws Exception {
-        Map<String, Seen> seen = new LinkedHashMap<>();
-        for (Probe p : PROBES) {
-            seen.put(p.name(), new Seen());
-            seen.get(p.name()).first = run(0, p.lane());
-        }
-        for (int i = -WARM_UP; i < SAMPLES; i++) {
-            for (Probe p : PROBES) {
-                for (int k = 0; k < 2; k++) {
-                    int world = (Math.floorMod(i, 2) + k) % 2;
-                    long t0 = System.nanoTime();
-                    List<Long> got = run(world, p.lane());
-                    long t = System.nanoTime() - t0;
-                    Seen s = seen.get(p.name());
-                    if (i >= 0) {
-                        s.times[world][i] = t;
-                        if (!got.equals(s.first) && s.differences.size() < 3) {
-                            s.differences.add("world " + world + ": " + got.subList(0, Math.min(5, got.size())) + " against " + s.first.subList(0, Math.min(5, s.first.size())));
-                        }
-                    }
-                }
-            }
-        }
-        return seen;
-    }
-
-    /**
      * A carved reader never reaches an index route: neither by planning (a denial, one Library of several, a Stack, every Library less a
      * denial) nor when one is asked for; only a reader of every Library whole does.
      */
@@ -440,34 +369,113 @@ class SearchRoutesLeakageTest {
         }
     }
 
+    /** One world's answer to a probe, for {@link V7Timing#judge}'s sides. */
+    static Object answer(int world, Probe p) {
+        try {
+            return run(world, p.lane());
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Each route judged by {@link V7Timing#judge} (the order-balanced paired shift within max(0.5 ms, 2%), measured again while undecided): a
+     * FINDING fails, an undecided (SHARED) route aborts as {@link MachineShared} and never passes, and gate mode (load at most 3) decides. Every
+     * sample's answer must equal its side's first, and the two worlds must give one answer with no hidden passage in it.
+     */
     @Test
     void hiddenPlantsChangeNeitherTheAnswerNorTheTimeOfAnyRoute() throws Exception {
-        Map<String, Seen> seen = measure();
         List<String> findings = new ArrayList<>();
+        List<V7Timing.Result> shared = new ArrayList<>();
         for (Probe p : PROBES) {
-            Seen s = seen.get(p.name());
-            assertFalse(s.first.isEmpty());
-            assertFalse(s.first.contains(hiddenChunk) || s.first.contains(otherChunk), p.name() + " shows no hidden passage: " + s.first);
-            if (!s.differences.isEmpty()) {
-                findings.add(p.name() + " answers differ: " + s.differences);
+            LeakageV7TimingTest.Side x = new LeakageV7TimingTest.Side(() -> answer(0, p)), y = new LeakageV7TimingTest.Side(() -> answer(1, p));
+            V7Timing.Result r = V7Timing.judge(p.name(), x::run, y::run);
+            System.out.println("Search routes timing " + r);
+            @SuppressWarnings("unchecked")
+            List<Long> first = (List<Long>) x.first, second = (List<Long>) y.first;
+            assertFalse(first.isEmpty(), p.name());
+            assertFalse(first.contains(hiddenChunk) || first.contains(otherChunk), p.name() + " shows no hidden passage: " + first);
+            assertFalse(second.contains(hiddenChunk) || second.contains(otherChunk), p.name() + " shows no hidden passage: " + second);
+            if (!x.differences.isEmpty() || !y.differences.isEmpty() || !first.equals(second)) {
+                findings.add(p.name() + " answers differ: " + x.differences + " " + y.differences + (first.equals(second) ? "" : " " + second + " against " + first));
             }
-            double raw = LeakageV5ServerTest.ksD(s.times[0], s.times[1]);
-            double d = LeakageV5ServerTest.ksD(Arrays.stream(s.times[0]).map(SearchRoutesLeakageTest::steps).toArray(),
-                    Arrays.stream(s.times[1]).map(SearchRoutesLeakageTest::steps).toArray());
-            double same = noise(s.times[0]);
-            double shift = Math.abs(median(s.times[1]) - median(s.times[0])) / 1e3, paired = paired(s.times) / 1e3;
-            double gate = Math.max(MAX_SHIFT_MILLIS, MAX_SHIFT_SHARE * median(s.times[0]) / 1e3);
-            String summary = "K-S " + p.name() + ": n = " + SAMPLES
-                    + " a world, unpadded D = " + Math.round(raw * 1000) / 1000.0 + ", padded D = " + Math.round(d * 1000) / 1000.0 + ", medians "
-                    + median(s.times[0]) + " µs and " + median(s.times[1]) + " µs (median shift " + Math.round(shift * 100) / 100.0 + " ms, paired shift " + Math.round(paired * 100) / 100.0 + " ms, gate "
-                    + Math.round(gate * 100) / 100.0 + " ms); self-control (the first world's alternate samples) D = " + Math.round(same * 1000) / 1000.0;
-            System.out.println(summary);
-            if (Math.abs(paired) > gate) {                             // Fable: the order-balanced paired shift, two-sided
-                findings.add(summary);
+            switch (r.verdict()) {
+                case CLEAN -> {
+                }
+                case FINDING -> findings.add("the time follows hidden data: " + r);
+                case SHARED -> shared.add(r);
+            }
+        }
+        assertEquals(List.of(), findings);
+        if (!shared.isEmpty()) {
+            if (V7Timing.gate()) {
+                throw new AssertionError("Gate mode allows no undecided route: " + shared);
+            }
+            throw new MachineShared("The machine was too loaded to judge " + shared.size() + " route(s): repeat the run on a quieter machine " + shared);
+        }
+    }
+
+    /**
+     * The Shelf's membership statement (as {@code ShelfScopes.volumes} runs it, under its plan guard) in both worlds, under leakage v7's rules
+     * A to D ({@link LeakageV7TimingTest#theMembersQueryReadsByKeyFromTheReadersSideInBothWorlds}): no whole read of a watched table, every
+     * read keyed from the reader's side, the same reads in both worlds, and rows read in the second world within {@link #SHELF_HIDDEN_INCLUDE_ROWS}.
+     */
+    @Test
+    void theShelfReadsByKeyFromTheReadersSideInBothWorlds() throws Exception {
+        List<String> findings = new ArrayList<>();
+        List<List<String>> plans = new ArrayList<>();
+        for (int w = 0; w < 2; w++) {
+            try (Connection c = worlds[w].ds.getConnection()) {
+                c.setAutoCommit(false);
+                SearchDb.run(c, "SET LOCAL search_path = suci, public");
+                for (String g : SHELF_GUARD) {
+                    SearchDb.run(c, g);
+                }
+                java.time.Instant now = java.time.Instant.now();
+                String documents = com.ash.suci.shelves.MembershipSql.documents(new com.ash.suci.shelves.MembershipSql.Target(SHELF, null, "STATIC"),
+                        VERA_READS, com.ash.suci.shelves.NodeScope.NONE, now, now);
+                List<String> plan = new ArrayList<>();
+                for (int i = 0; i <= 20; i++) {                                  // warm, then the plan of the 21st
+                    plan.clear();
+                    try (var st = c.createStatement(); var rs = st.executeQuery("EXPLAIN (ANALYZE, BUFFERS) " + documents)) {
+                        while (rs.next()) {
+                            plan.add(rs.getString(1));
+                        }
+                    }
+                }
+                c.rollback();
+                plans.add(plan);
+                System.out.println("Search routes shelf plan, world " + w + ":\n" + String.join("\n", plan));
+            }
+        }
+        List<LeakageV7TimingTest.Scan> s0 = LeakageV7TimingTest.scans(plans.get(0)), s1 = LeakageV7TimingTest.scans(plans.get(1));
+        for (int w = 0; w < 2; w++) {
+            for (String r : LeakageV7TimingTest.wholeReads(plans.get(w))) {
+                findings.add("world " + w + " (A): " + r);
+            }
+            for (String r : LeakageV7TimingTest.unkeyedReads(w == 0 ? s0 : s1)) {
+                findings.add("world " + w + " (B): " + r);
+            }
+        }
+        if (!LeakageV7TimingTest.reads(s0).equals(LeakageV7TimingTest.reads(s1))) {
+            findings.add("(C): the reads change with the plants: " + LeakageV7TimingTest.reads(s0) + " against " + LeakageV7TimingTest.reads(s1));
+        }
+        Map<String, Double> r0 = LeakageV7TimingTest.rowsRead(s0), r1 = LeakageV7TimingTest.rowsRead(s1);
+        Map<String, Long> allowed = Map.of("shelf_members", (long) SHELF_HIDDEN_INCLUDE_ROWS, "library_nodes", (long) SHELF_HIDDEN_INCLUDE_ROWS);
+        System.out.println("Search routes shelf rows read: world 0 " + r0 + ", world 1 " + r1);
+        for (String table : r1.keySet()) {
+            double before = r0.getOrDefault(table, 0.0), after = r1.get(table);
+            if (after - before > allowed.getOrDefault(table, 0L)) {
+                findings.add("(D): " + table + " rows read " + after + " in world 1 against " + before + " in world 0, residual " + allowed.getOrDefault(table, 0L));
             }
         }
         assertEquals(List.of(), findings);
     }
+
+    /** {@code ShelfScopes}' plan guard, one statement each, as the membership statement runs under it. */
+    static final List<String> SHELF_GUARD = List.of("SET LOCAL plan_cache_mode = force_custom_plan", "SET LOCAL enable_seqscan = off",
+            "SET LOCAL enable_hashjoin = off", "SET LOCAL enable_mergejoin = off", "SET LOCAL enable_material = off",
+            "SET LOCAL max_parallel_workers_per_gather = 0");
 
     /**
      * The plan guard holds (§7): with the plants in, no statement of any probe, the cover's and the counts' included, reads {@code chunk_index},
@@ -573,11 +581,5 @@ class SearchRoutesLeakageTest {
                 throw e.getCause();
             }
         }
-    }
-
-    static long median(double[] t) {
-        double[] s = t.clone();
-        Arrays.sort(s);
-        return Math.round(s[s.length / 2] / 1e3);
     }
 }
