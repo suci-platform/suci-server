@@ -23,6 +23,8 @@
     <!-- the SPARQL graph plugin (S12): built here, assembled into suci-graph-sparql/target/plugins/sparql/, never on the server class path -->
     <module>suci-graph-sparql</module>
     <module>suci-ml-client</module>
+    <!-- the one place that opens a connection off the host (S15): before suci-embed and suci-llm, whose hosted adapters use it -->
+    <module>suci-hosted</module>
     <module>suci-embed</module>
     <module>suci-llm</module>
     <!-- the bundled language model (S13): after suci-llm and suci-embed, which it uses -->

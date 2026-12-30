@@ -32,6 +32,10 @@ public final class Epochs {
     public static final String MODELS = "models";
     /** A Shelf, its versions, its static members or its shares changed (Sprint 13): who sees which Shelf, and what it selects. */
     public static final String SHELVES = "shelves";
+    /** An embedding model was added or changed, or the model in use switched (S15): each node's embedders and the model its queries use. */
+    public static final String EMBED_MODEL = "embed-model";
+    /** An embedding policy changed (S15): how far each subtree's passages may travel to be embedded. */
+    public static final String EMBED_POLICY = "embed-policy";
 
     /** The statements a trigger follows. */
     public enum Event {
@@ -74,7 +78,8 @@ public final class Epochs {
     static {
         Map<String, Watch> w = new LinkedHashMap<>();
         for (String t : List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "domain_kgs", "domain_routes",
-                "llm_policies", "ontology_bindings", "model_cards", "shelves", "shelf_versions", "shelf_members", "shelf_shares")) {
+                "llm_policies", "ontology_bindings", "model_cards", "shelves", "shelf_versions", "shelf_members", "shelf_shares", "embed_models",
+                "embed_model_in_use", "embed_policies")) {
             w.put(t, new Watch(ALL, List.of()));
         }
         w.put("access_keys", new Watch(ALL, List.of("principal_id", "expires_at", "revoked_at", "revoked_by")));
@@ -94,6 +99,8 @@ public final class Epochs {
         d.put(KG_ROUTES, set(List.of("domain_kgs", "domain_routes")));
         d.put(MODELS, set(List.of("model_cards")));
         d.put(SHELVES, set(List.of("shelves", "shelf_versions", "shelf_members", "shelf_shares")));
+        d.put(EMBED_MODEL, set(List.of("embed_models", "embed_model_in_use")));
+        d.put(EMBED_POLICY, set(List.of("embed_policies")));
         DEPENDS_ON = Collections.unmodifiableMap(d);
     }
 

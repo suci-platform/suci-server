@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
@@ -38,9 +39,15 @@ public final class OnnxEmbedder implements Embedder {
     public static final String POOLING = "e5-mean-fp16/1";
     public static final String GRAPH_OPTIMIZATION = "ORT_ENABLE_EXTENDED";
     public static final int MAX_TOKENS = 512;
+    /** The most texts one call takes: each runs on its own, so this only bounds a call's time (the embed job's largest batch). */
+    public static final int MAX_BATCH = 256;
+    private static final Info INFO = new Info(PATH, "local", MAX_BATCH, false);
     private static final String OUTPUT = "last_hidden_state";
 
-    /** The model the database names and the SHA-256 of its {@code model.onnx} ({@code embed_models}). */
+    /**
+     * Which model file to load: the model the database names and the SHA-256 of its {@code model.onnx} ({@code embed_models}). Not
+     * {@link Embedder.Pin}, which each call names and which is checked against what was loaded.
+     */
     public record Pin(String model, String sha256) {
     }
 
@@ -127,7 +134,7 @@ public final class OnnxEmbedder implements Embedder {
                 session.close();
                 throw new ModelPieces.Failure("the model does not have the inputs and output of multilingual-e5-small");
             }
-            Facts facts = new Facts(PATH, pin.sha256(), ready.tokenizerSha256(), env.getVersion(), GRAPH_OPTIMIZATION, 1, POOLING, cpuIsa());
+            Facts facts = facts(pin.sha256(), ready.tokenizerSha256(), env.getVersion(), cpuIsa());
             if (closed) {
                 session.close();
                 return;
@@ -152,6 +159,18 @@ public final class OnnxEmbedder implements Embedder {
         } catch (RuntimeException e) {
             fail(outcome, pin, "loading stopped (" + e.getClass().getSimpleName() + ")", e);
         }
+    }
+
+    /** What the vectors depend on besides the model file: the tokenizer, the runtime, the session options, the pooling and the CPU. */
+    static Facts facts(String modelSha256, String tokenizerSha256, String onnxruntime, String cpuIsa) {
+        Map<String, String> runtime = new TreeMap<>();
+        runtime.put("tokenizerSha256", tokenizerSha256);
+        runtime.put("onnxruntime", onnxruntime);
+        runtime.put("graphOptimization", GRAPH_OPTIMIZATION);
+        runtime.put("intraOpThreads", "1");
+        runtime.put("pooling", POOLING);
+        runtime.put("cpuIsa", cpuIsa);
+        return new Facts(PATH, modelSha256, runtime);
     }
 
     private static OrtEnvironment environment() {
@@ -182,12 +201,22 @@ public final class OnnxEmbedder implements Embedder {
     }
 
     @Override
+    public Info info() {
+        return INFO;
+    }
+
+    @Override
+    public Answer embed(List<Text> texts, Kind kind, Embedder.Pin pin) {
+        return embed(texts, kind, pin.sha256(), pin.dimensions());
+    }
+
+    /** {@link #embed(List, Kind, Embedder.Pin)} by the file's hash and size alone, for tools and the parity test. */
     public Answer embed(List<Text> texts, Kind kind, String modelSha256, int dimensions) {
         Loaded l = loaded.get();
         if (l == null) {
             throw new Unavailable(failure != null ? failure : closed ? "The in-server embedder is closed." : "The embedding model is still loading.");
         }
-        if (!l.facts().modelSha256().equals(modelSha256)) {
+        if (!l.facts().sha256().equals(modelSha256)) {
             throw new Refused("the in-server embedder runs a model that is not the pinned one");
         }
         if (l.dimensions() != dimensions) {
@@ -212,7 +241,7 @@ public final class OnnxEmbedder implements Embedder {
         }
         List<float[]> vectors = vs.stream().map(Vec::values).toList();
         Embedder.check(vectors, texts.size(), dimensions, "the in-server embedder");
-        return new Answer(vectors, (int) vs.stream().filter(Vec::truncated).count(), l.facts());
+        return new Answer(vectors, (int) vs.stream().filter(Vec::truncated).count(), 0, l.facts());
     }
 
     private record Vec(float[] values, boolean truncated) {

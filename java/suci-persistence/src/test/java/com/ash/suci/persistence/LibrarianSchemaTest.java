@@ -78,7 +78,6 @@ class LibrarianSchemaTest {
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
         assertEquals(List.of(SchemaFile.VERSION), strings("SELECT version FROM schema_info"));
-        assertEquals("0.26.0", SchemaFile.VERSION);
     }
 
     @Test

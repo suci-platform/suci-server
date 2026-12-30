@@ -62,7 +62,7 @@ public class EmbedConfiguration {
         return switch (s.mode()) {
             case WORKER -> {
                 status.ready(Map.of("endpoint", s.endpoint()));
-                yield new WorkerEmbedder(client.getObject());
+                yield new WorkerEmbedder(client.getObject(), s.remote());
             }
             case OFF -> {
                 status.off();
@@ -81,9 +81,10 @@ public class EmbedConfiguration {
                         LOG.info("Embeddings: the model {} was loaded in this server from {} ({}, {} ms; {} query and {} passage threads)", r.model().getParent()
                                 .getParent().getFileName(), r.model(), r.joined() ? "joined from its pieces" : "the joined file of an earlier start", millis,
                                 s.queryThreads(), s.passageThreads());
-                        status.ready(Map.of("model", r.model().getParent().getParent().getFileName().toString(), "modelSha256", f.modelSha256(),
-                                "onnxruntime", f.onnxruntime(), "queryThreads", s.queryThreads(), "passageThreads", s.passageThreads()));
-                        record(audit, principal, r.model().getParent().getParent().getFileName() + " " + f.modelSha256(), "ALLOWED");
+                        status.ready(Map.of("model", r.model().getParent().getParent().getFileName().toString(), "modelSha256", f.sha256(),
+                                "onnxruntime", f.runtime().getOrDefault("onnxruntime", ""), "queryThreads", s.queryThreads(), "passageThreads",
+                                s.passageThreads()));
+                        record(audit, principal, r.model().getParent().getParent().getFileName() + " " + f.sha256(), "ALLOWED");
                     }
 
                     @Override

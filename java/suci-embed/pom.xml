@@ -5,12 +5,14 @@
   <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
   <artifactId>suci-embed</artifactId>
   <name>Sūci Server: embedder</name>
-  <description>The in-server embedder (S11): multilingual-e5-small on ONNX Runtime, a pure-Java tokenizer, and the checked-in model pieces it joins and verifies. No Spring, no JDBC.</description>
+  <description>The Embedder seam (S11; S15: hosted too) and the in-server embedder: multilingual-e5-small on ONNX Runtime, a pure-Java tokenizer, and the checked-in model pieces it joins and verifies. No Spring, no JDBC.</description>
   <dependencies>
     <!-- CPU provider only; MIT; one JNI library per OS and CPU inside the jar (linux-x64, linux-aarch64, osx-aarch64, win-x64) -->
     <dependency><groupId>com.microsoft.onnxruntime</groupId><artifactId>onnxruntime</artifactId></dependency>
     <!-- pieces.json and tokenizer.json -->
     <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.21.4</version></dependency>
+    <!-- S15: the hosted embedder reaches its endpoint only through HostedHttp; residency classes -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-hosted</artifactId><version>${project.version}</version></dependency>
   </dependencies>
   <build>
     <resources>

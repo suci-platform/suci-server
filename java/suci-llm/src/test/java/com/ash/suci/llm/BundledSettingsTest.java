@@ -48,7 +48,10 @@ class BundledSettingsTest {
     void anOpenAiProviderStillNeedsItsUrlAndAnUnknownKindIsRefused() {
         assertEquals("llm.provider.x.base-url is an http or https URL", assertThrows(IllegalArgumentException.class,
                 () -> settings(Map.of("suci.llm.providers", "x", "suci.llm.provider.x.model", "m"))).getMessage());
-        assertEquals("llm.provider.x.kind is openai, bundled or stub", assertThrows(IllegalArgumentException.class,
-                () -> settings(Map.of("suci.llm.providers", "x", "suci.llm.provider.x.kind", "anthropic", "suci.llm.provider.x.model", "m"))).getMessage());
+        assertEquals("llm.provider.x.kind is openai, anthropic, bundled or stub", assertThrows(IllegalArgumentException.class,
+                () -> settings(Map.of("suci.llm.providers", "x", "suci.llm.provider.x.kind", "cohere", "suci.llm.provider.x.model", "m"))).getMessage());
+        assertEquals("llm.provider.x.base-url is an http or https URL", assertThrows(IllegalArgumentException.class,
+                () -> settings(Map.of("suci.llm.providers", "x", "suci.llm.provider.x.kind", "anthropic", "suci.llm.provider.x.model", "m"))).getMessage(),
+                "the anthropic kind (S15) needs its URL as openai does");
     }
 }

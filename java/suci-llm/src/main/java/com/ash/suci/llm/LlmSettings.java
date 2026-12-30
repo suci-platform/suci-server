@@ -2,6 +2,7 @@
 package com.ash.suci.llm;
 
 import com.ash.suci.llm.LlmGateway.Residency;
+import com.ash.suci.llm.spi.ProviderInfo;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -17,7 +18,7 @@ import java.util.function.Function;
  * <pre>
  * llm.providers: local-vllm,bank-azure                 # ',' between names, in order of preference; none or empty: Tier 3 off
  *                                                      # (unset: bundled, when this node has the bundled model and its runtime)
- * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI), bundled or stub (tests only)
+ * llm.provider.local-vllm.kind: openai                 # openai (vLLM, llama.cpp server, Ollama, Azure OpenAI), anthropic (S15), bundled or stub (tests only)
  * llm.provider.local-vllm.residency: local             # local, bank-cloud or external
  * llm.provider.local-vllm.base-url: http://127.0.0.1:8000/v1
  * llm.provider.local-vllm.path: /chat/completions      # Azure: /openai/deployments/&lt;name&gt;/chat/completions?api-version=...
@@ -60,8 +61,9 @@ public record LlmSettings(List<Provider> providers, Duration connectTimeout, Dur
             String currency) {
         public Provider {
             require(name.matches("[a-z0-9][a-z0-9-]{0,62}"), "a provider name is lower-case letters, digits and '-': " + name);
-            require(kind.equals("openai") || kind.equals(BUNDLED) || kind.equals("stub"), "llm.provider." + name + ".kind is openai, bundled or stub");
-            require(!kind.equals("openai") || baseUrl != null && baseUrl.matches("https?://.+"),
+            require(kind.equals(ProviderInfo.OPENAI) || kind.equals(ProviderInfo.ANTHROPIC) || kind.equals(BUNDLED) || kind.equals(ProviderInfo.STUB),
+                    "llm.provider." + name + ".kind is openai, anthropic, bundled or stub");
+            require(!(kind.equals(ProviderInfo.OPENAI) || kind.equals(ProviderInfo.ANTHROPIC)) || baseUrl != null && baseUrl.matches("https?://.+"),
                     "llm.provider." + name + ".base-url is an http or https URL");
             require(!kind.equals(BUNDLED) || residency == Residency.LOCAL, "llm.provider." + name + " is the bundled model, which is always local");
             require(model != null && !model.isBlank(), "llm.provider." + name + ".model is required");

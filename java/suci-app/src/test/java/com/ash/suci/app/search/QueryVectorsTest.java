@@ -23,13 +23,18 @@ class QueryVectorsTest {
         Kind kind;
 
         @Override
-        public Answer embed(List<Text> texts, Kind kind, String modelSha256, int dimensions) {
+        public Answer embed(List<Text> texts, Kind kind, Pin pin) {
             calls.incrementAndGet();
             this.kind = kind;
             if (down) {
                 throw new Unavailable("The embedding model is still loading.");
             }
-            return new Answer(List.of(new float[] {0.6f, 0.0f, 0.8f}), 0, new Facts("in-server", modelSha256, "", "", "", 1, "", ""));
+            return new Answer(List.of(new float[] {0.6f, 0.0f, 0.8f}), 0, 0, new Facts("in-server", pin.sha256(), java.util.Map.of()));
+        }
+
+        @Override
+        public Info info() {
+            return new Info("in-server", "local", 1, false);
         }
 
         @Override

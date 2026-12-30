@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.26.0');
+INSERT INTO schema_info (version) VALUES ('0.27.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -343,7 +343,8 @@ CREATE TRIGGER role_assignments_scim_alone BEFORE INSERT OR UPDATE ON role_assig
 CREATE TABLE admin_changes (
   change_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   kind              TEXT NOT NULL,                    -- role.assign, acl.change, key.shred, ...; S12: model.card.approve, model.card.retire, feed.webhook.create;
-                                                      -- S13: shelf.share, shelf.rehome, shelf.publish
+                                                      -- S13: shelf.share, shelf.rehome, shelf.publish; S15: search.model.add,
+                                                      -- search.model.set, embed.policy.set (proposed with llm.manage, as llm.policy.set)
   payload           JSONB NOT NULL,
   proposed_by       TEXT NOT NULL REFERENCES principals(principal_id),
   proposed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -973,7 +974,8 @@ DO $$ BEGIN
 END $$;
 
 -- A passage's vector in the model readers search with (Sprint 11), copied from chunk_vectors by the refresh; both null until the embed job has run.
-ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec(384),
+-- (S15) halfvec with no size: the size is the model's (embed_models.dimensions), and each model's HNSW index casts to it (embed_model_index).
+ALTER TABLE chunk_index ADD COLUMN model_id TEXT, ADD COLUMN embedding halfvec,
   ADD CONSTRAINT chunk_index_vector_with_its_model CHECK ((model_id IS NULL) = (embedding IS NULL));
 
 -- One row for each document: the lock that makes its refreshes take turns, when the clock next changes what readers see of it, and how many
@@ -1116,10 +1118,11 @@ CREATE TABLE lex_stats_used (
 -- Model cards (Sprint 12, F-AI-04): one row per (model, version), never deleted. What a model is for and not for, its limits, its training
 -- data, its risk tier, its owner, how it is monitored and who oversees it (SR 11-7, OSFI E-23, EU AI Act). lock_entry is the model's models.lock
 -- v2 entry as it stood, and model_sha256 the hash a gate compares with what runs (the model file's SHA-256, a GGUF's, or for Tier 1 the rule
--- pack's; null for a hosted model, which has no files). card is the canonical JSON of the whole card and card_sha256 its SHA-256: an approval
--- names that hash. A card's content never changes; only its state moves, DRAFT -> PROPOSED -> APPROVED -> RETIRED (a draft or proposed card
--- may also be retired), each step once, with who and when. Approving and retiring are maker-checker kinds (model.card.approve,
--- model.card.retire) and need a passing exam run on the same card_sha256 (exam_runs).
+-- pack's; null for a hosted language model, which has no files; S15: for a hosted embedding model, models.lock v2 runtime{provider, model} with
+-- no files, its identity's SHA-256, which is embed_models.sha256, so the one gate serves both kinds). card is the canonical JSON of the whole
+-- card and card_sha256 its SHA-256: an approval names that hash. A card's content never changes; only its state moves, DRAFT -> PROPOSED ->
+-- APPROVED -> RETIRED (a draft or proposed card may also be retired), each step once, with who and when. Approving and retiring are
+-- maker-checker kinds (model.card.approve, model.card.retire) and need a passing exam run on the same card_sha256 (exam_runs).
 CREATE TABLE model_cards (
   model_card_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   model             TEXT NOT NULL,                      -- the entry's name in models.lock
@@ -1199,57 +1202,146 @@ BEGIN
 END $$;
 CREATE TRIGGER model_cards_only_move BEFORE UPDATE OR DELETE ON model_cards FOR EACH ROW EXECUTE FUNCTION model_cards_only_move();
 
+-- The embedding models (Sprint 11; S15: hosted too). kind file: a model file this server or the worker loads, pinned by the file's SHA-256.
+-- kind hosted: a model reached at an HTTP endpoint (launch settings suci.search.embed.hosted.*), with no file: identity is its canonical
+-- JSON (sorted keys, UTF-8: protocol, family, model, revision, dimensions, prefixes, normalising, rounding; never the endpoint, so moving a
+-- gateway does not force a re-embed) and sha256 that document's SHA-256. canary holds the vectors of eight fixed public sentences, taken when
+-- a hosted model is proposed and shown to the checker: a name can hide a changed model, so the embedder repeats them and stops when they
+-- drift. A row is added by search.model.add (change_id), never changed in what it pins, and never deleted while a vector names it.
 CREATE TABLE embed_models (
-  model_id       TEXT PRIMARY KEY,
-  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- of the model file the worker loads
-  dimensions     INT NOT NULL CHECK (dimensions BETWEEN 1 AND 4000),
+  model_id       TEXT PRIMARY KEY CHECK (model_id ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'),   -- written into search statements as a literal
+  kind           TEXT NOT NULL DEFAULT 'file' CHECK (kind IN ('file','hosted')),
+  sha256         TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),   -- the file's hash (file) or the identity's (hosted)
+  identity       JSONB,
+  canary         JSONB,
+  dimensions     INT NOT NULL CHECK (dimensions BETWEEN 128 AND 2000),
   licence        TEXT NOT NULL,
   added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   added_by       TEXT NOT NULL,
-  model_card_id  UUID REFERENCES model_cards(model_card_id));   -- Sprint 12: the APPROVED card the model embeds under in production
+  change_id      UUID REFERENCES admin_changes(change_id),         -- S15: the search.model.add that added it (none for the seeded model)
+  model_card_id  UUID REFERENCES model_cards(model_card_id),       -- Sprint 12: the APPROVED card the model embeds under in production
+  CONSTRAINT embed_models_hosted_identity CHECK ((kind = 'hosted') = (identity IS NOT NULL)),
+  CONSTRAINT embed_models_identity_shape CHECK (identity IS NULL OR (jsonb_typeof(identity) = 'object' AND identity ->> 'kind' = 'hosted'
+                                                AND identity -> 'dimensions' = to_jsonb(dimensions))),
+  CONSTRAINT embed_models_hosted_canary CHECK (kind = 'file' OR canary IS NOT NULL),
+  CONSTRAINT embed_models_canary_shape CHECK (canary IS NULL OR CASE WHEN jsonb_typeof(canary) = 'array' THEN jsonb_array_length(canary) = 8
+                                              ELSE FALSE END));
+-- one row for one model: the same file or identity under two names would make two sets of vectors that mean the same
+CREATE UNIQUE INDEX embed_models_sha ON embed_models (sha256);
 -- The model the owner approved for Release 1 (2026-12-21; its card and hashes are in suci-ml). The worker is asked for exactly this file.
 INSERT INTO embed_models (model_id, sha256, dimensions, licence, added_by)
   VALUES ('multilingual-e5-small', 'ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665', 384, 'MIT', 'owner');
 
--- The model passages are embedded and searched with: the one place that says so.
-CREATE FUNCTION embed_model_used() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT 'multilingual-e5-small'::text $$;
+-- The model passages are embedded and searched with, for the whole installation (one model in use, never two: distances from two models
+-- cannot be compared). S15: a row, changed only by search.model.set (change_id); the seeded model until then.
+CREATE TABLE embed_model_in_use (
+  singleton      BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+  model_id       TEXT NOT NULL REFERENCES embed_models(model_id),
+  since          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id      UUID REFERENCES admin_changes(change_id));
+INSERT INTO embed_model_in_use (model_id) VALUES ('multilingual-e5-small');
+
+-- The one place that says which model is in use. Qualified rather than SET search_path, so a call stays cheap; a statement that compares it
+-- row by row writes (SELECT embed_model_used()), which PostgreSQL then evaluates once.
+CREATE FUNCTION embed_model_used() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT model_id FROM suci.embed_model_in_use $$;
 
 -- Passages' vectors (Sprint 11), of every Edition whatever its state, so hiding an Edition and showing it again computes nothing. Written by
 -- the embed job, once, after publication. A vector is a summary of the text in the clear: it goes with its passage when the Edition is shredded
--- or search is turned off. Readers' queries use the copy in chunk_index, never this table.
+-- or search is turned off. Readers' queries use the copy in chunk_index, never this table. S15: halfvec with no size, so a re-embed with the
+-- next model writes its rows beside the old ones (the key is the passage and the model); a trigger refuses a vector whose size is not its model's.
 CREATE TABLE chunk_vectors (
   chunk_id   BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,
   model_id   TEXT NOT NULL REFERENCES embed_models(model_id),
-  embedding  halfvec(384) NOT NULL,
+  embedding  halfvec NOT NULL,
   PRIMARY KEY (chunk_id, model_id));
+CREATE FUNCTION chunk_vectors_size() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n INT;
+BEGIN
+  SELECT dimensions INTO n FROM embed_models WHERE model_id = NEW.model_id;
+  -- no such model: the foreign key refuses the row, in its own words
+  IF n IS NOT NULL AND vector_dims(NEW.embedding) <> n THEN
+    RAISE EXCEPTION 'suci: a vector of % dimensions is not one of the model %, which has %', vector_dims(NEW.embedding), NEW.model_id, n
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER chunk_vectors_size BEFORE INSERT OR UPDATE OF model_id, embedding ON chunk_vectors FOR EACH ROW EXECUTE FUNCTION chunk_vectors_size();
 
 -- Passages' vectors in one bit a dimension (Sprint 11, S11 search speed §3), for an exact search by Hamming distance over a scope's documents;
 -- the halfvec in chunk_index then re-ranks the nearest. Like chunk_index, only the passages readers see now: kept by chunk_index_vectors, and
--- gone with their passage (a shred). The key puts a document's rows together, so a scope reads its documents' rows and no others.
+-- gone with their passage (a shred). The key puts a document's rows together, so a scope reads its documents' rows and no others. S15: varbit,
+-- as many bits as the model has dimensions; varbit <~> bit needs no cast (the two are binary-coercible).
 CREATE TABLE chunk_bits (
   volume_node_id UUID NOT NULL,
   chunk_id       BIGINT NOT NULL REFERENCES catalog_chunks(chunk_id) ON DELETE CASCADE,
   model_id       TEXT NOT NULL REFERENCES embed_models(model_id),
-  bits           bit(384) NOT NULL,
+  bits           varbit NOT NULL,
   PRIMARY KEY (volume_node_id, chunk_id));
 CREATE INDEX chunk_bits_chunk ON chunk_bits (chunk_id);   -- for the cascade of a shred
 
 -- Gives the passages of one document that readers search their vectors, and their bits; takes away the bits of passages no longer there. Only
--- chunk_index_refresh calls it, holding the document's lock.
+-- chunk_index_refresh calls it, holding the document's lock. After a model switch the refresh sweeper calls it for every document: a passage
+-- whose vector in the model now in use exists takes it, and its bits follow.
 CREATE FUNCTION chunk_index_vectors(volume UUID) RETURNS VOID LANGUAGE sql SET search_path = suci AS $$
   UPDATE chunk_index i SET model_id = v.model_id, embedding = v.embedding FROM chunk_vectors v
-   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = embed_model_used() AND i.model_id IS DISTINCT FROM v.model_id;
+   WHERE i.volume_node_id = volume AND v.chunk_id = i.chunk_id AND v.model_id = (SELECT embed_model_used()) AND i.model_id IS DISTINCT FROM v.model_id;
   DELETE FROM chunk_bits b WHERE b.volume_node_id = volume
      AND NOT EXISTS (SELECT 1 FROM chunk_index i WHERE i.volume_node_id = volume AND i.chunk_id = b.chunk_id AND i.model_id = b.model_id);
   INSERT INTO chunk_bits (volume_node_id, chunk_id, model_id, bits)
-    SELECT volume, i.chunk_id, i.model_id, binary_quantize(i.embedding)::bit(384) FROM chunk_index i
+    SELECT volume, i.chunk_id, i.model_id, binary_quantize(i.embedding) FROM chunk_index i
      WHERE i.volume_node_id = volume AND i.model_id IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM chunk_bits b WHERE b.volume_node_id = volume AND b.chunk_id = i.chunk_id);
 $$;
--- One index for each model, because distances between two models' vectors mean nothing. Vectors have unit length, so the inner product ranks as
--- the cosine does. ef_construction 128 (S11 search speed §3): better recall for scopes searched through the index, for a build about twice as long.
-CREATE INDEX chunk_index_e5_small ON chunk_index USING hnsw (embedding halfvec_ip_ops) WITH (m = 16, ef_construction = 128)
-  WHERE model_id = 'multilingual-e5-small';
+
+-- One HNSW index for each model, because distances between two models' vectors mean nothing: partial, on the model's rows, over the vector cast
+-- to the model's size (pgvector indexes a sized type; a search writes the same cast on both sides so the planner matches it). Vectors have unit
+-- length, so the inner product ranks as the cosine does. ef_construction 128 (S11 search speed §3): better recall for scopes searched through the
+-- index, for a build about twice as long. embed_model_index makes it when a model is approved (search.model.add): the model has no rows yet, so
+-- the index is empty, but the build still reads chunk_index once and holds off writes meanwhile. Its name is the model's, made safe and unique.
+CREATE FUNCTION embed_model_index_name(model TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT 'chunk_index_' || left(regexp_replace(lower(model), '[^a-z0-9]+', '_', 'g'), 34) || '_' || left(md5(model), 8) $$;
+CREATE FUNCTION embed_model_index(model TEXT) RETURNS TEXT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n INT; name TEXT := embed_model_index_name(model);
+BEGIN
+  SELECT dimensions INTO n FROM embed_models WHERE model_id = model;
+  IF n IS NULL THEN
+    RAISE EXCEPTION 'suci: there is no embedding model %', model USING ERRCODE = 'no_data_found';
+  END IF;
+  EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON chunk_index USING hnsw ((embedding::halfvec(%s)) halfvec_ip_ops) WITH (m = 16, ef_construction = 128) '
+                 'WHERE model_id = %L', name, n, model);
+  RETURN name;
+END $$;
+DO $$ BEGIN PERFORM embed_model_index('multilingual-e5-small'); END $$;
+
+-- Embedding policies (S15): per subtree, how far its passages may travel to be embedded; the shape of llm_policies. The nearest policy wins; a
+-- locked one stops a wider one below it; no policy means local, so approving a hosted model sends nothing until a policy is widened. Widening
+-- is proposed and approved (embed.policy.set); narrowing applies at once and stops new sends, but keeps the vectors already made (the text has
+-- left). Whatever a policy says, a passage of an ENVELOPE or personal-data Edition goes to a local embedder only (EmbedPolicy.allows, in code).
+CREATE TABLE embed_policies (
+  policy_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  scope_path    ltree NOT NULL,
+  max_residency TEXT NOT NULL DEFAULT 'local' CHECK (max_residency IN ('local','bank-cloud','external')),
+  locked        BOOLEAN NOT NULL DEFAULT FALSE,
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL,
+  change_id     UUID REFERENCES admin_changes(change_id),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX embed_policies_scope ON embed_policies USING GIST (scope_path);
+CREATE UNIQUE INDEX embed_policies_current ON embed_policies (scope_path) WHERE tx_to IS NULL AND valid_to IS NULL;
+
+-- What embedding costs (S15): one row per day, model and kind, added to by each node (requests, texts, the provider's tokens, failures).
+-- Counts only, never text; installation-wide, so it says nothing about any one node of the Library.
+CREATE TABLE embed_usage (
+  day       DATE NOT NULL,
+  model_id  TEXT NOT NULL REFERENCES embed_models(model_id),
+  kind      TEXT NOT NULL CHECK (kind IN ('QUERY','PASSAGE')),
+  requests  BIGINT NOT NULL DEFAULT 0 CHECK (requests >= 0),
+  texts     BIGINT NOT NULL DEFAULT 0 CHECK (texts >= 0),
+  tokens    BIGINT NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+  failures  BIGINT NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  PRIMARY KEY (day, model_id, kind));
 
 -- Facts as data (Sprint 10): the serving copy of the quantities Tiers 1 to 3 found, a projection (running a tier again rebuilds its rows; Tier 3
 -- appends a new generation instead). value_text is the quantity exactly as written; value and value_hi (op between) are its number, never
@@ -2349,7 +2441,8 @@ CREATE TABLE cluster_leases (
 CREATE TABLE work_queue (
   work_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep; S13: shelf.backfill,
-                                                     -- shelf.expire, shelf.recompile, tier3.reextract; S14: librarian.expire
+                                                     -- shelf.expire, shelf.recompile, tier3.reextract; S14: librarian.expire;
+                                                     -- S15: search.reembed (a model's vectors written beside the one in use)
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),
@@ -2383,7 +2476,8 @@ CREATE TABLE idempotency_keys (
 CREATE TABLE cache_epochs (
   cache_name     TEXT PRIMARY KEY,                   -- see Epochs.java: one map of every epoch and the tables it follows
   epoch          BIGINT NOT NULL DEFAULT 1);
-INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models'), ('shelves');
+INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models'), ('shelves'),
+  ('embed-model'), ('embed-policy');
 
 -- Bumps an epoch once per transaction (a SCIM bulk change of a thousand statements updates the row once) and announces it on suci_epoch at
 -- commit. The row lock is held until the transaction ends, so changes that bump the same epoch commit one after another (LIMITS.md).
@@ -2438,7 +2532,10 @@ BEGIN
       ('shelves',             'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
       ('shelf_versions',      'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
       ('shelf_members',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
-      ('shelf_shares',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves''')) AS x(tbl, events, epochs) LOOP
+      ('shelf_shares',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
+      ('embed_models',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-model'''),
+      ('embed_model_in_use',  'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-model'''),
+      ('embed_policies',      'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-policy''')) AS x(tbl, events, epochs) LOOP
     EXECUTE format('CREATE TRIGGER %I AFTER %s ON %I FOR EACH STATEMENT EXECUTE FUNCTION epochs_bump(%s)',
                    t.tbl || '_epochs', t.events, t.tbl, t.epochs);
   END LOOP;

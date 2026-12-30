@@ -21,13 +21,18 @@ final class GatedEmbedder implements Embedder {
     }
 
     @Override
-    public Answer embed(List<Text> texts, Kind kind, String modelSha256, int dimensions) {
+    public Answer embed(List<Text> texts, Kind kind, Pin pin) {
         try {
-            gate.get().require("EMBED", modelSha256, "embedding model");
+            gate.get().require("EMBED", pin.sha256(), "embedding model");
         } catch (ModelHeld h) {
             throw new Unavailable(h.getMessage(), h);
         }
-        return delegate.embed(texts, kind, modelSha256, dimensions);
+        return delegate.embed(texts, kind, pin);
+    }
+
+    @Override
+    public Info info() {
+        return delegate.info();
     }
 
     @Override

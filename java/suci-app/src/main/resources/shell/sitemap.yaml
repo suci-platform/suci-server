@@ -32,6 +32,8 @@ menus:
       - {href: /admin/people, icon: users, label: People and groups, note: "People, groups, agents and their keys", requires: role.assign}
       - {href: /admin/roles, icon: key, label: Roles, note: "Reader, writer, curator, admin at any node", requires: role.assign}
       - {href: /admin/access, icon: shield, label: Access explorer, note: "Who can see what, and why", requires: access.explain}
+      - {href: /admin/search/models, icon: search, label: Search models, note: "The embedding model in use, and switching it", requires: llm.manage, planned: S15}
+      - {href: /admin/embed-policies, icon: shield, label: Embedding policies, note: "How far each subtree's passages may travel to be embedded", requires: llm.manage, planned: S15}
       - {href: /admin/approvals, icon: check, label: Approvals, note: Four eyes on every change, requires: [change.approve, model.approve]}
       - {href: /admin/keys, icon: key, label: Keys, note: "Key rings, policies, crypto-shredding", requires: keys.manage, planned: S16}
       - {href: /admin/audit, icon: audit, label: Audit log, note: "Privileged reads are flagged", requires: audit.read}
