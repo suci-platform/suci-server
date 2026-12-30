@@ -186,7 +186,7 @@ public class GraphQueries {
                 rule = rule.map(r -> r.narrowShelf(selector));
                 audit.shelf = shelf;
             }
-            notAsOfDomain(rule, knownAt, now, AS_OF_DOMAIN);
+            notAsOfDomain(req.graphs(), knownAt, now, AS_OF_DOMAIN);
             Map<String, Object> out = new LinkedHashMap<>();
             try (Permit p = permit(who, req.timeoutMs())) {
                 QueryLimits limits = new QueryLimits(req.limit(), Duration.ofMillis(req.timeoutMs()));
@@ -571,7 +571,7 @@ public class GraphQueries {
             rule = rule.map(r -> r.narrowShelf(selector));
             audit.shelf = shelf;
         }
-        notAsOfDomain(rule, at.knownAt(), now, EXPLORER_AS_OF_DOMAIN);
+        notAsOfDomain(Graphs.ALL, at.knownAt(), now, EXPLORER_AS_OF_DOMAIN);
         return rule;
     }
 
@@ -974,11 +974,11 @@ public class GraphQueries {
     /**
      * A store outside the catalogue's transaction with no history of its own (Sprint 12, the SPARQL plugin) holds Domain KG graphs only as
      * they are now, so an as-of read of them is refused, never answered from today's statements. Edition graphs never change, so they are
-     * read as of any time through the scope. Asked only of a reader whose scope admits something, so a refusal says nothing about hidden
-     * graphs.
+     * read as of any time through the scope. The refusal is the same for every reader, whatever their scope admits, so it says nothing
+     * about hidden graphs; it is asked after the scope and the Shelf selector, so a hidden node or Shelf still answers its 404 first.
      */
-    private void notAsOfDomain(Optional<GraphScope.Rule.Subtrees> rule, Instant knownAt, Instant now, String sentence) {
-        if (rule.isEmpty() || !knownAt.isBefore(now) || !rule.get().tiers().contains(GraphTier.DOMAIN)) {
+    private void notAsOfDomain(Graphs graphs, Instant knownAt, Instant now, String sentence) {
+        if (graphs == Graphs.EDITIONS || !knownAt.isBefore(now)) {
             return;
         }
         GraphCapabilities caps = stores.capabilities();

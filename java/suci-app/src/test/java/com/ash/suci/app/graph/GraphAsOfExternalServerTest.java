@@ -44,8 +44,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /**
  * An external graph store with no history of its own (Sprint 12, the SPARQL plugin's capabilities): an as-of read of Domain KG graphs is
- * refused in one sentence and audited, while an as-of read of Edition graphs, and any read as of now, is answered. A reader whose scope
- * admits nothing is answered as before (no rows), so the refusal says nothing about hidden graphs.
+ * refused in one sentence and audited, while an as-of read of Edition graphs, and any read as of now, is answered. The refusal is the same
+ * for every reader, one whose scope admits nothing included, so it says nothing about hidden graphs.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
@@ -116,10 +116,14 @@ class GraphAsOfExternalServerTest {
     }
 
     @Test
-    void aReaderWhoMaySeeNothingIsAnsweredAsBefore() throws Exception {
+    void aReaderWhoMaySeeNothingIsRefusedInTheSameSentence() throws Exception {
         String earlier = Instant.now().minusSeconds(600).toString();
-        JsonNode r = F.read(F.query(mvc, "nobody", F.body(ALL).put("knownAt", earlier)).andExpect(status().isOk()));
-        assertEquals(0, r.path("results").path("bindings").size());
+        JsonNode r = F.read(F.query(mvc, "nobody", F.body(ALL).put("knownAt", earlier)).andExpect(status().isBadRequest()));
+        assertEquals(SENTENCE, r.path("detail").asText(), r.toString());
+        JsonNode now = F.read(F.query(mvc, "nobody", F.body(ALL)).andExpect(status().isOk()));
+        assertEquals(0, now.path("results").path("bindings").size(), "as of now: no rows");
+        JsonNode editions = F.read(F.query(mvc, "nobody", F.body(ALL).put("knownAt", earlier).put("graphs", "editions")).andExpect(status().isOk()));
+        assertEquals(0, editions.path("results").path("bindings").size(), "Edition graphs as of then: no rows");
     }
 
     /** No data, no history, outside the catalogue's transaction: what GraphQueries does around it is the subject here. */
