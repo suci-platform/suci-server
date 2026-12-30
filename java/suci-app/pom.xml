@@ -40,6 +40,8 @@
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-llm-bundled</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-lens</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-admin</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <!-- leakage v9 (S15 §7): FakeMessagesServer and suci-llm's test database, from suci-llm's test jar (review L13) -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-llm</artifactId><version>${project.version}</version><type>test-jar</type><scope>test</scope></dependency>
     <!-- the sparql graph plugin, on the test class path only (Sprint 12 gate): the server's leakage suite and relay tests run through it.
          In production it is a plugin in graph.plugins-dir, never on the server's class path -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-graph-sparql</artifactId><version>${project.version}</version><scope>test</scope></dependency>

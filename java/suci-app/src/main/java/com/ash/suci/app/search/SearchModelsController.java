@@ -9,6 +9,8 @@ import com.ash.suci.app.security.Entitlements;
 import com.ash.suci.app.security.Principal;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.llm.LlmGateway;
+import com.ash.suci.llm.store.Jdbc;
+import com.ash.suci.persistence.PgVectors;
 import com.ash.suci.persistence.PgAudit;
 import com.ash.suci.persistence.PgStacks;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -82,7 +84,9 @@ public class SearchModelsController {
     public Map<String, Object> status(@RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         Map<String, Object> out = new LinkedHashMap<>(authority.holds(who, LlmGateway.MANAGE, null) ? status.administrators() : status.report());
-        out.put("meaningPartial", sweeper.partial());
+        // the question a search asks, with the model in use (leakage v9 review L10): right after a switch the two agree
+        String inUse = Jdbc.tx(ds, PgVectors::model).id();
+        out.put("meaningPartial", sweeper.partial(inUse));
         return out;
     }
 
@@ -148,7 +152,9 @@ public class SearchModelsController {
             } catch (RuntimeException e) {
                 throw new SuciException(ErrorCode.BAD_REQUEST, "Name a Directory node by its Call Number.");
             }
-            if (!stacks.exists(at) || !authority.reachable(who, List.of(at)).contains(at)) {
+            // both read before either is tested (s15-models review L9): a missing node and a hidden one take the same work
+            boolean exists = stacks.exists(at), reachable = authority.reachable(who, List.of(at)).contains(at);
+            if (!exists || !reachable) {
                 throw new SuciException(ErrorCode.NOT_FOUND, "There is no node " + at + ".");
             }
             if (!authority.holds(who, LlmGateway.MANAGE, at)) {

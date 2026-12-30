@@ -313,7 +313,9 @@ public final class OpenAiEmbedder implements Embedder {
         if (kind == Kind.QUERY) {
             Instant v = verifiedAt;
             if (v == null) {
-                throw new Unavailable("The hosted model at " + host() + " has not yet been checked against its canary.");
+                // a zero wait (S15 leakage v9 review L11): the check runs at start on a thread of its own, so the next query may find it done;
+                // a caller does not pause meaning for this
+                throw new Unavailable("The hosted model at " + host() + " has not yet been checked against its canary.", Duration.ZERO);
             }
             if (!now.isBefore(v.plus(CANARY_EVERY)) && checking.compareAndSet(false, true)) {
                 // a reader does not wait for the daily check: it runs beside the query, once
