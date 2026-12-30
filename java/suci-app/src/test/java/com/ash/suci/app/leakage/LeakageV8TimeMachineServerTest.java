@@ -74,9 +74,9 @@ class LeakageV8TimeMachineServerTest {
 
     static final V8Fixture F = new V8Fixture("test-token-secret-0123456789abcdef-leakv8-timemachine");
     static final String BANK = "o=Bank", RISK = "ou=Risk,o=Bank", CREDIT = "ou=Credit," + RISK, DEN = "ou=Den," + RISK, VAULT = "o=Vault",
-            BOX = "ou=Box," + VAULT;
+            BOX = "ou=Box," + VAULT, SAFE = "ou=Safe," + BOX;
     static final String POL = "cn=Pol," + CREDIT, GONE = "cn=Gone," + CREDIT, SHRED = "cn=Shred," + CREDIT, HELD = "cn=Held," + CREDIT,
-            RULES = "cn=Rules," + CREDIT, HID = "cn=Hid," + DEN, GOLD = "cn=Gold," + BOX, GHOST = "cn=Ghost," + CREDIT;
+            RULES = "cn=Rules," + CREDIT, HID = "cn=Hid," + DEN, GOLD = "cn=Gold," + SAFE, GHOST = "cn=Ghost," + CREDIT;
     static final String HUB = "urn:x:hub", MID = "urn:x:mid", LEAF = "urn:x:leaf", LINK = "urn:x:link", ONT = "https://ns.test.example/tm";
     /** What Priya may never meet on the Shelf's canvas: off the Shelf (Rules), hidden (Hid), withdrawn (Gone), shredded. */
     static final List<String> OFF_SHELF = List.of("urn:x:offshelf-leaf", "urn:x:offshelf-far", "RULESCANARY");
@@ -102,7 +102,7 @@ class LeakageV8TimeMachineServerTest {
             for (String[] n : List.of(new String[] {BANK, "LIBRARY"}, new String[] {RISK, "WING"}, new String[] {CREDIT, "STACK"},
                     new String[] {POL, "VOLUME"}, new String[] {GONE, "VOLUME"}, new String[] {SHRED, "VOLUME"}, new String[] {HELD, "VOLUME"},
                     new String[] {RULES, "VOLUME"}, new String[] {DEN, "STACK"}, new String[] {HID, "VOLUME"}, new String[] {VAULT, "LIBRARY"},
-                    new String[] {BOX, "WING"}, new String[] {GOLD, "VOLUME"})) {
+                    new String[] {BOX, "WING"}, new String[] {SAFE, "STACK"}, new String[] {GOLD, "VOLUME"})) {
                 dir.add(CallNumber.parse(n[0]), NodeType.valueOf(n[1]), n[0].split("[=,]")[1]);
             }
             PgAccessControl ac = new PgAccessControl(ds);
@@ -196,8 +196,8 @@ class LeakageV8TimeMachineServerTest {
         V8Fixture.slice(ds, stores, "tm", card("pol2"), List.of(new String[] {HUB, LEAF, "urn:x:pol-leaf"}, new String[] {HUB, LINK, MID}));
         V8Fixture.slice(ds, stores, "tm", card("rules"), List.of(new String[] {HUB, LEAF, "urn:x:offshelf-leaf"}, new String[] {MID, LINK, "urn:x:offshelf-far"}));
         V8Fixture.slice(ds, stores, "tm", card("hid"), List.of(new String[] {HUB, LEAF, "urn:x:hidden-leaf"}, new String[] {MID, LINK, "urn:x:hidden-far"}));
-        V8Fixture.slice(ds, stores, "tm", card("gone"), List.of(new String[] {HUB, LEAF, "urn:x:gone-leaf"}));
-        V8Fixture.slice(ds, stores, "tm", card("shred"), List.of(new String[] {HUB, LEAF, "urn:x:shred-leaf"}));
+        V8Fixture.slice(ds, stores, "tm", card("gone"), List.<String[]>of(new String[] {HUB, LEAF, "urn:x:gone-leaf"}));
+        V8Fixture.slice(ds, stores, "tm", card("shred"), List.<String[]>of(new String[] {HUB, LEAF, "urn:x:shred-leaf"}));
         shelf = makeShelf(RISK, "Time machine", POL, GONE, SHRED, HELD, HID);
         shelfVault = makeShelf(VAULT, "Vault reading", GOLD);
         Thread.sleep(5);

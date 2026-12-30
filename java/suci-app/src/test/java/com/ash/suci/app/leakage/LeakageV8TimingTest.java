@@ -78,9 +78,9 @@ class LeakageV8TimingTest {
     static final V8Fixture F = new V8Fixture("test-token-secret-0123456789abcdef-leakv8-timing");
     static final CallNumber BANK = CallNumber.parse("o=Bank"), RISK = CallNumber.parse("ou=Risk,o=Bank"), PUB = CallNumber.parse("ou=Pub,ou=Risk,o=Bank"),
             DEN = CallNumber.parse("ou=Den,ou=Risk,o=Bank"), EMPTY = CallNumber.parse("ou=Empty,ou=Risk,o=Bank"), VAULT = CallNumber.parse("o=Vault"),
-            BOX = CallNumber.parse("ou=Box,o=Vault");
+            BOX = CallNumber.parse("ou=Box,o=Vault"), SAFE = CallNumber.parse("ou=Safe,ou=Box,o=Vault");
     static final CallNumber V = PUB.child("cn", "V"), HO = PUB.child("cn", "HO"), TV1 = PUB.child("cn", "TV1"), TV2 = PUB.child("cn", "TV2"),
-            R6 = PUB.child("cn", "R6"), E0 = EMPTY.child("cn", "E0"), GOLD = BOX.child("cn", "Gold");
+            R6 = PUB.child("cn", "R6"), E0 = EMPTY.child("cn", "E0"), GOLD = SAFE.child("cn", "Gold");
     /** 500 hidden Volumes of 100 passages each: 50,000 passages that answer {@link #QUESTION}. */
     static final int DEN_VOLUMES = 500, PER_VOLUME = 100, HIDDEN_EDITIONS = 100, LEAVES_PER_GRAPH = 4;
     static final String QUESTION = "quokka bullion sovereign";
@@ -104,6 +104,7 @@ class LeakageV8TimingTest {
             dir.add(EMPTY, NodeType.STACK, "Empty");
             dir.add(VAULT, NodeType.LIBRARY, "Vault");
             dir.add(BOX, NodeType.WING, "Box");
+            dir.add(SAFE, NodeType.STACK, "Safe");
             for (CallNumber v : List.of(V, HO, TV1, TV2, R6, E0, GOLD)) {
                 dir.add(v, NodeType.VOLUME, v.toString().split("[=,]")[1]);
             }

@@ -64,12 +64,14 @@ class V8TimingTest {
         assertTrue(one.oneSided());
         assertFalse(flipped.oneSided(), "the slower side changed");
         assertFalse(mixed.oneSided());
-        if (!V8Timing.gate()) {
-            V8Shared s = assertThrows(V8Shared.class, () -> V8Timing.require("timing", one));
-            assertTrue(s.oneSided());
-            assertFalse(assertThrows(V8Shared.class, () -> V8Timing.require("timing", mixed)).oneSided());
-        }
-        assertThrows(AssertionError.class, () -> V8Timing.require("timing", new V8Timing.Result("leak", V8Timing.Verdict.FINDING, List.of(above))));
+        LeakageV8Recorder.outsideTheResult(V8TimingTest.class, () -> {
+            if (!V8Timing.gate()) {
+                V8Shared s = assertThrows(V8Shared.class, () -> V8Timing.require("timing", one));
+                assertTrue(s.oneSided());
+                assertFalse(assertThrows(V8Shared.class, () -> V8Timing.require("timing", mixed)).oneSided());
+            }
+            assertThrows(AssertionError.class, () -> V8Timing.require("timing", new V8Timing.Result("leak", V8Timing.Verdict.FINDING, List.of(above))));
+        });
     }
 
     @Test

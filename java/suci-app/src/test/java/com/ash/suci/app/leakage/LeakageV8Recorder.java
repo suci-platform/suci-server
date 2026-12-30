@@ -37,6 +37,25 @@ public final class LeakageV8Recorder implements TestWatcher, BeforeAllCallback, 
         return c;
     }
 
+    /**
+     * Runs a unit test of the gate itself ({@link V8TimingTest}, no v8 class): figures it records are kept under that test's class while it
+     * runs and dropped after, so they never reach the v8 result, and the refusal of figures outside a class still holds everywhere else.
+     */
+    static void outsideTheResult(Class<?> unitTest, Runnable body) {
+        if (current != null) {
+            throw new IllegalStateException("A v8 test class is running: " + current.getSimpleName());
+        }
+        current = unitTest;
+        try {
+            body.run();
+        } finally {
+            current = null;
+            PROBES.remove(unitTest);
+            RESIDUALS.remove(unitTest);
+            MEASURED.remove(unitTest);
+        }
+    }
+
     /** Records a residual the contract states, measured by the running test class. */
     public static void residual(String family, String name, String detail, Map<String, Object> figures) {
         RESIDUALS.computeIfAbsent(running(), k -> new CopyOnWriteArrayList<>()).add(new LeakageV8.Residual(family, name, detail, figures));

@@ -150,8 +150,8 @@ public final class V8Plants {
         }
 
         @Override
-        public Retrieved retrieve(String who, JsonNode body) {
-            Retrieved real = super.retrieve(who, body);
+        public Retrieved retrieve(String who, JsonNode body, String questionMac) {
+            Retrieved real = super.retrieve(who, body, questionMac);
             Planted p = plant;
             if (!leak || p == null) {
                 return real;
