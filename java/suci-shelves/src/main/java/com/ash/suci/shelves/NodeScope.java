@@ -63,10 +63,36 @@ public record NodeScope(boolean all, List<CallNumber> allowed, List<CallNumber> 
         if (live.isEmpty()) {
             return "FALSE";
         }
-        List<String> ranges = new ArrayList<>();
+        List<String> ranges = ranges(column);
         List<String> tests = new ArrayList<>();
         for (CallNumber a : live) {
             tests.add(lit(a.ltree()));
+        }
+        StringBuilder sb = new StringBuilder("((").append(String.join(" OR ", ranges)).append(") AND ").append(column).append(" <@ ARRAY[")
+                .append(String.join(", ", tests)).append("]::ltree[]");
+        List<String> outer = new ArrayList<>();
+        for (CallNumber d : denied) {
+            if (live.stream().anyMatch(a -> a.contains(d)) && denied.stream().noneMatch(e -> !e.equals(d) && e.contains(d))) {
+                outer.add(lit(d.ltree()));
+            }
+        }
+        if (!outer.isEmpty()) {
+            sb.append(" AND NOT ").append(column).append(" <@ ARRAY[").append(String.join(", ", outer)).append("]::ltree[]");
+        }
+        return sb.append(")").toString();
+    }
+
+    /**
+     * The scope's index ranges over an ltree column's btree order, one condition each, in path order: each allowed subtree minus the denied
+     * subtrees inside it. {@link #sql} joins them with OR; a read that must start from the reader's side in every plan reads one range at a
+     * time (one index range scan each). Empty when the scope is everything or nothing.
+     */
+    public List<String> ranges(String column) {
+        List<String> ranges = new ArrayList<>();
+        if (all) {
+            return ranges;
+        }
+        for (CallNumber a : live()) {
             List<CallNumber> cuts = new ArrayList<>();
             for (CallNumber d : denied) {
                 if (a.contains(d) && !a.equals(d) && denied.stream().noneMatch(e -> !e.equals(d) && e.contains(d)) && !cuts.contains(d)) {
@@ -91,18 +117,7 @@ public record NodeScope(boolean all, List<CallNumber> allowed, List<CallNumber> 
                 ranges.add(end == null ? "(" + column + " >= " + low + " AND " + column + " <@ " + lit(a.ltree()) + ")" : range(column, low, lit(end)));
             }
         }
-        StringBuilder sb = new StringBuilder("((").append(String.join(" OR ", ranges)).append(") AND ").append(column).append(" <@ ARRAY[")
-                .append(String.join(", ", tests)).append("]::ltree[]");
-        List<String> outer = new ArrayList<>();
-        for (CallNumber d : denied) {
-            if (live.stream().anyMatch(a -> a.contains(d)) && denied.stream().noneMatch(e -> !e.equals(d) && e.contains(d))) {
-                outer.add(lit(d.ltree()));
-            }
-        }
-        if (!outer.isEmpty()) {
-            sb.append(" AND NOT ").append(column).append(" <@ ARRAY[").append(String.join(", ", outer)).append("]::ltree[]");
-        }
-        return sb.append(")").toString();
+        return ranges;
     }
 
     /**

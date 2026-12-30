@@ -321,6 +321,24 @@ class LeakageV7TimingTest {
     }
 
     /** The plants, in the second world: the hidden content on its Shelves, as the matcher and a curator would have put it there. */
+    /**
+     * The stated residuals of rule D (rows read, world 1 against world 0), beside the plants that make them: STAT gains two hidden INCLUDE rows
+     * (Den and the Vault's Wing), each read once from shelf_members and its node once from library_nodes; the Pub Shelf (wing) gains none (the
+     * hidden Shelves gain Pub, not it); DYN holds the one held-Edition Volume more, one row each of shelf_volume_index, library_nodes and
+     * shelf_matches.
+     */
+    static final int STAT_HIDDEN_INCLUDE_ROWS = 2, WING_HIDDEN_INCLUDE_ROWS = 0, DYN_HELD_EDITION_VOLUMES = 1;
+
+    static Map<String, Long> residual(String shelf) {
+        return switch (shelf) {
+            case "stat" -> Map.of("shelf_members", (long) STAT_HIDDEN_INCLUDE_ROWS, "library_nodes", (long) STAT_HIDDEN_INCLUDE_ROWS);
+            case "wing" -> Map.of("shelf_members", (long) WING_HIDDEN_INCLUDE_ROWS, "library_nodes", (long) WING_HIDDEN_INCLUDE_ROWS);
+            case "dyn" -> Map.of("shelf_volume_index", (long) DYN_HELD_EDITION_VOLUMES, "library_nodes", (long) DYN_HELD_EDITION_VOLUMES,
+                    "shelf_matches", (long) DYN_HELD_EDITION_VOLUMES);
+            default -> throw new IllegalArgumentException(shelf);
+        };
+    }
+
     static void plant(SearchDb world) throws SQLException {
         try (Connection c = world.ds.getConnection()) {
             c.setAutoCommit(true);
@@ -493,7 +511,7 @@ class LeakageV7TimingTest {
 
     // ------------------------------------------------------------------------------------------------------------------- plan shapes
 
-    static final java.util.regex.Pattern WATCHED = java.util.regex.Pattern.compile("\\bon (shelf_matches|library_nodes|shelf_members)\\b");
+    static final java.util.regex.Pattern WATCHED = java.util.regex.Pattern.compile("\\bon (shelf_matches|library_nodes|shelf_members|shelf_volume_index)\\b");
 
     /** EXPLAIN (ANALYZE, BUFFERS) of a query in one world, line by line. */
     static List<String> explain(int world, String sql) {
@@ -516,16 +534,127 @@ class LeakageV7TimingTest {
         return i;
     }
 
-    /** The plan's nodes alone (no costs, times, counts, filters or literals): two plans of one shape give the same list. */
-    static List<String> shape(List<String> plan) {
-        List<String> out = new ArrayList<>();
-        for (String l : plan) {
-            String t = l.strip();
-            if (t.startsWith("->") || out.isEmpty() || t.startsWith("SubPlan") || t.startsWith("CTE ") || t.startsWith("InitPlan")) {
-                if (t.startsWith("Planning") || t.startsWith("Execution")) {
-                    continue;
+    /** The indexes a read of a watched table may name (rule B), each with the columns its Index Cond must hold; library_nodes is below. */
+    static final Map<String, List<String>> KEYED = Map.of(
+            "shelf_volume_index_pkey", List.of("shelf_id", "version", "path_ord"),
+            "shelf_members_shelf", List.of("shelf_id"),
+            "shelf_members_shelf_closed", List.of("shelf_id", "node_id", "tx_to"),
+            "shelf_members_shelf_closed_at", List.of("shelf_id", "tx_to"),
+            "shelf_matches_pkey", List.of("shelf_id", "version", "card_id"));
+    static final List<String> COLUMNS = List.of("shelf_id", "version", "path_ord", "node_id", "tx_to", "tx_from", "card_id", "ltree_path",
+            "volume_node_id", "valid_from", "valid_to", "effect", "pinned_card", "node_type");
+    static final java.util.regex.Pattern SCAN = java.util.regex.Pattern.compile(
+            "^(?:->\\s+)?(Index Scan|Index Only Scan|Bitmap Heap Scan|Bitmap Index Scan|Seq Scan)(?: Backward)?(?: using (\\S+))? on (\\S+)");
+    static final java.util.regex.Pattern ACTUAL = java.util.regex.Pattern.compile("actual time=\\S+ rows=([0-9.]+) loops=(\\d+)");
+
+    /**
+     * One scan node of a plan: its kind, table (for a Bitmap Index Scan, the Bitmap Heap Scan above it), index, the watched columns its Index
+     * Cond holds (unqualified, so the table's own), and loops × (rows + Rows Removed by Filter + Rows Removed by Index Recheck).
+     */
+    record Scan(String kind, String table, String index, Set<String> keyed, double rowsRead) {
+    }
+
+    static List<Scan> scans(List<String> plan) {
+        List<Scan> out = new ArrayList<>();
+        java.util.Deque<int[]> heaps = new java.util.ArrayDeque<>();        // {indent, index into names} of the Bitmap Heap Scans above
+        List<String> heapTables = new ArrayList<>();
+        for (int i = 0; i < plan.size(); i++) {
+            String l = plan.get(i), t = l.strip();
+            int k = indent(l);
+            while (!heaps.isEmpty() && heaps.peek()[0] >= k && (t.startsWith("->") || t.startsWith("SubPlan") || t.startsWith("CTE ") || t.startsWith("InitPlan"))) {
+                heaps.pop();
+            }
+            var m = SCAN.matcher(t);
+            if (!m.find()) {
+                continue;
+            }
+            String kind = m.group(1), index = m.group(2), on = m.group(3), table;
+            if (kind.equals("Bitmap Index Scan")) {
+                index = on;
+                table = heaps.isEmpty() ? "?" : heapTables.get(heaps.peek()[1]);
+            } else {
+                table = on;
+            }
+            StringBuilder cond = new StringBuilder();
+            double removed = 0;
+            for (int j = i + 1; j < plan.size(); j++) {
+                String u = plan.get(j).strip();
+                if (indent(plan.get(j)) <= k || u.startsWith("->") || u.startsWith("SubPlan") || u.startsWith("CTE ") || u.startsWith("InitPlan")) {
+                    break;
                 }
-                out.add(" ".repeat(indent(l)) + t.replaceAll("\\s*\\(cost=.*$", "").replaceAll("\\(never executed\\)", "").strip());
+                if (u.startsWith("Index Cond:")) {
+                    cond.append(u);
+                }
+                var r = java.util.regex.Pattern.compile("^Rows Removed by (?:Filter|Index Recheck): ([0-9.]+)").matcher(u);
+                if (r.find()) {
+                    removed += Double.parseDouble(r.group(1));
+                }
+            }
+            Set<String> keyed = new TreeSet<>();
+            for (String c : COLUMNS) {
+                if (java.util.regex.Pattern.compile("(?<![.\\w])" + c + "\\b").matcher(cond).find()) {
+                    keyed.add(c);
+                }
+            }
+            var a = ACTUAL.matcher(t);
+            double read = a.find() ? Long.parseLong(a.group(2)) * (Double.parseDouble(a.group(1)) + removed) : 0;
+            out.add(new Scan(kind, table, index, keyed, read));
+            if (kind.equals("Bitmap Heap Scan")) {
+                heapTables.add(table);
+                heaps.push(new int[] {k, heapTables.size() - 1});
+            }
+        }
+        return out;
+    }
+
+    static boolean watched(String table) {
+        return WATCHED.matcher("on " + table).find();
+    }
+
+    /** Rule B: each keyed read of a watched table names an allowed index with every listed column in its Index Cond. */
+    static List<String> unkeyedReads(List<Scan> scans) {
+        List<String> out = new ArrayList<>();
+        for (Scan s : scans) {
+            if (s.table().equals("?")) {
+                out.add(s.kind() + " using " + s.index() + ": no Bitmap Heap Scan above it names its table");
+                continue;
+            }
+            if (!watched(s.table()) || s.index() == null) {
+                continue;
+            }
+            if (s.table().equals("library_nodes")) {
+                if (!s.keyed().contains("node_id") && !s.keyed().contains("ltree_path")) {
+                    out.add(s.kind() + " using " + s.index() + " on library_nodes is keyed by " + s.keyed() + ", not node_id or ltree_path");
+                }
+                continue;
+            }
+            List<String> need = KEYED.get(s.index());
+            if (need == null || !s.index().startsWith(s.table())) {
+                out.add(s.kind() + " using " + s.index() + " on " + s.table() + ": not an index a member read may take");
+            } else if (!s.keyed().containsAll(need)) {
+                out.add(s.kind() + " using " + s.index() + " on " + s.table() + " is keyed by " + s.keyed() + ", needs " + need);
+            }
+        }
+        return out;
+    }
+
+    /** Rule C: the reads, as (table, index, columns in the Index Cond), whatever node kind carries them. */
+    static Set<String> reads(List<Scan> scans) {
+        Set<String> out = new TreeSet<>();
+        for (Scan s : scans) {
+            if (watched(s.table()) && s.index() != null) {
+                out.add(s.table() + " / " + s.index() + " / " + s.keyed());
+            }
+        }
+        return out;
+    }
+
+    /** Rule D: rows read from each watched table (scan nodes on the table itself; a Bitmap Index Scan is counted at its heap scan). */
+    static Map<String, Double> rowsRead(List<Scan> scans) {
+        Map<String, Double> out = new java.util.TreeMap<>();
+        for (Scan s : scans) {
+            if (watched(s.table()) && !s.kind().equals("Bitmap Index Scan")) {
+                out.merge(s.table(), s.rowsRead(), Double::sum);
             }
         }
         return out;
@@ -562,7 +691,7 @@ class LeakageV7TimingTest {
             }
             // a Hash node over a watched table either hashes a whole scan (caught above) or a keyed read; the hashed subplan is the case that
             // reads every row of a key range (all of a Shelf's matches) to answer one candidate
-            boolean hash = false;
+            boolean hash = t.matches("^(?:->\\s+)?Hash\\s+\\(.*");
             String subplan = null;
             var hashed = java.util.regex.Pattern.compile("hashed SubPlan (\\d+)").matcher(t);
             if (hashed.find()) {
@@ -597,13 +726,23 @@ class LeakageV7TimingTest {
     }
 
     /**
-     * Load-independent: the members query's plan in both worlds. One shape in both (the plants change no plan), no table whose size follows
-     * hidden content read whole or hashed, and the buffers each world's plan touched, recorded beside the gate.
+     * Load-independent: the members query's plan for DYN, STAT and the Pub Shelf in both worlds (EXPLAIN (ANALYZE, BUFFERS) after 20 warm runs).
+     * The reader sees time, not the plan, so the plans may differ in node kinds; what they read may not follow the plants:
+     * <ul>
+     * <li>A. no Seq Scan of a watched table (shelf_matches, library_nodes, shelf_members, shelf_volume_index), no hashed SubPlan over one, no
+     * Hash whose hashed side scans one, in either world;</li>
+     * <li>B. every Index Scan, Index Only Scan and Bitmap Index Scan of a watched table names an allowed index with every listed column in its
+     * Index Cond ({@link #KEYED}; library_nodes by node_id or ltree_path), in either world;</li>
+     * <li>C. the reads, as (table, index, columns in the Index Cond), are the same set in both worlds, whatever node kinds carry them;</li>
+     * <li>D. rows read from each watched table, loops × (rows + removed by filter + removed by index recheck), exceed world 0's in world 1 by
+     * no more than the stated residuals ({@link #residual}).</li>
+     * </ul>
+     * The plans are printed and the buffers recorded beside the gate, not asserted.
      */
     @Test
     @Order(0)
     @V7(family = "timing")
-    void theMembersQueryHasOnePlanInBothWorldsAndReadsNoTableWhole() throws Exception {
+    void theMembersQueryReadsByKeyFromTheReadersSideInBothWorlds() throws Exception {
         List<String> findings = new ArrayList<>();
         Map<String, Object> figures = new java.util.LinkedHashMap<>();
         for (var e : Map.of("dyn", dyn, "stat", stat, "wing", wing).entrySet()) {
@@ -613,20 +752,35 @@ class LeakageV7TimingTest {
                 }
             }
             List<String> p0 = explain(0, membersSql(0, e.getValue())), p1 = explain(1, membersSql(1, e.getValue()));
-            if (!shape(p0).equals(shape(p1))) {
-                findings.add(e.getKey() + ": the plan changes with the plants:\n" + String.join("\n", shape(p0)) + "\n--- against ---\n" + String.join("\n", shape(p1)));
-            }
+            List<Scan> s0 = scans(p0), s1 = scans(p1);
             for (int w = 0; w < 2; w++) {
                 for (String r : wholeReads(w == 0 ? p0 : p1)) {
-                    findings.add(e.getKey() + " in world " + w + ": " + r);
+                    findings.add(e.getKey() + " in world " + w + " (A): " + r);
+                }
+                for (String r : unkeyedReads(w == 0 ? s0 : s1)) {
+                    findings.add(e.getKey() + " in world " + w + " (B): " + r);
+                }
+            }
+            if (!reads(s0).equals(reads(s1))) {
+                findings.add(e.getKey() + " (C): the reads change with the plants: " + reads(s0) + " against " + reads(s1));
+            }
+            Map<String, Double> r0 = rowsRead(s0), r1 = rowsRead(s1);
+            Map<String, Long> allowed = residual(e.getKey());
+            for (String table : new TreeSet<>(r1.keySet())) {
+                double before = r0.getOrDefault(table, 0.0), after = r1.get(table);
+                if (after - before > allowed.getOrDefault(table, 0L)) {
+                    findings.add(e.getKey() + " (D): " + table + " rows read " + after + " in world 1 against " + before + " in world 0, residual "
+                            + allowed.getOrDefault(table, 0L));
                 }
             }
             figures.put(e.getKey() + "BuffersWorld0", buffers(p0));
             figures.put(e.getKey() + "BuffersWorld1", buffers(p1));
+            figures.put(e.getKey() + "RowsReadWorld0", r0.toString());
+            figures.put(e.getKey() + "RowsReadWorld1", r1.toString());
             System.out.println("Leakage v7 plan " + e.getKey() + " world 0:\n" + String.join("\n", p0) + "\nworld 1:\n" + String.join("\n", p1));
         }
-        LeakageV7Recorder.measured("timing", "the members query's plan, both worlds", "EXPLAIN (ANALYZE, BUFFERS) after 20 warm runs; dyn's second world "
-                + "holds one candidate more (the held-Edition residual), so its buffers may differ by that Volume's reader_edition probe", figures);
+        LeakageV7Recorder.measured("timing", "the members query's plan, both worlds", "EXPLAIN (ANALYZE, BUFFERS) after 20 warm runs; rows read by "
+                + "watched table asserted (rule D), buffers recorded only", figures);
         assertEquals(List.of(), findings);
     }
 

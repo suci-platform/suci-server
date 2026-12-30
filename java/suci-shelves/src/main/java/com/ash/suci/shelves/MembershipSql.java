@@ -93,9 +93,18 @@ public final class MembershipSql {
         String after = afterPath == null ? "" : " AND vol.ltree_path > " + NodeScope.lit(afterPath);
         List<String> branches = new ArrayList<>();
         if (t.matches()) {
-            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM shelf_volume_index svi "
-                    + "JOIN library_nodes vol ON vol.node_id = svi.volume_node_id WHERE svi.shelf_id = " + s + " AND svi.version = " + t.version()
-                    + " AND " + read.sql("svi.path_ord") + " AND " + read.sql("vol.ltree_path") + after);
+            // one keyed read of shelf_volume_index for each of the reader's index ranges, each behind OFFSET 0: as one OR, PostgreSQL may read
+            // by (shelf_id, version) alone and filter path_ord after, every row of the Shelf version, hidden Volumes included (leakage v7 plan
+            // probe, rule B). The Volume is then a LATERAL step by node_id. A reader of everything has no ranges and reads the version whole.
+            String key = "svi.shelf_id = " + s + " AND svi.version = " + t.version();
+            List<String> ranges = read.ranges("svi.path_ord");
+            List<String> reads = new ArrayList<>();
+            for (String r : ranges.isEmpty() ? List.of("TRUE") : ranges) {
+                reads.add("(SELECT svi.volume_node_id FROM shelf_volume_index svi WHERE " + key + " AND " + r + " OFFSET 0)");
+            }
+            branches.add("SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM (" + String.join(" UNION ALL ", reads) + ") svi "
+                    + "CROSS JOIN LATERAL (SELECT vol.node_id, vol.ltree_path, vol.call_number, vol.display_name FROM library_nodes vol "
+                    + "WHERE vol.node_id = svi.volume_node_id AND " + read.sql("vol.ltree_path") + after + " OFFSET 0) vol");
         }
         if (t.includes()) {
             // the Shelf's INCLUDE rows, open ones through shelf_members_shelf and those closed after knownAt through shelf_members_shelf_closed_at
@@ -131,13 +140,16 @@ public final class MembershipSql {
                     + "OFFSET 0) AND EXISTS (SELECT 1 FROM shelf_rule_roots rr WHERE rr.shelf_id = " + s + " AND rr.version = " + t.version()
                     + " AND sn.ltree_path <@ rr.root_path OFFSET 0) THEN 'RULE'");
         }
-        // all three MATERIALIZED: the candidates are found once, whatever the planner would push into them, and each costs exactly one
+        // all four MATERIALIZED: the candidates are found once, whatever the planner would push into them, and each costs exactly one
         // reader_edition probe (inlined, the probe was repeated for every member row, hidden ones included, and its time followed them); and
         // each candidate's via is worked out once (inlined, its EXISTS probes ran again in every clause that reads via)
         return "WITH cand AS MATERIALIZED (" + String.join(" UNION ", branches) + "), "
                 + "seen AS MATERIALIZED (SELECT cand.*, " + ReaderSql.editionOf("cand.node_id", va, ka) + " AS e, " + pin + " AS pin FROM cand), "
-                + "chosen AS MATERIALIZED (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL "
-                + "AND NOT EXISTS (SELECT 1 " + onPath("sn.ltree_path", "x", s, "sm.effect = 'EXCLUDE'", va, ka) + "))";
+                + "ways AS MATERIALIZED (SELECT sn.*, CASE " + String.join(" ", cases) + " END AS via FROM seen sn WHERE sn.e IS NOT NULL), "
+                // EXCLUDE is looked for only on a candidate that is a member by some way: a candidate with none (a Volume whose only match is a
+                // held Edition) costs no walk up its path (leakage v7 plan probe, rule D)
+                + "chosen AS MATERIALIZED (SELECT vi.* FROM ways vi WHERE vi.via IS NOT NULL "
+                + "AND NOT EXISTS (SELECT 1 " + onPath("vi.ltree_path", "x", s, "sm.effect = 'EXCLUDE'", va, ka) + "))";
     }
 
     /**
