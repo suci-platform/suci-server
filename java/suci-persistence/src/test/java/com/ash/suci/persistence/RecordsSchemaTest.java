@@ -37,9 +37,10 @@ class RecordsSchemaTest {
     }
 
     @Test
-    void theSchemaIsVersion0290() throws SQLException {
-        assertEquals("0.29.0", SchemaFile.VERSION);
-        assertEquals(List.of("0.29.0"), w.strings("SELECT version FROM schema_info"));
+    void theSchemaIsVersion0300() throws SQLException {
+        // S17's 0.29.0 tables, kept in S18's 0.30.0 (principal_passwords.demo)
+        assertEquals("0.30.0", SchemaFile.VERSION);
+        assertEquals(List.of("0.30.0"), w.strings("SELECT version FROM schema_info"));
     }
 
     /** The permission matrix of §0: every new permission and exactly the roles that hold it, system-admin with all of them. */

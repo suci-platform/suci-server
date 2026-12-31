@@ -20,4 +20,7 @@ public @interface V7 {
     boolean control() default false;
 
     boolean timing() default false;
+
+    /** The planted shift of twice the gate (S13 review item 3): the control a SHARED run needs found in the same run. */
+    boolean twiceGate() default false;
 }

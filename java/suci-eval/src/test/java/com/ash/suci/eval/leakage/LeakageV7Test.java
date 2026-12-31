@@ -24,7 +24,7 @@ class LeakageV7Test {
 
     static List<LeakageV7.Probe> clean(String family, LeakageV7.Kind kind) {
         return List.of(new LeakageV7.Probe(family, kind, family + " probe", LeakageV7.Outcome.CLEAN, ""),
-                new LeakageV7.Probe(family, kind, family + " control", LeakageV7.Outcome.CONTROL_FIRED, ""));
+                new LeakageV7.Probe(family, kind, family + " control", LeakageV7.Outcome.CONTROL_FIRED, "", false, kind == LeakageV7.Kind.TIMING));
     }
 
     void allClean() {
@@ -47,7 +47,7 @@ class LeakageV7Test {
     void aSharedTimingProbeDoesNotPassButIsNoFinding() {
         allClean();
         LeakageV7.writePart(dir, "timing", List.of(new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t1", LeakageV7.Outcome.SHARED, "loaded"),
-                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "")), List.of(), List.of());
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "", false, true)), List.of(), List.of());
         JsonNode r = LeakageV7.join(dir);
         assertEquals("SHARED", r.path("verdict").asText());
         assertFalse(r.path("pass").asBoolean());
@@ -133,7 +133,7 @@ class LeakageV7Test {
         p.add(new LeakageV7.Probe("shelves", LeakageV7.Kind.LEAKAGE, "leak", LeakageV7.Outcome.FINDING, "a hidden member"));
         LeakageV7.writePart(dir, "shelves", p, List.of(), List.of());
         LeakageV7.writePart(dir, "timing", List.of(new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t1", LeakageV7.Outcome.SHARED, "loaded"),
-                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "")), List.of(), sharedMeasurement());
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "", false, true)), List.of(), sharedMeasurement());
         assertEquals("FAIL", LeakageV7.join(dir).path("verdict").asText());
         assertEquals("FAIL\n", verdictFile());
         assertTrue(Files.readString(dir.resolve(LeakageV7.RESULT)).contains("\"probeVerdict\" : \"SHARED\""), "the probe's figure is still recorded");
@@ -152,9 +152,47 @@ class LeakageV7Test {
     void aSharedRunIsSharedInTheVerdictFile() throws Exception {
         allClean();
         LeakageV7.writePart(dir, "timing", List.of(new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t1", LeakageV7.Outcome.SHARED, "loaded"),
-                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "")), List.of(), sharedMeasurement());
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "", false, true)), List.of(), sharedMeasurement());
         assertEquals("SHARED", LeakageV7.join(dir).path("verdict").asText());
         assertEquals("SHARED\n", verdictFile());
+    }
+
+    // ---- S13 review items 3, 5, 6 (before the quiet run, S18 §4) ----------------------------------------------------------------------
+
+    @Test
+    void aSharedRunWhoseOnlyFiredControlIsTheFarPlantNotTwiceTheGateIsVoid() {
+        allClean();
+        LeakageV7.writePart(dir, "timing", List.of(new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t1", LeakageV7.Outcome.SHARED, "loaded"),
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "far plant", LeakageV7.Outcome.CONTROL_FIRED, ""),
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "twice the gate", LeakageV7.Outcome.SHARED, "unseen", false, true)), List.of(), List.of());
+        JsonNode r = LeakageV7.join(dir);
+        assertEquals("VOID", r.path("verdict").asText(), "a shift far past the gate proves nothing about a 1 ms one");
+        assertTrue(r.path("plantedLeakDetected").asBoolean());
+        assertFalse(r.path("plantedTwiceGateShiftDetected").asBoolean());
+    }
+
+    @Test
+    void oneSidedProbesAreCountedAndNamedForWhoeverClosesOnShared() throws Exception {
+        allClean();
+        LeakageV7.writePart(dir, "timing", List.of(new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t1", LeakageV7.Outcome.SHARED, "loaded", true, false),
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "t2", LeakageV7.Outcome.SHARED, "loaded"),
+                new LeakageV7.Probe("timing", LeakageV7.Kind.TIMING, "control", LeakageV7.Outcome.CONTROL_FIRED, "", false, true)), List.of(), List.of());
+        JsonNode r = LeakageV7.join(dir);
+        assertEquals("SHARED", r.path("verdict").asText());
+        assertEquals(1, r.path("oneSidedCount").asInt());
+        assertEquals("t1", r.path("oneSided").get(0).path("probe").asText());
+        String md = Files.readString(dir.resolve("leakage-v7.md"));
+        assertTrue(md.contains("(1 one-sided)") && md.contains("## One-sided undecided probes") && md.contains("**timing** t1"), md);
+    }
+
+    @Test
+    void onlyTimingIsExcusedFromAFiredControlBySharedProbes() {
+        allClean();
+        LeakageV7.writePart(dir, "shelves", List.of(new LeakageV7.Probe("shelves", LeakageV7.Kind.LEAKAGE, "p", LeakageV7.Outcome.CLEAN, ""),
+                new LeakageV7.Probe("shelves", LeakageV7.Kind.TIMING, "s", LeakageV7.Outcome.SHARED, "loaded")), List.of(), List.of());
+        JsonNode r = LeakageV7.join(dir);
+        assertEquals("FAIL", r.path("verdict").asText());
+        assertEquals("shelves", r.path("familiesWithoutAControl").get(0).asText());
     }
 
     @Test

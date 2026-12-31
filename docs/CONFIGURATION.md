@@ -74,6 +74,23 @@ under the production profile (`suci.identity.seed-admin`, `SUCI_SEED_ADMIN=false
 
 **Before production.** The production profile refuses to start while any account a first start created still signs in with either published password (`suci-dev-admin123` or `suci-dev-approver123`). It checks every name the seed used, whatever the configuration called it (the audit log records each as `user.seeded`), as well as the two built-in names: change the passwords, or disable the accounts and name your own people. It warns at start when fewer than two active people hold `change.approve` over the whole installation (system-admin and compliance-officer count), because with one, whoever proposes a grant leaves no one else to approve it.
 
+## The demo mark (S18)
+
+`suci.demo` (`SUCI_DEMO`; default false) marks an installation that holds demo data: the pilot kit's Bank of Example. With it on, the
+console shows "Demo data" on every page and in every export, `GET /api/v1/health/live` and `/ready` carry `"demo": true`, the sitemap shows
+the tour (`/tour`), and the passwords the kit made for its demo people sign in. **The production profile refuses to start with it on**, in one
+sentence. An installation that signs in through an OpenID Connect provider (`suci.auth.oidc.enabled`) refuses the demo accounts.
+
+- Demo passwords are made only by `POST /api/v1/admin/people/{id}/demo-password` (role.assign over the installation, active people only,
+  under the mark): the server makes a random 24-character password, marks it demo (`principal_passwords.demo`, schema 0.30.0) and returns it
+  once with `Cache-Control: no-store`. It is never logged and never in an audit line (`principal.demo-password` records who and for whom).
+  Without the mark the door answers 404, and a demo password does not sign in at all: the same answer and the same work as an unknown name.
+  Any later ordinary password change clears the mark.
+- `GET /api/v1/auth/demo-people` (the console's service identity, under the mark) lists each demo person's id, name and roles for the
+  sign-in page. It never lists a password.
+- The kit starts the server for its first time with `SUCI_IDENTITY_SEED_PASSWORD` and `SUCI_IDENTITY_SEED_APPROVER_PASSWORD` set to random
+  values, so no account of a pilot installation ever answers to a published password.
+
 **Bootstrap order.**
 
 1. Start once *outside* production on the new database, with your own names and passwords (`SUCI_SEED_USERNAME`, `SUCI_SEED_PASSWORD`, `suci.identity.seed-approver-username` and `-password`). The first administrator and the first approver are created together, in one transaction, or neither is.

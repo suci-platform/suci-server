@@ -68,6 +68,11 @@ final class Child {
         command.addAll(args.apply(port, keyFile));
         Files.createDirectories(logFile.getParent());
         rotate(logFile);
+        // S13 review item 20: the child's log is the server user's alone (rw-------, an owner-only ACL on Windows), before a byte is written
+        if (!Files.exists(logFile)) {
+            Files.createFile(logFile);
+        }
+        PinnedFolder.permissions(logFile, "rw-------");
         ProcessBuilder pb = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()))
                 .redirectInput(ProcessBuilder.Redirect.from(nullFile())).directory(runDir.toFile());
         cleanEnvironment(pb.environment(), libraryDir);

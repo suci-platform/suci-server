@@ -640,3 +640,23 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A rejected Edition stays held** until a curator withdraws it; the author sends a new Edition.
 - **A binding is replaced, never removed.** Removing a review needs its own two-person change, which is not built (R4).
 - **A step's permission counts through roles only,** and the approver must read the document now (walls included); a grant by Library Card ACL does not make a reviewer.
+
+## The pilot bank and Windows (S18)
+
+- **The pilot is Bank of Example on the owner's laptop, with demo data**: no bank's people, documents or network. It proves the product works
+  end to end on Linux and on Windows; it proves nothing about size or speed. Every bench and every timed figure of R2 and R3 is deferred to the
+  performance run after R3; R3 claims no time, rate or recall figure.
+- **The demo mark** (`suci.demo`) and its demo sign-ins are refused under the production profile and on an installation that signs in through an
+  OpenID Connect provider. A demo installation is for showing the product, never for a bank's own documents.
+- **Unsigned binaries.** `llama-server.exe` and the launchers are not code-signed. A bank with AppLocker or WDAC needs the signed build, owed before
+  Sūci is installed on any bank's Windows machine; until then an allow rule by hash (docs/WINDOWS.md, 5a).
+- **The win-x64 runtime.** Until our own MSVC build of the pinned llama.cpp commit is in `suci-models`, upstream's archive for the same tag, pinned
+  by hash, may stand in on the owner's laptop only; the R3 gate report says which one ran.
+- **The linux-x64 runtime** pinned today is the build machine's test build (`"portable": false`: glibc 2.43, shared libstdc++, OpenSSL and libgomp):
+  it does not start on RHEL 8 or 9. The `manylinux_2_28` build (tools/llama-runtime/build-linux.sh) replaces it before Sūci is installed anywhere
+  but the build machine and the owner's laptop.
+- **The quiet leakage run** (S13 ruling, S16 ruling 6): judged in S18 on the owner's laptop when it can be left alone. If three attempts end SHARED,
+  every undecided probe gets its own line here and the debt moves to "before any bank's own documents or people"; GIN-first search stays built
+  and off until every one of its probes is CLEAN.
+- **Not yet verified on Windows** (to be found in the first install, docs/WINDOWS.md 5b): pgvector's HNSW through the EDB build; ending an orphaned
+  bundled model by its process handle; file replace under Defender; long paths under the lake folder.

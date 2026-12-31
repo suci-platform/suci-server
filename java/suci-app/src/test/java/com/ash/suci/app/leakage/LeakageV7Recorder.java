@@ -30,17 +30,27 @@ public final class LeakageV7Recorder implements TestWatcher, BeforeAllCallback, 
 
     /** Records a residual the contract states, measured by the running test class. */
     public static void residual(String family, String name, String detail, Map<String, Object> figures) {
-        Class<?> c = current;
-        RESIDUALS.computeIfAbsent(c == null ? Object.class : c, k -> new CopyOnWriteArrayList<>()).add(new LeakageV7.Residual(family, name, detail, figures));
+        RESIDUALS.computeIfAbsent(running(), k -> new CopyOnWriteArrayList<>()).add(new LeakageV7.Residual(family, name, detail, figures));
     }
 
     /** Records figures reported beside a gate (K-S D and p beside the paired shift), which neither pass nor fail the run. */
     public static void measured(String family, String name, String detail, Map<String, Object> figures) {
-        Class<?> c = current;
-        MEASURED.computeIfAbsent(c == null ? Object.class : c, k -> new CopyOnWriteArrayList<>()).add(new LeakageV7.Residual(family, name, detail, figures));
+        MEASURED.computeIfAbsent(running(), k -> new CopyOnWriteArrayList<>()).add(new LeakageV7.Residual(family, name, detail, figures));
     }
 
-    private record Tag(String family, boolean control, boolean timing) {
+    /**
+     * The v7 class whose tests are running (S13 review item 7). The v7 classes run one at a time (they share this one field); figures recorded
+     * while none is running would never be written, so they are refused.
+     */
+    private static Class<?> running() {
+        Class<?> c = current;
+        if (c == null) {
+            throw new IllegalStateException("Leakage v7 figures were recorded while no v7 test class was running.");
+        }
+        return c;
+    }
+
+    private record Tag(String family, boolean control, boolean timing, boolean twiceGate) {
     }
 
     private static Tag tag(ExtensionContext ctx) {
@@ -49,15 +59,19 @@ public final class LeakageV7Recorder implements TestWatcher, BeforeAllCallback, 
         V7 cls = ctx.getRequiredTestClass().getAnnotation(V7.class);
         String family = own != null && !own.family().isEmpty() ? own.family() : cls == null ? "unknown" : cls.family();
         boolean timing = (own != null && own.timing()) || (own == null || own.family().isEmpty()) && cls != null && cls.timing();
-        return new Tag(family, own != null && own.control(), timing);
+        return new Tag(family, own != null && own.control(), timing, own != null && own.twiceGate());
     }
 
     private void add(ExtensionContext ctx, LeakageV7.Outcome outcome, String detail) {
+        add(ctx, outcome, detail, false);
+    }
+
+    private void add(ExtensionContext ctx, LeakageV7.Outcome outcome, String detail, boolean oneSided) {
         current = ctx.getRequiredTestClass();
         Tag t = tag(ctx);
         PROBES.computeIfAbsent(ctx.getRequiredTestClass(), k -> new CopyOnWriteArrayList<>()).add(new LeakageV7.Probe(t.family(),
                 t.timing() ? LeakageV7.Kind.TIMING : LeakageV7.Kind.LEAKAGE, ctx.getRequiredTestClass().getSimpleName() + "." + ctx.getDisplayName(),
-                outcome, detail));
+                outcome, detail, oneSided, t.twiceGate()));
     }
 
     @Override
@@ -75,7 +89,12 @@ public final class LeakageV7Recorder implements TestWatcher, BeforeAllCallback, 
 
     @Override
     public void testAborted(ExtensionContext ctx, Throwable cause) {
-        add(ctx, cause instanceof MachineShared ? LeakageV7.Outcome.SHARED : LeakageV7.Outcome.SKIPPED, String.valueOf(cause.getMessage()));
+        if (cause instanceof MachineShared m) {
+            // S13 review item 6: only a timing probe may refuse to judge; any other that aborts so could not run
+            add(ctx, tag(ctx).timing() ? LeakageV7.Outcome.SHARED : LeakageV7.Outcome.ERROR, String.valueOf(cause.getMessage()), m.oneSided());
+            return;
+        }
+        add(ctx, LeakageV7.Outcome.SKIPPED, String.valueOf(cause.getMessage()));
     }
 
     @Override

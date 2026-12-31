@@ -77,6 +77,9 @@ class BundledRealModelTest {
             assertTrue(answers.getFirst().contains("5,000,000") || answers.getFirst().contains("5000000"), answers.getFirst());
             String log = Files.readString(home.resolve("logs/llm-bundled.log"), StandardCharsets.UTF_8);
             assertFalse(log.contains("Northwind") || log.contains("revolving facility"), "the log never holds passage text");
+            // S13 review item 20: the log is the server user's alone (rw-------; an owner-only ACL where there are no POSIX modes)
+            assertTrue(PinnedFolder.ownerOnly(home.resolve("logs/llm-bundled.log")), "the child's log is owner-only");
+            assertTrue(PinnedFolder.ownerOnly(home.resolve("run")) && PinnedFolder.ownerOnly(home.resolve("cache/runtime")), "run/ and cache/runtime");
             assertEquals(2, records.count("ALLOWED", "start"));
         } finally {
             p.close();

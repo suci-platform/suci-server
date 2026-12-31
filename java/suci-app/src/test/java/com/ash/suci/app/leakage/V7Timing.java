@@ -53,6 +53,9 @@ public final class V7Timing {
         long run() throws Exception;
     }
 
+    /** Gate mode's one sentence where the load cannot be read (off Linux): the run cannot be called quiet. */
+    static final String UNKNOWN_LOAD = "Gate mode cannot read this machine's load, so it cannot know the machine is quiet: run the quiet run on Linux.";
+
     /** The most one-minute load a gate-mode measurement may start or end with. */
     public static final double GATE_LOAD = 3.0;
     /** How long gate mode waits for the load to fall before it gives up on the run. */
@@ -158,6 +161,10 @@ public final class V7Timing {
         List<Attempt> seen = new ArrayList<>();
         boolean doubted = false;
         boolean gate = gate();
+        if (gate && load()[0] < 0) {
+            // S13 review item 4: a machine whose load cannot be read would pass as quiet at once; gate mode refuses it instead
+            throw new IllegalStateException(UNKNOWN_LOAD);
+        }
         for (int k = 0; k < attempts; k++) {
             Attempt t;
             int tries = 0;
@@ -253,9 +260,50 @@ public final class V7Timing {
                 if (gate()) {
                     throw new AssertionError("Gate mode allows no undecided probe: " + r);
                 }
-                throw new MachineShared("The machine was too loaded to judge " + r.what() + ": repeat the run on a quieter machine (" + r + ").");
+                throw new MachineShared("The machine was too loaded to judge " + r.what() + ": repeat the run on a quieter machine (" + r + ").",
+                        r.oneSided());
             }
         }
+    }
+
+    /**
+     * The planted shift of twice the gate on a real door (S13 review item 3): {@code b} followed by a spin of max(1 ms, 4% of {@code a}'s median),
+     * against {@code a}, judged without the load rule. It must be a FINDING. Not found, the probe is SHARED (the run is then VOID at best) and
+     * gate mode fails: a shift far past the gate shows the gate works, this one shows a 1 ms leak could be seen on this machine today.
+     */
+    public static Result judgeTwiceGate(String what, Call a, Call b) throws Exception {
+        double[] warm = new double[WARM_UP];
+        for (int i = 0; i < WARM_UP; i++) {
+            warm[i] = a.run();
+        }
+        long plant = plantNanos(median(warm) / 1e6);
+        return judge(what + " (planted " + round(plant / 1e6) + " ms)", WARM_UP, SAMPLES, ATTEMPTS, a, () -> b.run() + spin(plant), Double.POSITIVE_INFINITY);
+    }
+
+    /** Twice the gate for a call of this median: max(1 ms, 4% of it), in nanoseconds. */
+    public static long plantNanos(double medianMillis) {
+        return Math.round(2 * Math.max(MAX_SHIFT_MILLIS, MAX_SHIFT_SHARE * medianMillis) * 1e6);
+    }
+
+    /** Spins (wall time, as a slower call would take) for at least {@code nanos}; returns the nanoseconds spent. */
+    static long spin(long nanos) {
+        long t = System.nanoTime();
+        while (System.nanoTime() - t < nanos) {
+            Thread.onSpinWait();
+        }
+        return System.nanoTime() - t;
+    }
+
+    /** The planted shift of twice the gate must be a FINDING; unseen it is SHARED (VOID at best), and gate mode fails. */
+    public static void requireTwiceGate(String family, Result r) {
+        LeakageV7Recorder.measured(family, r.what(), "the planted shift of twice the gate, which the gate must find in the same run", r.figures());
+        if (r.verdict() == Verdict.FINDING) {
+            return;
+        }
+        if (gate()) {
+            throw new AssertionError("Gate mode: the planted shift of twice the gate went unseen: " + r);
+        }
+        throw new MachineShared("The planted shift of twice the gate went unseen, so this run cannot count (" + r + ").");
     }
 
     /** A planted leak's control: it must be a FINDING; SHARED aborts as above, CLEAN means the probe is blind. */

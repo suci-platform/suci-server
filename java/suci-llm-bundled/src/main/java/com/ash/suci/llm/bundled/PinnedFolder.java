@@ -6,8 +6,17 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * A folder of {@code suci-models} read against the {@code pieces.json} this server was built with: the copy beside the files must be the pinned
@@ -49,18 +58,57 @@ final class PinnedFolder {
         return ModelPieces.read(folder);
     }
 
-    /** rwx------ where the file store has POSIX permissions; elsewhere (Windows) the folder keeps the ACL it inherits from the node's home. */
+    /**
+     * rwx------ (S13 review item 16): POSIX modes where the file store has them; elsewhere (Windows) an ACL that names only this process's user,
+     * inherited by what is made inside, so no other user of the machine reads the key, the pid, the log or the runtime.
+     */
     static void createPrivate(Path dir) throws IOException {
         Files.createDirectories(dir);
-        if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        permissions(dir, "rwx------");
+    }
+
+    /** The owner's part of {@code posix} as POSIX modes, or as an owner-only ACL where POSIX is not supported. */
+    static void permissions(Path file, String posix) throws IOException {
+        java.nio.file.FileStore store = Files.getFileStore(file);
+        if (store.supportsFileAttributeView("posix")) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(posix));
+        } else if (store.supportsFileAttributeView("acl")) {
+            ownerOnlyAcl(file, posix);
         }
     }
 
-    static void permissions(Path file, String posix) throws IOException {
-        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
-            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(posix));
+    private static void ownerOnlyAcl(Path file, String posix) throws IOException {
+        AclFileAttributeView view = Files.getFileAttributeView(file, AclFileAttributeView.class);
+        if (view == null) {
+            return;
         }
+        UserPrincipal me;
+        try {
+            me = file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name"));
+        } catch (IOException | UnsupportedOperationException e) {
+            me = view.getOwner();
+        }
+        Set<AclEntryPermission> perms = EnumSet.of(AclEntryPermission.READ_DATA, AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.READ_NAMED_ATTRS,
+                AclEntryPermission.READ_ACL, AclEntryPermission.SYNCHRONIZE);
+        if (posix.length() > 2 && posix.charAt(2) == 'x') {
+            perms.add(AclEntryPermission.EXECUTE);
+        }
+        if (posix.length() > 1 && posix.charAt(1) == 'w') {
+            perms = EnumSet.allOf(AclEntryPermission.class);
+        }
+        AclEntry.Builder b = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(me).setPermissions(perms);
+        if (Files.isDirectory(file)) {
+            b.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT);
+        }
+        view.setAcl(List.of(b.build()));
+    }
+
+    /** Whether only the owner may touch the file, where the store can say (POSIX); true where it cannot. */
+    static boolean ownerOnly(Path file) throws IOException {
+        if (!Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            return true;
+        }
+        return Files.getPosixFilePermissions(file).stream().allMatch(p -> p.name().startsWith("OWNER_"));
     }
 
     static void deleteQuietly(Path p) {

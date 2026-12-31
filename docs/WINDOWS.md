@@ -99,8 +99,38 @@ environment.
 - The PDF reader runs in a child JVM with an empty environment except `SystemRoot`, `WINDIR`, `TEMP` and `TMP`, which a Windows JVM needs;
   its crash file goes to `NUL`.
 - Files the lake replaces go through one retrying replace, since Windows refuses to replace a file another process holds open.
-- **Linux-only by design:** the scale bench (`java/suci-eval/bin/bench.sh`: bash, `nice`, `heavy.sh` and a bench container), `cluster-kit`
-  (suci-platform) and the container images. On Windows run single test classes with `mvnw.cmd ... -Dtest=...` instead.
+- **The bench stays a Linux wrapper until the performance run after Release 3** (S18 ruling). `java/suci-eval/bin/bench.sh` needs bash,
+  `nice`, `heavy.sh` and a bench container, and bench figures are judged on Linux only; its twin `bench.cmd` refuses with that one sentence.
+  No bench figure is claimed for R3. On Windows run single test classes with `mvnw.cmd ... -Dtest=...` instead. The container images are
+  Linux images; `cluster-kit\kit.cmd` (suci-platform) runs them through Docker Desktop.
+- **Every script has its `.cmd` twin** (S18): `bin\*.cmd`, `suci-eval\bin\*.cmd`, `tools\llama-runtime\*.cmd`, suci-platform's
+  `clone_all.cmd` and `cluster-kit\kit.cmd`, and the pilot kit's `pilot.cmd`.
+- **Owner-only files (S13 review items 16 and 20).** The bundled model's run folder (`<home>\run`: its key and pid files), the unpacked runtime
+  (`<home>\cache\runtime`) and the child's log (`<home>\logs\llm-bundled.log`) get an ACL naming only the account that runs the server,
+  inherited by what is made inside; on Linux they are `rwx------` and `rw-------`. A runtime folder holding a file its `runtime.json` does not
+  list is refused with one sentence, whoever unpacked it.
+- **Shutdown (item 19).** A stop never waits more than 10 s for a bundled model that is still loading: the server ends `llama-server.exe` by its
+  process handle and stops.
+- Tests that check POSIX modes do so only where the file store has them; the timing suites' gate mode (the quiet leakage run) refuses to run
+  where it cannot read the machine's load, which is everywhere but Linux; the embedder's speed measurement is `@DisabledOnOs(WINDOWS)`.
+
+## 5a. The bundled runtime and unsigned binaries (S18)
+
+- **win-x64 runtime.** Our own build is `tools\llama-runtime\build-windows.cmd` (MSVC, the C runtime static, OpenMP off) from the pinned
+  llama.cpp commit, packaged by `package.cmd` and pinned by its SHA-256 in `models.lock`. Until that build is in `suci-models`, upstream's
+  archive for the same tag, pinned by hash, may stand in **on the owner's laptop only**, and LIMITS says which one ran.
+- **Unsigned.** `llama-server.exe` and the launchers are not code-signed (owner decision 5 of S18). For an allow rule, take the hash from the
+  runtime folder's `runtime.json` (each file's SHA-256) or with `Get-FileHash -Algorithm SHA256 <file>`. A bank with AppLocker or WDAC needs
+  the signed build, which is owed before Sūci is installed on any bank's Windows machine.
+
+## 5b. Not yet verified on Windows (to be found in the first install)
+
+- pgvector's HNSW index through the EDB build made with nmake (Docker Desktop is the documented second way).
+- Ending a bundled model left by a killed server, by its process handle (`run\llm-bundled-<node>.pid`).
+- File replace under Defender with the exclusions of section 2.
+- Long paths under the lake folder.
+
+Each finding of the owner's Windows test is fixed in the code or written here as a difference.
 
 ## 6. Hosted models (Sprint 15)
 

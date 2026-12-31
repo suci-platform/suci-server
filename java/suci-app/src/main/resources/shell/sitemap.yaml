@@ -2,6 +2,7 @@
 # (a permission from the schema's vocabulary) a person must hold somewhere to see it; the server decides, the console only draws.
 # "-" is a separator. Icons are the console's icon names. `planned:` names the sprint that builds a page not built yet: the console shows
 # it greyed with that sprint, and opening it explains what it will do instead of failing. Remove it when the page ships.
+# `demo: true` (S18): the item exists only while the installation runs under the demo mark (suci.demo).
 menus:
   - label: Library
     items:
@@ -13,6 +14,8 @@ menus:
       - {href: /rooms, icon: room, label: Reading Rooms, note: "A Shelf, its graph and the Librarian", requires: content.read}
       - "-"
       - {href: /time-machine, icon: time, label: Time Machine, note: Everything as of any date, requires: content.read}
+      - "-"
+      - {href: /tour, icon: spark, label: The tour, note: "Twelve stops through Bank of Example, each one a test", demo: true}
   - label: Dock
     items:
       - {href: /dock, icon: dock, label: Receiving Dock, note: Uploads and their progress, requires: content.write}

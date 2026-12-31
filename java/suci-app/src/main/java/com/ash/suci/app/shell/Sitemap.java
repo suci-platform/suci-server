@@ -21,9 +21,21 @@ public class Sitemap {
 
     private final List<Map<String, Object>> menus;
     private final List<Map<String, Object>> tiles;
+    /** S18: under the demo mark the items marked {@code demo: true} (the tour) are shown, and the model carries the mark. */
+    private final boolean demo;
+
+    public Sitemap() throws IOException {
+        this(false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public Sitemap(com.ash.suci.app.profile.DemoMark mark) throws IOException {
+        this(mark.on());
+    }
 
     @SuppressWarnings("unchecked")
-    public Sitemap() throws IOException {
+    Sitemap(boolean demo) throws IOException {
+        this.demo = demo;
         try (InputStream in = Sitemap.class.getResourceAsStream("/shell/sitemap.yaml")) {
             Map<String, Object> doc = new Yaml(new SafeConstructor(new LoaderOptions())).load(in);
             this.menus = (List<Map<String, Object>>) doc.get("menus");
@@ -40,7 +52,7 @@ public class Sitemap {
                     if (!items.isEmpty() && !items.getLast().separator()) {
                         items.add(ShellModel.Item.SEPARATOR);
                     }
-                } else if (o instanceof Map<?, ?> i && holds(u, i.get("requires"))) {
+                } else if (o instanceof Map<?, ?> i && holds(u, i.get("requires")) && shown(i)) {
                     items.add(new ShellModel.Item(s(i, "href"), s(i, "icon"), s(i, "label"), s(i, "note"), false, planned(i)));
                 }
             }
@@ -51,9 +63,14 @@ public class Sitemap {
                 out.add(new ShellModel.Menu(String.valueOf(m.get("label")), items));
             }
         }
-        List<ShellModel.Tile> ts = tiles.stream().filter(t -> holds(u, t.get("requires")))
+        List<ShellModel.Tile> ts = tiles.stream().filter(t -> holds(u, t.get("requires")) && shown(t))
                 .map(t -> new ShellModel.Tile(s(t, "href"), s(t, "icon"), s(t, "title"), s(t, "text"), planned(t))).toList();
-        return new ShellModel(u, u.admin(), out, ts);
+        return new ShellModel(u, u.admin(), out, ts, demo, demo ? com.ash.suci.app.profile.DemoMark.LABEL : null);
+    }
+
+    /** An item marked {@code demo: true} exists only under the demo mark. */
+    private boolean shown(Map<?, ?> item) {
+        return demo || !Boolean.parseBoolean(String.valueOf(item.get("demo")));
     }
 
     /** {@code requires} is one power, or a list of which any one is enough. */

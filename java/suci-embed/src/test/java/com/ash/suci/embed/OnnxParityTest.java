@@ -106,6 +106,7 @@ class OnnxParityTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(value = org.junit.jupiter.api.condition.OS.WINDOWS, disabledReason = "reads /proc/loadavg; a speed figure is judged on Linux only")
     void throughputAndQueryLatencyUnderLoad() throws Exception {
         assumeTrue("1".equals(System.getenv("SUCI_TEST_EMBED_SPEED")), "SUCI_TEST_EMBED_SPEED=1 measures speed");
         List<String> sentences = new ArrayList<>();

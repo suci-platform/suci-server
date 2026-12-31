@@ -58,6 +58,11 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
     static final Duration RESTART_WINDOW = Duration.ofMinutes(10);
     /** After a refused start, no new attempt for this long, so a run of calls never joins gigabytes or starts a child once each. */
     static final Duration REFUSAL_PAUSE = Duration.ofSeconds(60);
+    /**
+     * S13 review item 19: how long a close or a restart waits for the lock. A start holds it for minutes (joining, loading, warming up), and a
+     * stuck child must never hang the server's shutdown: past this, close ends the child without the lock and the start fails on its own.
+     */
+    static final Duration LOCK_WAIT = Duration.ofSeconds(10);
     /** How long a warmed-up child must keep running before it counts as ready. */
     static final Duration SETTLE = Duration.ofMillis(250);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -92,11 +97,15 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
     private final ProviderInfo info;
     private final long modelBytes;
 
+    private final Duration lockWait;
     private final ReentrantLock lock = new ReentrantLock();
     private final AtomicInteger inFlight = new AtomicInteger();
     private final ScheduledExecutorService idleCheck;
+    // written under the lock; volatile so that a close that cannot get the lock can still end the child (item 19)
+    private volatile Child child;
+    /** The child of a start in progress (under the lock), so that a close that cannot get the lock can end it. */
+    private volatile Child starting;
     // guarded by lock
-    private Child child;
     private OpenAiCompatibleProvider wire;
     // read without the lock by report(): /health/ready must answer while a start holds the lock for minutes
     private volatile String state = IDLE;
@@ -105,10 +114,16 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
     private Instant notBefore = Instant.EPOCH;
     private boolean exhausted;
     private boolean everStarted;
-    private boolean closed;
+    private volatile boolean closed;
     private volatile Instant lastUse;
 
     BundledProvider(LlmSettings.Provider config, LlmSettings llm, BundledSettings settings, Memory memory, Launcher launcher, Audit audit, Clock clock) {
+        this(config, llm, settings, memory, launcher, audit, clock, LOCK_WAIT);
+    }
+
+    BundledProvider(LlmSettings.Provider config, LlmSettings llm, BundledSettings settings, Memory memory, Launcher launcher, Audit audit, Clock clock,
+            Duration lockWait) {
+        this.lockWait = lockWait;
         if (config.residency() != Residency.LOCAL) {
             throw new IllegalArgumentException("llm.provider." + config.name() + " is the bundled model, which is always local");
         }
@@ -195,7 +210,9 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
 
     /** An administrator's restart: forgets the failures that made the provider unavailable; the next call starts the child. */
     public void restart() {
-        lock.lock();
+        if (!tryLock()) {
+            throw new IllegalStateException("The bundled language model is still starting; ask for the restart again when it is ready or has failed.");
+        }
         try {
             stopChild("restart");
             restarts.clear();
@@ -226,15 +243,37 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
 
     @Override
     public void close() {
-        lock.lock();
-        try {
-            closed = true;
-            stopChild("server stop");
-        } finally {
-            lock.unlock();
+        closed = true;                                          // a start in progress sees it and gives its child up
+        if (tryLock()) {
+            try {
+                stopChild("server stop");
+            } finally {
+                lock.unlock();
+            }
+        } else {
+            // a start holds the lock (a child loading, or stuck): end its child without the lock; the start then fails and sees closed
+            Child c = starting, ready = child;
+            if (c != null) {
+                c.stop();
+            }
+            if (ready != null && ready != c) {
+                ready.stop();
+            }
+            LOG.warn("Bundled language model {}: a start held the lock for more than {} s at shutdown; its llama-server was ended without it.",
+                    config.model(), lockWait.toSeconds());
         }
         if (idleCheck != null) {
             idleCheck.shutdownNow();
+        }
+    }
+
+    /** The lock within {@link #lockWait}; false when a start still holds it then. */
+    private boolean tryLock() {
+        try {
+            return lock.tryLock(lockWait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -315,6 +354,10 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             try {
                 started = Child.start(launch.command(), (port, key) -> arguments(model.path(), port, key), settings.keyFile(), settings.pidFile(),
                         settings.logFile(), launch.libraryDir());
+                starting = started;
+                if (closed) {
+                    started.stop();                             // the close came while the child was being started
+                }
             } catch (IOException e) {
                 throw refuse("The bundled language model " + config.model() + " was not started: its runtime could not be run (" + e.getClass().getSimpleName()
                         + ").", detail, false);
@@ -325,6 +368,9 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 healthy = false;
+            }
+            if (closed) {
+                throw new ProviderException(ProviderException.Kind.UNAVAILABLE, "The bundled language model is stopping with the server.");
             }
             if (!healthy) {
                 boolean exited = !started.alive();
@@ -349,6 +395,9 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
                 throw refuse("The bundled language model " + config.model() + " was not started: llama-server ended right after its warm-up; see logs/llm-bundled.log.",
                         detail, true);
             }
+            if (closed) {
+                throw new ProviderException(ProviderException.Kind.UNAVAILABLE, "The bundled language model is stopping with the server.");
+            }
             child = started;
             wire = w;
             state = READY;
@@ -372,6 +421,8 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
             }
             throw refuse("The bundled language model " + config.model() + " was not started: " + e.getClass().getSimpleName() + " while starting it.", detail,
                     false);
+        } finally {
+            starting = null;
         }
     }
 

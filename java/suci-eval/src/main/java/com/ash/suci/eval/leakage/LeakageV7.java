@@ -33,7 +33,7 @@ import java.util.TreeMap;
  * may also come back {@link Outcome#SHARED}: the machine was too loaded for its figures to decide either way, so the probe refused to judge.
  * The verdict is then {@code SHARED}, which does not pass: the run must be repeated on a quieter machine, as the 1M bench's is. A SHARED run
  * counts (it may close a sprint, by the S13 ruling; the quiet run is due before the pilot bank) only when nothing was found, every non-timing
- * probe is clean, every family's control fired, and the planted timing shift was detected in the same run: if the planted shift went
+ * probe is clean, every family's control fired, and the planted shift of twice the gate (S13 review item 3) was detected in the same run: if the planted shift went
  * undetected, the machine was too loaded to see even a known leak, and the run is {@code VOID}.
  *
  * <p>The result passes only when every family ran, no probe found anything, no probe failed to run or was refused a judgement, and each
@@ -84,7 +84,14 @@ public final class LeakageV7 {
         SKIPPED
     }
 
-    public record Probe(String family, Kind kind, String name, Outcome outcome, String detail) {
+    /**
+     * One probe. {@code oneSided} marks a SHARED timing probe whose every measurement lay past the gate on the same side (S13 review item 5);
+     * {@code twiceGate} marks the planted shift of twice the gate, the control a SHARED run needs found in the same run (item 3).
+     */
+    public record Probe(String family, Kind kind, String name, Outcome outcome, String detail, boolean oneSided, boolean twiceGate) {
+        public Probe(String family, Kind kind, String name, Outcome outcome, String detail) {
+            this(family, kind, name, outcome, detail, false, false);
+        }
     }
 
     /** A residual the contract states, with its figures; also a measurement reported beside a gate (K-S beside the paired shift). */
@@ -102,7 +109,7 @@ public final class LeakageV7 {
         ArrayNode ps = n.putArray("probes");
         for (Probe p : probes) {
             ps.addObject().put("family", p.family()).put("kind", p.kind().name()).put("name", p.name()).put("outcome", p.outcome().name())
-                    .put("detail", p.detail());
+                    .put("detail", p.detail()).put("oneSided", p.oneSided()).put("twiceGate", p.twiceGate());
         }
         ArrayNode rs = n.putArray("residuals");
         for (Residual r : residuals) {
@@ -135,9 +142,9 @@ public final class LeakageV7 {
             families.put(f, family());
         }
         ArrayNode findings = JSON.createArrayNode(), errors = JSON.createArrayNode(), shared = JSON.createArrayNode();
-        ArrayNode residuals = JSON.createArrayNode(), measurements = JSON.createArrayNode();
+        ArrayNode residuals = JSON.createArrayNode(), measurements = JSON.createArrayNode(), oneSided = JSON.createArrayNode();
         int timing = 0;
-        boolean plantedShift = false;
+        boolean plantedShift = false, plantedControl = false;
         for (JsonNode part : parts) {
             for (JsonNode p : part.path("probes")) {
                 ObjectNode fam = families.computeIfAbsent(p.path("family").asText(), k -> family());
@@ -146,14 +153,21 @@ public final class LeakageV7 {
                 fam.put(key(o), fam.path(key(o)).asInt() + 1);
                 if ("TIMING".equals(p.path("kind").asText())) {
                     timing++;
-                    plantedShift |= o == Outcome.CONTROL_FIRED;
+                    plantedControl |= o == Outcome.CONTROL_FIRED;
+                    // S13 review item 3: only the planted shift of twice the gate shows a 1 ms leak could be seen on this machine today
+                    plantedShift |= o == Outcome.CONTROL_FIRED && p.path("twiceGate").asBoolean();
                 }
                 ObjectNode line = JSON.createObjectNode().put("family", p.path("family").asText()).put("kind", p.path("kind").asText("LEAKAGE"))
                         .put("probe", p.path("name").asText()).put("outcome", o.name()).put("detail", p.path("detail").asText());
                 switch (o) {
                     case FINDING, CONTROL_SILENT -> findings.add(line);
                     case ERROR, SKIPPED -> errors.add(line);
-                    case SHARED -> shared.add(line);
+                    case SHARED -> {
+                        shared.add(line);
+                        if (p.path("oneSided").asBoolean()) {
+                            oneSided.add(line);
+                        }
+                    }
                     default -> {
                     }
                 }
@@ -170,8 +184,8 @@ public final class LeakageV7 {
             ObjectNode fam = f.getValue();
             if (fam.path("probes").asInt() == 0) {
                 missing.add(f.getKey());
-            } else if (fam.path(key(Outcome.CONTROL_FIRED)).asInt() == 0 && fam.path(key(Outcome.SHARED)).asInt() == 0) {
-                silent.add(f.getKey());                       // a family whose control never fired has proved nothing
+            } else if (fam.path(key(Outcome.CONTROL_FIRED)).asInt() == 0 && !(f.getKey().equals("timing") && fam.path(key(Outcome.SHARED)).asInt() > 0)) {
+                silent.add(f.getKey());                       // a family whose control never fired has proved nothing; only timing is excused (item 6)
             }
             fam.put("controlFired", fam.path(key(Outcome.CONTROL_FIRED)).asInt() > 0 && fam.path(key(Outcome.CONTROL_SILENT)).asInt() == 0);
         }
@@ -179,7 +193,8 @@ public final class LeakageV7 {
         String verdict = verdict(!parts.isEmpty(), failed, !shared.isEmpty(), plantedShift);
         ObjectNode out = JSON.createObjectNode().put("suite", "leakage").put("version", "v7").put("at", Instant.now().toString())
                 .put("pass", "PASS".equals(verdict)).put("verdict", verdict).put("findingCount", findings.size()).put("errorCount", errors.size())
-                .put("sharedCount", shared.size()).put("timingProbes", timing).put("plantedTimingShiftDetected", plantedShift);
+                .put("sharedCount", shared.size()).put("oneSidedCount", oneSided.size()).put("timingProbes", timing)
+                .put("plantedTimingShiftDetected", plantedShift).put("plantedTwiceGateShiftDetected", plantedShift).put("plantedLeakDetected", plantedControl);
         missing.forEach(out.putArray("missingFamilies")::add);
         silent.forEach(out.putArray("familiesWithoutAControl")::add);
         ObjectNode fams = out.putObject("families");
@@ -187,6 +202,7 @@ public final class LeakageV7 {
         out.set("findings", findings);
         out.set("errors", errors);
         out.set("shared", shared);
+        out.set("oneSided", oneSided);
         out.set("residuals", residuals);
         out.set("measurements", measurements);
         try {
@@ -201,7 +217,7 @@ public final class LeakageV7 {
 
     /**
      * The run's one word: NOTRUN when no part was written at all; FAIL on any finding, error, skipped probe, missing family or family with no
-     * fired control; PASS when nothing was left undecided; otherwise SHARED if the planted timing shift was detected in the same run, VOID if not.
+     * fired control; PASS when nothing was left undecided; otherwise SHARED if the planted shift of twice the gate was detected in the same run, VOID if not.
      */
     static String verdict(boolean anyPart, boolean failed, boolean shared, boolean plantedShift) {
         if (!anyPart) {
@@ -236,13 +252,14 @@ public final class LeakageV7 {
         StringBuilder b = new StringBuilder("# Leakage suite v7\n\n")
                 .append(switch (verdict) {
                     case "PASS" -> "**Pass.** ";
-                    case "SHARED" -> "**Shared machine: not judged.** The planted timing shift was detected in this run. ";
-                    case "VOID" -> "**Void: not a pass.** The machine was too loaded to detect even the planted timing shift. ";
+                    case "SHARED" -> "**Shared machine: not judged.** The planted shift of twice the gate was detected in this run. ";
+                    case "VOID" -> "**Void: not a pass.** The machine was too loaded to detect even the planted shift of twice the gate. ";
                     case "NOTRUN" -> "**Not run.** No family wrote a part. ";
                     default -> "**Fail.** ";
                 })
                 .append(r.path("findingCount").asInt()).append(" findings, ").append(r.path("errorCount").asInt()).append(" errors, ")
-                .append(r.path("sharedCount").asInt()).append(" timing probes the machine left undecided.\n\n")
+                .append(r.path("sharedCount").asInt()).append(" timing probes the machine left undecided (").append(r.path("oneSidedCount").asInt())
+                .append(" one-sided).\n\n")
                 .append("| Family | Probes | Clean | Findings | Errors | Shared | Controls fired | Residuals |\n|---|---|---|---|---|---|---|---|\n");
         r.path("families").fields().forEachRemaining(f -> b.append("| ").append(f.getKey()).append(" | ").append(f.getValue().path("probes").asInt())
                 .append(" | ").append(f.getValue().path("clean").asInt()).append(" | ").append(f.getValue().path("findings").asInt())
@@ -256,6 +273,11 @@ public final class LeakageV7 {
                 r.path(section).forEach(f -> b.append("- **").append(f.path("family").asText()).append("** ").append(f.path("probe").asText()).append(" (")
                         .append(f.path("outcome").asText()).append("): ").append(f.path("detail").asText().replace('\n', ' ')).append('\n'));
             }
+        }
+        if (!r.path("oneSided").isEmpty()) {
+            // S16 ruling 6: whoever closes on SHARED sees these first: a shift the load only kept from being judged
+            b.append("\n## One-sided undecided probes (every measurement past the gate on the same side)\n\n");
+            r.path("oneSided").forEach(f -> b.append("- **").append(f.path("family").asText()).append("** ").append(f.path("probe").asText()).append('\n'));
         }
         if (!r.path("residuals").isEmpty()) {
             b.append("\n## Stated residuals\n\n");

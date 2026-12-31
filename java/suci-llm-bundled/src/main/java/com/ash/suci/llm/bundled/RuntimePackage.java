@@ -67,6 +67,11 @@ final class RuntimePackage {
             return ready(s.runtimeDir(), d, platform, null);
         }
         JsonNode d = description(folder, s.runtime(), platform);
+        try {
+            PinnedFolder.createPrivate(s.cacheRuntime());          // S13 review item 16: owner-only, whatever an earlier build left
+        } catch (IOException e) {
+            throw new ModelPieces.Failure("the runtime cache " + s.cacheRuntime() + " cannot be made private to the server's user", e);
+        }
         ModelPieces.Manifest m = PinnedFolder.read(folder, PinnedFolder.pin("runtime/" + s.runtime() + "/" + platform));
         ModelPieces.Entry zip = m.file(ZIP);
         if (zip == null || zip.cut()) {
@@ -74,6 +79,7 @@ final class RuntimePackage {
         }
         Path dir = s.cacheRuntime().resolve(zip.sha256());
         if (Files.isDirectory(dir)) {
+            nothingElse(dir, d);                                // something added to the runtime is refused, never cleaned up quietly
             try {
                 checkFiles(dir, d);
                 return ready(dir, d, platform, zip.sha256());
@@ -118,7 +124,29 @@ final class RuntimePackage {
         }
     }
 
+    /**
+     * Every file runtime.json lists, with its size and hash; and nothing else (S13 review item 16): a folder holding a file the description does
+     * not list (a planted library the loader would pick up, say) is refused, whoever unpacked it.
+     */
     private static void checkFiles(Path dir, JsonNode d) {
+        nothingElse(dir, d);
+        listed(dir, d);
+    }
+
+    private static void nothingElse(Path dir, JsonNode d) {
+        try (Stream<Path> in = Files.list(dir)) {
+            for (Path f : in.sorted().toList()) {
+                String name = f.getFileName().toString();
+                if (!d.path("files").has(name) && !name.equals(DESCRIPTION)) {   // an operator's folder may keep its own runtime.json
+                    throw new ModelPieces.Failure("the runtime folder " + dir + " holds " + name + ", which " + DESCRIPTION + " does not list; remove it");
+                }
+            }
+        } catch (IOException e) {
+            throw new ModelPieces.Failure("the runtime folder " + dir + " cannot be listed", e);
+        }
+    }
+
+    private static void listed(Path dir, JsonNode d) {
         for (var it = d.path("files").properties().iterator(); it.hasNext();) {
             var p = it.next();
             Path f = dir.resolve(p.getKey());

@@ -11,7 +11,19 @@ public final class MachineShared extends TestAbortedException {
 
     private static final long serialVersionUID = 1L;
 
+    /** Every measurement lay past the gate on the same side: a shift the load only kept from being judged (S13 review item 5). */
+    private final boolean oneSided;
+
     public MachineShared(String sentence) {
+        this(sentence, false);
+    }
+
+    public MachineShared(String sentence, boolean oneSided) {
         super(sentence);
+        this.oneSided = oneSided;
+    }
+
+    public boolean oneSided() {
+        return oneSided;
     }
 }
