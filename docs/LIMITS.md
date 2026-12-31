@@ -614,3 +614,23 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **Stale-answer notices** compare a used passage's hash with the new Edition's passages, so they wait until those passages are written; with search off for the document there are none to compare and no notice is made. A notice is checked against the asker's scope now, as S14 re-reads an old answer, and is not shown, nor hinted at, when the check fails.
 - **A shred during a run** writes nothing about the shredded Edition: a run whose source or previous Edition is shredded before it is written fails with one sentence, and an edge into a shredded dependent is dropped.
 - **`leakage-v10:t3`** An owner's task list with 10,000 withheld edges around their documents, against none: on the shared machine every measurement lay above the gate (+1.6 ms against 0.5 ms, load 24–49; rerun with the development administrator present, +1.3 to +1.7 ms, load 27–32). Withheld edges are not stored, so the suspect is the heavy world's 10,000 extra documents under the scope and node joins of the list, not the tasks. Not located, and not a pass: the quiet run (`leakage-v10.sh --gate`) settles it before the pilot bank (S18). If it holds there it is a finding.
+
+## The pilot bank and Windows (S18)
+
+- **The pilot is Bank of Example on the owner's laptop, with demo data**: no bank's people, documents or network. It proves the product works
+  end to end on Linux and on Windows; it proves nothing about size or speed. Every bench and every timed figure of R2 and R3 is deferred to the
+  performance run after R3; R3 claims no time, rate or recall figure.
+- **The demo mark** (`suci.demo`) and its demo sign-ins are refused under the production profile and on an installation that signs in through an
+  OpenID Connect provider. A demo installation is for showing the product, never for a bank's own documents.
+- **Unsigned binaries.** `llama-server.exe` and the launchers are not code-signed. A bank with AppLocker or WDAC needs the signed build, owed before
+  Sūci is installed on any bank's Windows machine; until then an allow rule by hash (docs/WINDOWS.md, 5a).
+- **The win-x64 runtime.** Until our own MSVC build of the pinned llama.cpp commit is in `suci-models`, upstream's archive for the same tag, pinned
+  by hash, may stand in on the owner's laptop only; the R3 gate report says which one ran.
+- **The linux-x64 runtime** pinned today is the build machine's test build (`"portable": false`: glibc 2.43, shared libstdc++, OpenSSL and libgomp):
+  it does not start on RHEL 8 or 9. The `manylinux_2_28` build (tools/llama-runtime/build-linux.sh) replaces it before Sūci is installed anywhere
+  but the build machine and the owner's laptop.
+- **The quiet leakage run** (S13 ruling, S16 ruling 6): judged in S18 on the owner's laptop when it can be left alone. If three attempts end SHARED,
+  every undecided probe gets its own line here and the debt moves to "before any bank's own documents or people"; GIN-first search stays built
+  and off until every one of its probes is CLEAN.
+- **Not yet verified on Windows** (to be found in the first install, docs/WINDOWS.md 5b): pgvector's HNSW through the EDB build; ending an orphaned
+  bundled model by its process handle; file replace under Defender; long paths under the lake folder.

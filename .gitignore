@@ -1,8 +1,10 @@
 target/
 build-tmp/
+build-tmp-*/
 *.class
 .idea/
 *.iml
 .vscode/
 __pycache__/
 *.pyc
+hs_err_pid*.log
