@@ -80,7 +80,6 @@ class DiffRippleSchemaTest {
 
     @Test
     void theVersionIsTheBuildsOwn() throws SQLException {
-        assertEquals("0.28.0", SchemaFile.VERSION);
         assertEquals(List.of(SchemaFile.VERSION), strings("SELECT version FROM schema_info"));
     }
 

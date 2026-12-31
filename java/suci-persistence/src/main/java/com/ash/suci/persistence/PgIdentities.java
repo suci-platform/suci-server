@@ -35,15 +35,23 @@ public final class PgIdentities implements Identities {
             + "WHERE ra.principal_id = ? AND ra.tx_to IS NULL AND ra.valid_from <= now() AND (ra.valid_to IS NULL OR ra.valid_to > now())";
 
     private final DataSource ds;
+    /** S18: whether this server runs under the demo mark ({@code suci.demo}); a demo password signs in only then. */
+    private final boolean demo;
 
     public PgIdentities(DataSource ds) {
+        this(ds, false);
+    }
+
+    public PgIdentities(DataSource ds, boolean demo) {
         this.ds = ds;
+        this.demo = demo;
     }
 
     @Override
     public Optional<UserProfile> verify(String username, String password) {
+        // a demo password is not there at all without the demo mark: the same work as for an unknown user, the same answer
         Optional<String> hash = one("SELECT pw.hash FROM principal_passwords pw JOIN principals p USING (principal_id) "
-                + "WHERE p.principal_id = ? AND p.active AND p.kind = 'USER'", rs -> rs.getString(1), username);
+                + "WHERE p.principal_id = ? AND p.active AND p.kind = 'USER' AND (? OR NOT pw.demo)", rs -> rs.getString(1), username, demo);
         boolean ok = Passwords.matches(password, hash.orElse(DUMMY)) && hash.isPresent();   // the same work for unknown users
         return ok ? profile(username) : Optional.empty();
     }
@@ -53,8 +61,36 @@ public final class PgIdentities implements Identities {
         String hash = Passwords.hash(password);
         if (count("INSERT INTO principal_passwords (principal_id, hash, must_change) SELECT principal_id, ?, ? FROM principals "
                 + "WHERE principal_id = ? AND kind = 'USER' ON CONFLICT (principal_id) DO UPDATE SET hash = EXCLUDED.hash, "
-                + "must_change = EXCLUDED.must_change, changed_at = now()", hash, mustChange, username) != 1) {
+                + "must_change = EXCLUDED.must_change, changed_at = now(), demo = FALSE", hash, mustChange, username) != 1) {
             throw new IdentityException("not a user: " + username);
+        }
+    }
+
+    @Override
+    public void setDemoPassword(String username, String password) {
+        if (!demo) {
+            throw new IdentityException("demo passwords are made only under the demo mark (suci.demo)");
+        }
+        String hash = Passwords.hash(password);
+        if (count("INSERT INTO principal_passwords (principal_id, hash, must_change, demo) SELECT principal_id, ?, FALSE, TRUE FROM principals "
+                + "WHERE principal_id = ? AND kind = 'USER' AND active ON CONFLICT (principal_id) DO UPDATE SET hash = EXCLUDED.hash, "
+                + "must_change = FALSE, changed_at = now(), demo = TRUE", hash, username) != 1) {
+            throw new IdentityException("not an active user: " + username);
+        }
+    }
+
+    @Override
+    public List<String> demoUsernames() {
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT pw.principal_id FROM principal_passwords pw JOIN principals p USING (principal_id) "
+                     + "WHERE pw.demo AND p.active AND p.kind = 'USER' ORDER BY 1")) {
+            List<String> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IdentityException("reading the demo accounts failed: " + e.getMessage(), e);
         }
     }
 

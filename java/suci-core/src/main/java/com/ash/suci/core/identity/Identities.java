@@ -58,4 +58,17 @@ public interface Identities {
     default boolean signsInWith(String username, String password) {
         return verify(username, password).isPresent();
     }
+
+    /**
+     * S18, the pilot kit: sets a password marked demo for an active user. It signs in only while the server runs under the demo mark
+     * ({@code suci.demo}), which the production profile refuses; any later {@link #setPassword} clears the mark. Refused without the mark.
+     */
+    default void setDemoPassword(String username, String password) {
+        throw new IdentityException("demo passwords are not kept by this store");
+    }
+
+    /** S18: the active users whose password is a demo password, sorted (the console's sign-in page lists them under the demo mark). */
+    default java.util.List<String> demoUsernames() {
+        return java.util.List.of();
+    }
 }

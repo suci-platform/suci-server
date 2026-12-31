@@ -63,8 +63,9 @@ public class ServerConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    Identities identities(DataSource ds) {
-        return new PgIdentities(ds);
+    Identities identities(DataSource ds, org.springframework.core.env.Environment env) {
+        // S18: demo passwords sign in only under the demo mark (DemoMark refuses the mark under production)
+        return new PgIdentities(ds, com.ash.suci.app.profile.DemoMark.demoSignIns(env));
     }
 
     @Bean

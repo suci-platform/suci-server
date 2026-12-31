@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.28.0');
+INSERT INTO schema_info (version) VALUES ('0.30.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -105,7 +105,10 @@ CREATE TABLE principal_passwords (
   principal_id  TEXT PRIMARY KEY REFERENCES principals(principal_id),
   hash          TEXT NOT NULL,                        -- pbkdf2-sha256$<iterations>$<salt>$<hash> (Passwords.java)
   must_change   BOOLEAN NOT NULL DEFAULT FALSE,
-  changed_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+  changed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- S18 (0.30.0): a password the pilot kit made for a demo person. It signs in only while the server runs with suci.demo on, which the
+  -- production profile refuses; any other password change clears it.
+  demo          BOOLEAN NOT NULL DEFAULT FALSE);
 
 -- A person signing in with an OpenID Connect provider (Entra ID, Okta, Ping), between the redirect and the callback: kept here so any node
 -- may finish what another began. Single use (taken and deleted at the callback) and short-lived. The PKCE verifier and nonce never leave
