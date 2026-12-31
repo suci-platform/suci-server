@@ -168,6 +168,24 @@ class R2GateTest {
         return c;
     }
 
+    static final String NO_SCOPE = "org.opentest4j.TestAbortedException: Assumption failed: this store gives no Shelf scope";
+
+    /** A kit suite with two shelf cases and one other; {@code skip} gives the child of the case of that index (0 and 1 are the shelf cases). */
+    void kitSuite(String suite, Map<Integer, String> skip) throws Exception {
+        List<String> names = List.of("throughAShelfTheSameAnswerAsJenaOverItsMembers(String, String)[1]",
+                "throughAShelfTheSameAnswerAsJenaOverItsMembers(String, String)[2]", "sameAnswerAsJena(String, String)[1]");
+        StringBuilder cases = new StringBuilder();
+        for (int i = 0; i < names.size(); i++) {
+            cases.append("<testcase name=\"").append(names.get(i)).append("\">").append(skip.getOrDefault(i, "")).append("</testcase>");
+        }
+        Files.writeString(dir.resolve("out/conformance/TEST-com.ash.suci.x." + suite + ".xml"), "<?xml version=\"1.0\"?><testsuite name=\"com.ash.suci.x."
+                + suite + "\" tests=\"" + names.size() + "\" failures=\"0\" errors=\"0\" skipped=\"" + skip.size() + "\">" + cases + "</testsuite>");
+    }
+
+    static String skipped(String why) {
+        return "<skipped type=\"org.opentest4j.TestAbortedException\"><![CDATA[" + why + "\n\tat x.Kit.method(Kit.java:69)]]></skipped>";
+    }
+
     record Ran(int code, String out, JsonNode report) {
         JsonNode item(int n) {
             return report.path("items").get(n - 1);
@@ -364,6 +382,46 @@ class R2GateTest {
         assertTrue(models.contains("test fixture"), models);
         assertTrue(models.contains("swap without a card was not refused"), models);
         assertTrue(r.item(5).path("failures").toString().contains("FusekiLeakageTest was not green"));
+    }
+
+    @Test
+    void onlyTheShelfCasesOfTheStoreWithNoShelfScopeMayBeSkipped() throws Exception {
+        green();
+        for (String s : List.of("PgSparqlConformanceTest", "SparqlConformanceTest", "FusekiSparqlConformanceTest")) {
+            kitSuite(s, Map.of());
+        }
+        kitSuite("ScopedReaderConformanceTest", Map.of(0, skipped(NO_SCOPE), 1, skipped(NO_SCOPE)));
+        Ran r = gate(Map.of());
+        assertEquals(0, r.code(), r.out());
+        assertEquals("2 skipped by design, the same cases ran on PostgreSQL, the plugin and Fuseki", r.item(5).path("figures").path("skippedByDesign").asText());
+
+        kitSuite("ScopedReaderConformanceTest", Map.of(0, skipped(NO_SCOPE), 1, skipped("Assumption failed: no server")));
+        r = gate(Map.of());
+        assertEquals("FAIL", r.item(5).path("status").asText());
+        assertTrue(r.item(5).path("failures").toString().contains("another reason"), r.item(5).toString());
+
+        kitSuite("ScopedReaderConformanceTest", Map.of(0, skipped(NO_SCOPE)));
+        r = gate(Map.of());
+        assertEquals("FAIL", r.item(5).path("status").asText());
+        assertTrue(r.item(5).path("failures").toString().contains("not the same cases"), r.item(5).toString());
+
+        kitSuite("ScopedReaderConformanceTest", Map.of(0, skipped(NO_SCOPE), 1, skipped(NO_SCOPE), 2, skipped(NO_SCOPE)));
+        assertEquals("FAIL", gate(Map.of()).item(5).path("status").asText(), "a case that is not a shelf case");
+
+        kitSuite("ScopedReaderConformanceTest", Map.of(0, skipped(NO_SCOPE), 1, skipped(NO_SCOPE)));
+        kitSuite("FusekiSparqlConformanceTest", Map.of(0, skipped(NO_SCOPE)));
+        r = gate(Map.of());
+        assertEquals("FAIL", r.item(5).path("status").asText());
+        assertTrue(r.item(5).path("failures").toString().contains("FusekiSparqlConformanceTest was not green"), r.item(5).toString());
+    }
+
+    @Test
+    void aModelNotInReleaseTwoThatTheGateDidNotHoldFailsItemSix() throws Exception {
+        green();
+        parts(all -> all.get("models").put("held", List.of(Map.of("model", "phi", "refused", false))));
+        Ran r = gate(Map.of());
+        assertEquals("FAIL", r.item(6).path("status").asText());
+        assertTrue(r.item(6).path("failures").toString().contains("did not hold it"), r.item(6).toString());
     }
 
     @Test

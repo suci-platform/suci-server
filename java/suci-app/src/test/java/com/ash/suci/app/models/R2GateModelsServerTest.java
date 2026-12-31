@@ -2,6 +2,7 @@
 package com.ash.suci.app.models;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,6 +33,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
@@ -49,6 +51,9 @@ import org.springframework.test.web.servlet.MockMvc;
  * {@code SUCI_R2_MODELS_LOCK}, and each {@code models/<model>/pieces.json} of this repository) must have a shipped card whose lock entry names
  * the same files and hashes; the card is written, given its signed exam report and approved with four eyes, and the model gate must then open
  * for its hash; a model swapped for one without a card must be refused.
+ *
+ * <p>Release 2 covers the models of {@code models.lock}. A folder under {@code models/} that the lock does not name and for which no card ships (the
+ * bundled language model) is not in Release 2: it is recorded as held, and the enforcing gate must refuse its hash.
  *
  * <p>The exam reports come from {@code SUCI_R2_EXAM_EVIDENCE}: a folder holding, at any depth, the {@code report.json} and
  * {@code report.sig.json} that {@code suci-eval exam run} wrote for the card (matched by the card's SHA-256; a PASSED verdict and a signature
@@ -154,6 +159,9 @@ class R2GateModelsServerTest {
                     });
                     String n = d.getFileName().toString();
                     InUse before = out.get(n);
+                    if (before == null && shippedCard(n) == null) {
+                        continue;                              // not in Release 2: see held()
+                    }
                     if (before != null && !before.files().equals(files)) {
                         throw new AssertionError("models.lock and pieces.json pin different files for " + n);
                     }
@@ -165,6 +173,33 @@ class R2GateModelsServerTest {
         for (var r : new org.springframework.core.io.support.PathMatchingResourcePatternResolver().getResources("classpath*:model-cards/*.json")) {
             String n = r.getFilename().substring(0, r.getFilename().length() - ".json".length());
             out.putIfAbsent(n, new InUse(n, "a shipped card only", null, null));
+        }
+        return out;
+    }
+
+    /**
+     * The folders under {@code models/} that are not in Release 2 (not in the lock and no shipped card), each with the SHA-256 of its model files
+     * ({@code .gguf} or {@code .onnx}).
+     */
+    static Map<String, List<String>> held(Set<String> inUse) throws Exception {
+        Map<String, List<String>> out = new TreeMap<>();
+        Path models = Path.of("../../models");
+        if (Files.isDirectory(models)) {
+            try (var dirs = Files.list(models)) {
+                for (Path d : dirs.filter(p -> Files.isRegularFile(p.resolve("pieces.json"))).sorted().toList()) {
+                    String n = d.getFileName().toString();
+                    if (inUse.contains(n)) {
+                        continue;
+                    }
+                    List<String> shas = new ArrayList<>();
+                    JSON.readTree(Files.readAllBytes(d.resolve("pieces.json"))).path("files").fields().forEachRemaining(f -> {
+                        if (f.getKey().endsWith(".gguf") || f.getKey().endsWith(".onnx")) {
+                            shas.add(f.getValue().path("sha256").asText());
+                        }
+                    });
+                    out.put(n, shas);
+                }
+            }
         }
         return out;
     }
@@ -237,6 +272,17 @@ class R2GateModelsServerTest {
             row.put("gateOpen", (answers ? gate.card(kind, modelSha, ModelGate.ANSWER) : gate.card(kind, modelSha)).isPresent());
             anyKind = kind;
         }
+        assertTrue(gate.enforcing(), "the gate is on");
+        List<Map<String, Object>> heldModels = new ArrayList<>();
+        for (var h : held(inUse().keySet()).entrySet()) {
+            assertFalse(h.getValue().isEmpty(), h.getKey() + " pins no model file");
+            for (String sha : h.getValue()) {
+                for (String k : List.of("LLM", "EMBED", "EXTRACT_T2")) {
+                    assertThrows(ModelHeld.class, () -> gate.require(k, sha, h.getKey()), h.getKey() + " as " + k);
+                }
+                heldModels.add(Map.of("model", h.getKey(), "modelSha256", sha, "status", "not in Release 2: held", "refused", true));
+            }
+        }
         Map<String, Object> swap = new LinkedHashMap<>();
         String swapped = Hashes.sha256("a model put in place of the approved one");
         String kind = anyKind == null ? "EMBED" : anyKind;
@@ -247,6 +293,7 @@ class R2GateModelsServerTest {
         swap.put("sentence", held.getMessage());
         Map<String, Object> part = new LinkedHashMap<>();
         part.put("models", models);
+        part.put("held", heldModels);
         part.put("swap", swap);
         part.put("evidence", evidence == null || evidence.isBlank() ? "fixtures made by the test (refused by the gate)" : evidence);
         GateParts.write(GateParts.dir(), "models", part);

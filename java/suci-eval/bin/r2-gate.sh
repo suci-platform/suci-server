@@ -8,8 +8,8 @@
 # (SchemaFile, which is db/suci-schema.sql; every part records its SHA-256 and the report checks it against the file):
 #   leakage      item 1: leakage-v6.sh into <out>/leakage (or --leakage-dir DIR: read an earlier result and run nothing)
 #   fresh        items 3 and 6: R2GateDeterminismTest (Tier 1 and Tier 2 through the exam's determinism check, 4 and 8 workers) and
-#                R2GateModelsServerTest (every model in models.lock and pieces.json has a matching shipped card, approved with its signed
-#                exam report from --exam-evidence; a swap without a card is refused)
+#                R2GateModelsServerTest (every model in models.lock has a matching shipped card, approved with its signed exam report from
+#                --exam-evidence; any other folder under models/ is held; a swap without a card is refused)
 #   feed         item 4: R2GateFeedServerTest over --feed-positions positions (default 1,000,000; about 30 to 60 minutes)
 #   conformance  item 5: the conformance kits (PostgreSQL, the sparql plugin, Fuseki) and leakage suites; their reports go to <out>/conformance
 #   tests        item 7, only with --run-tests: full Maven verify, then pytest in suci-ui, suci-ml and suci-testdata (exit codes and JUnit XML

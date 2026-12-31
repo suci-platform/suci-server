@@ -492,11 +492,14 @@ public final class GateChecks {
             }
         }
         b.put("suites", suites);
+        if (suites.getOrDefault(NO_SHELF_STORE, Map.of()).getOrDefault("skipped", 0) > 0) {
+            shelfSkips(b, surefire, suites.get(NO_SHELF_STORE).get("skipped"));
+        }
         for (String need : CONFORMANCE) {
             Map<String, Integer> s = suites.get(need);
             if (s == null || s.get("tests") == 0) {
                 b.fail("The suite " + need + " did not run.");
-            } else if (s.get("failures") + s.get("errors") + s.get("skipped") > 0) {
+            } else if (s.get("failures") + s.get("errors") > 0 || (s.get("skipped") > 0 && !need.equals(NO_SHELF_STORE))) {
                 b.fail("The suite " + need + " was not green: " + s.get("failures") + " failed, " + s.get("errors") + " in error, " + s.get("skipped") + " skipped.");
             }
         }
@@ -514,6 +517,67 @@ public final class GateChecks {
         }
         b.put("ksResidual", "deferred");
         return b.done();
+    }
+
+    /** The one suite that may skip, on the one store that gives no Shelf scope, and only its shelf cases (Fable's ruling, r2-gate/4). */
+    private static final String NO_SHELF_STORE = "ScopedReaderConformanceTest";
+    /** The kit's suites on the stores that give a Shelf scope: the shelf cases skipped above must all have run here, in the same run. */
+    private static final List<String> SHELF_STORES = List.of("PgSparqlConformanceTest", "SparqlConformanceTest", "FusekiSparqlConformanceTest");
+    private static final String SHELF_CASE = "throughAShelfTheSameAnswerAsJenaOverItsMembers(";
+    private static final String NO_SHELF_SCOPE = "this store gives no Shelf scope";
+
+    /** Passes only when what was skipped is exactly the shelf cases, each for the one reason, and each ran on every store with a Shelf scope. */
+    private static void shelfSkips(Builder b, Path surefire, int skipped) throws IOException {
+        Map<String, String> own = testCases(surefire, NO_SHELF_STORE);
+        Set<String> skippedCases = new TreeSet<>();
+        for (var c : own.entrySet()) {
+            if (c.getValue() == null) {
+                continue;
+            }
+            skippedCases.add(c.getKey());
+            String first = c.getValue().strip().lines().findFirst().orElse("");
+            if (!c.getKey().startsWith(SHELF_CASE) || !first.endsWith(NO_SHELF_SCOPE)) {
+                b.fail("The suite " + NO_SHELF_STORE + " skipped " + c.getKey() + " for another reason than a shelf case on a store with no Shelf scope: \""
+                        + first + "\".");
+                return;
+            }
+        }
+        for (String other : SHELF_STORES) {
+            Map<String, String> ran = testCases(surefire, other);
+            Set<String> shelf = new TreeSet<>(ran.keySet());
+            shelf.removeIf(n -> !n.startsWith(SHELF_CASE));
+            if (ran.values().stream().anyMatch(v -> v != null)) {
+                b.fail("The suite " + NO_SHELF_STORE + " may skip its shelf cases only when " + other + " runs them: it skipped tests.");
+                return;
+            }
+            if (skipped != skippedCases.size() || !shelf.equals(skippedCases)) {
+                b.fail("The suite " + NO_SHELF_STORE + " skipped " + skipped + " tests, and " + other + " ran " + shelf.size() + " shelf cases: not the same cases.");
+                return;
+            }
+        }
+        b.put("skippedByDesign", skipped + " skipped by design, the same cases ran on PostgreSQL, the plugin and Fuseki");
+    }
+
+    /** A suite's test cases by name: null for one that ran, else the skip's message. Empty when the suite left no report. */
+    private static Map<String, String> testCases(Path surefire, String suite) throws IOException {
+        Map<String, String> out = new TreeMap<>();
+        try (var files = Files.list(surefire)) {
+            for (Path f : files.filter(p -> p.getFileName().toString().startsWith("TEST-") && p.getFileName().toString().endsWith("." + suite + ".xml"))
+                    .toList()) {
+                var cases = xml(f).getElementsByTagName("testcase");
+                for (int i = 0; i < cases.getLength(); i++) {
+                    Element c = (Element) cases.item(i);
+                    var skip = c.getElementsByTagName("skipped");
+                    String why = null;
+                    if (skip.getLength() > 0) {
+                        Element s = (Element) skip.item(0);
+                        why = s.getAttribute("message").isBlank() ? s.getTextContent() : s.getAttribute("message");
+                    }
+                    out.put(c.getAttribute("name"), why);
+                }
+            }
+        }
+        return out;
     }
 
     private static Element xml(Path f) throws IOException {
@@ -565,6 +629,14 @@ public final class GateChecks {
             }
         }
         b.put("models", models);
+        List<Object> held = new ArrayList<>();
+        for (JsonNode h : n.path("held")) {
+            held.add(JSON.convertValue(h, Map.class));
+            if (!h.path("refused").asBoolean()) {
+                b.fail("The model " + h.path("model").asText() + " is not in Release 2 and the model gate did not hold it.");
+            }
+        }
+        b.put("held", held);
         b.put("swap", JSON.convertValue(n.path("swap"), Map.class));
         if (models.isEmpty()) {
             b.fail("No model in use was found.");
