@@ -137,6 +137,41 @@ class BundledFilesTest {
     }
 
     @Test
+    void aRuntimeFolderHoldingAFileItsDescriptionDoesNotListIsRefusedAndTheCacheIsOwnerOnly() throws Exception {
+        Path models = Files.createDirectories(root.resolve("models")), home = root.resolve("home");
+        runtimeFolder(models);
+        // an earlier build left the cache open to others: the next start makes it the server user's alone (S13 review item 16)
+        Files.createDirectories(home.resolve("cache/runtime"));
+        boolean posix = Files.getFileStore(home).supportsFileAttributeView("posix");
+        if (posix) {
+            Files.setPosixFilePermissions(home.resolve("cache/runtime"), PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        BundledSettings s = BundledTestKit.settings(models, home, Duration.ZERO, Duration.ofSeconds(5), 0);
+        RuntimePackage.Ready r = RuntimePackage.prepare(s, "linux-x64", "node-1");
+        if (posix) {
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(home.resolve("cache/runtime"))));
+        }
+        Files.writeString(r.dir().resolve("libplanted.so"), "a library the loader would pick up");
+        assertEquals("the runtime folder " + r.dir() + " holds libplanted.so, which runtime.json does not list; remove it",
+                assertThrows(ModelPieces.Failure.class, () -> RuntimePackage.prepare(s, "linux-x64", "node-1")).getMessage());
+        assertTrue(Files.exists(r.dir().resolve("libplanted.so")), "refused, not cleaned up quietly");
+
+        // an operator's folder is held to the same rule
+        Path mine = Files.createDirectories(root.resolve("allow-listed"));
+        Files.delete(r.dir().resolve("libplanted.so"));
+        try (var files = Files.list(r.dir())) {
+            for (Path f : files.toList()) {
+                Files.copy(f, mine.resolve(f.getFileName()));
+            }
+        }
+        BundledSettings own = new BundledSettings(models, home, "n", "rt-test", mine, BundledSettings.Start.ON_DEMAND, Duration.ZERO, 2, 512, 0,
+                Duration.ofSeconds(5));
+        RuntimePackage.prepare(own, "linux-x64", "n");
+        Files.writeString(mine.resolve("notes.txt"), "x");
+        assertThrows(ModelPieces.Failure.class, () -> RuntimePackage.prepare(own, "linux-x64", "n"));
+    }
+
+    @Test
     void platformsMemoryAndLogs() throws Exception {
         assertEquals("linux-x64", RuntimePackage.platform("Linux", "amd64"));
         assertEquals("linux-aarch64", RuntimePackage.platform("Linux", "aarch64"));
