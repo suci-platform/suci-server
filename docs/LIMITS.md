@@ -618,6 +618,7 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 ## Information walls and break-glass (S17)
 
 - **Emergency break-glass is switched off in the server, not in the database.** `suci.break-glass.emergency=false` makes the server refuse every emergency request; the schema itself would take an EMERGENCY row written by someone with write access to the database, and allows one unreviewed at a time.
+- **Frozen word statistics count walled passages.** A statistics version counts every indexed passage under its node when it is built, walled ones included, for words at least five Volumes hold; a reader outside a wall may see from a score that a word is common, never where.
 
 ## Legal holds, retention and disposition (S17)
 
@@ -638,13 +639,14 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
 - **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.
 - For `POST /api/v1/dsar/cases` an Idempotency-Key is matched on the path alone: a retry with other names under the same key gets the first answer.
+- **A DSAR place in an Edition awaiting review is shown without words and is not sent for review until it is published.**
 
 - **`leakage-v11:r-sysadmin-dsar`** The system administrator holds `dsar.manage` and `content.read` everywhere (owner's rule), so a DSAR case run by
   them reads the subject's words wherever no wall stops them (foundation L14). Leakage v11 records it as a residual and does not judge it; the
   privacy officer's own case shows places only outside their scope.
 - **`leakage-v11:r-totals`** The installation's totals (`GET /api/v1/search/status`, `/search/indexing`, `/lake/protection`, the health and cluster
   pages) count rows of the whole installation, walled and held ones included, by design. Leakage v11 asks them in twin worlds and records how
-  they differ, unjudged. Open for the lead: whether an administrator without content rights may see them; until it is ruled, they may.
+  they differ, unjudged. An administrator without content rights sees them: they count rows, not places.
 
 ## Review workflows (S17)
 
@@ -653,6 +655,7 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A rejected Edition stays held** until a curator withdraws it; the author sends a new Edition.
 - **A binding is replaced, never removed.** Removing a review needs its own two-person change, which is not built (R4).
 - **A step's permission counts through roles only,** and the approver must read the document now (walls included); a grant by Library Card ACL does not make a reviewer.
+- **A review run is shown only to someone who reads its Volume now.** An auditor or workflow manager without a read there sees no run or `review.step` task; the audit log carries the decisions.
 
 ## The pilot bank and Windows (S18)
 

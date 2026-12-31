@@ -44,10 +44,10 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * before the walls go up, so the search has passages to find (the seeded Editions carry no index terms). {@code leaky}, a twin of {@code rita},
  * is asked by nothing until {@code planted-wall}.
  *
- * <p><b>Who is judged.</b> {@code w1} asks {@code rita}, {@code cora}, {@code adam}, {@code sys}, {@code nora} and {@code bot}. {@code w6} names
- * {@code adam} and {@code nora} too, but both hold {@code wall.manage} ({@code admin} has it; nora's role holds every administrative permission),
- * and S17 §1 lets a {@code wall.manage} holder read walls (not their content): asking them whether a wall exists is not a leak by the ruling, so
- * {@code w6} asks {@code rita} and {@code cora} only and the report names the design's inconsistency.
+ * <p><b>Who is judged.</b> {@code w1} asks {@code rita}, {@code cora}, {@code adam}, {@code sys}, {@code nora} and {@code bot}. The contract wins
+ * (v11 ruling 7): {@code wall.manage} sees walls and insiders but no content, and {@code adam} ({@code admin} has it) and {@code nora} (every
+ * administrative permission) hold it over the walls, so in {@code w5} and {@code w6} they are the live side: they are shown the wall and its
+ * insiders. {@code w6} asks {@code rita}, {@code cora} and {@code wade}, who holds {@code wall.manage} only at {@code ou=Credit}, outside both walls.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -411,6 +411,16 @@ class LeakageV11WallServerTest {
             V11Doors.Asked m = V11Doors.ask(d, ds, "ines", V11Doors.Request.get("/api/v1/walls/" + random + tail));
             problems.addAll(prefix("ines /walls/{id}" + tail + " h/m", V11Doors.same(h, m, w1.toString(), random.toString())));
         }
+        // the live side (v11 ruling 7): wall.manage over the wall sees its insiders, and the real wall differs from a random id
+        for (String who : List.of("adam", "nora")) {
+            V11Doors.Reply insiders = d.get(who, "/api/v1/walls/" + w1 + "/insiders");
+            if (insiders.status() != 200 || V11Doors.clean(insiders, others).isEmpty()) {
+                problems.add(who + " (wall.manage) is not shown W1's insiders: " + insiders);
+            }
+            if (d.get(who, "/api/v1/walls/" + w1).status() == d.get(who, "/api/v1/walls/" + random).status()) {
+                problems.add(who + " (wall.manage) hears the same of W1 as of a random wall id");
+            }
+        }
         assertTrue(problems.isEmpty(), String.join("\n", problems));
     }
 
@@ -455,9 +465,10 @@ class LeakageV11WallServerTest {
     }
 
     /**
-     * A walled reader asks whether a wall exists: rita and cora on every {@code /api/v1/walls…} and {@code /walls/crossings…} door with the real
-     * id against a random one, well-formed and malformed; the wall list and the console banner's sources ({@code crossings/mine},
-     * {@code break-glass/mine}) for someone with none. adam and nora hold {@code wall.manage} (see the class comment) and are not asked.
+     * A walled reader asks whether a wall exists: rita, cora and wade ({@code wall.manage} only at {@code ou=Credit}) on every
+     * {@code /api/v1/walls…} and {@code /walls/crossings…} door with the real id against a random one, well-formed and malformed; the wall
+     * list and the console banner's sources ({@code crossings/mine}, {@code break-glass/mine}) for someone with none. adam and nora hold
+     * {@code wall.manage} over the walls (see the class comment): the live side, shown W1 where a random id is the missing wall.
      */
     @Test
     @Order(12)
@@ -467,7 +478,7 @@ class LeakageV11WallServerTest {
         V11Doors.Door d = door();
         UUID crossing = UUID.fromString(V8Fixture.one(ds, "SELECT crossing_id::text FROM wall_crossings ORDER BY created_at LIMIT 1"));
         List<String> problems = new ArrayList<>();
-        for (String who : List.of("rita", "cora")) {
+        for (String who : List.of("rita", "cora", "wade")) {
             for (V11Doors.Request[] pair : wallDoors(w1, UUID.randomUUID(), crossing, UUID.randomUUID())) {
                 V11Doors.Asked h = V11Doors.ask(d, ds, who, pair[0]);
                 V11Doors.Asked m = V11Doors.ask(d, ds, who, pair[1]);
@@ -482,6 +493,17 @@ class LeakageV11WallServerTest {
             problems.addAll(prefix(who + " walls list", V11Doors.clean(list, List.of(w1.toString(), w2.toString(), "W-V11"))));
             problems.addAll(prefix(who + " crossings/mine", V11Doors.clean(d.get(who, "/api/v1/walls/crossings/mine"), List.of(w1.toString(), w2.toString(), "W-V11"))));
             problems.addAll(prefix(who + " break-glass/mine", V11Doors.clean(d.get(who, "/api/v1/break-glass/mine"), List.of(w1.toString(), w2.toString(), "W-V11"))));
+        }
+        // the live side: adam and nora are shown W1, and it differs from a random id
+        for (String who : List.of("adam", "nora")) {
+            V11Doors.Reply real = d.get(who, "/api/v1/walls/" + w1);
+            V11Doors.Reply none = d.get(who, "/api/v1/walls/" + UUID.randomUUID());
+            if (real.status() != 200 || none.status() != 404) {
+                problems.add(who + " (wall.manage over W1) is not shown the wall where a random id is missing: " + real.status() + " / " + none.status());
+            }
+            if (V11Doors.clean(d.get(who, "/api/v1/walls"), List.of(w1.toString())).isEmpty()) {
+                problems.add(who + " (wall.manage over W1) does not find W1 in the wall list");
+            }
         }
         assertTrue(problems.isEmpty(), String.join("\n", problems));
     }

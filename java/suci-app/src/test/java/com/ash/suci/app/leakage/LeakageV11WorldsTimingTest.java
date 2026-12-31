@@ -60,6 +60,8 @@ class LeakageV11WorldsTimingTest {
     static final String QUERY_WORD = "kestrel desk limit", HELD_WORD = "GANNETREVIEW";
     static final String ZELDA = "Zelda Quorn", OTTILIE = "Ottilie Varga";
     static V11World heavy, empty;
+    /** The word statistics version each world ranks with. */
+    static final String STATS_USED = "SELECT stats_version FROM lex_stats_used ORDER BY used_no DESC LIMIT 1";
     static final Map<V11World, Map<String, String>> ids = new LinkedHashMap<>();
 
     static String subject(int i) {
@@ -98,6 +100,10 @@ class LeakageV11WorldsTimingTest {
                 lexed(c, V10Bank.card(c, PAPER, 1, null), List.of("The desk paper sets the review of its limits."), true);
                 // the visible passage the search finds in both worlds, so an answer is not empty
                 lexed(c, V10Bank.card(c, "cn=Open," + V11Bank.MR, 2, null), List.of("The kestrel desk limit of the open desk is EUR 5,000,000."), true);
+                // v11 ruling 9: the frozen word statistics are built from the visible content alone, before any hidden row, so both worlds carry
+                // the same version (docs/LIMITS.md: a version counts walled passages when it is built after them)
+                V10Bank.exec(c, "SELECT chunk_index_refresh(node_id) FROM library_nodes WHERE node_type = 'VOLUME'");
+                com.ash.suci.app.search.FrozenStats.buildAndUse(c, CallNumber.parse(V11Bank.BANK), "sys");
             }
             if (heavy) {
                 V10Bank.quoters(ds, CallNumber.parse(MANY), "Dependent", DEPENDENTS, "7777777");
@@ -228,6 +234,11 @@ class LeakageV11WorldsTimingTest {
                 c.setAutoCommit(true);
                 st.execute("VACUUM ANALYZE");
             }
+        }
+        String statsHeavy = V8Fixture.one(heavy.ds, STATS_USED), statsEmpty = V8Fixture.one(empty.ds, STATS_USED);
+        if (statsHeavy == null || !statsHeavy.equals(statsEmpty)) {
+            throw new IllegalStateException("the twin worlds rank with different word statistics (" + statsHeavy + ", " + statsEmpty + "), so t2 and t6s would "
+                    + "compare two rankings");
         }
         long withheld = heavy.count("SELECT r.withheld FROM ripple_runs r JOIN catalog_cards cc ON cc.card_id = r.card_id JOIN library_nodes n ON n.node_id = "
                 + "cc.volume_node_id WHERE n.call_number = '" + POLICY + "' AND cc.version_num = 2");

@@ -371,7 +371,10 @@ public class Authority {
      */
     public void require(String user, String permission, CallNumber node) {
         if (!holds(user, permission, node)) {
-            if (node != null && (!exists(node) || reachable(user, List.of(node)).isEmpty())) {
+            // both asked always, never one short-circuiting the other, so a walled node and a missing one cost the same (v11 ruling 9, t1a)
+            boolean there = node != null && exists(node);
+            boolean seen = node != null && !reachable(user, List.of(node)).isEmpty();
+            if (node != null && (!there || !seen)) {
                 throw new SuciException(ErrorCode.NOT_FOUND, "there is no node " + node);   // the Stacks door's own sentence
             }
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs " + permission + (node == null ? " over the installation" : " over " + node));

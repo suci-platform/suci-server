@@ -79,6 +79,8 @@ class LeakageV11Test {
         assertEquals(LeakageV11.FAMILIES, List.copyOf(LeakageV11.CONTROLS.keySet()), "every family names its controls");
         assertEquals(3, LeakageV11.CONTROLS.get("erasure").size(), "one plant for each of e2, e4 and e5");
         assertEquals(2, LeakageV11.CONTROLS.get("breakglass").size());
+        // rule 8, with v11 ruling 10: t4d is recorded and t4e carries the gate
+        assertEquals(java.util.Set.of("r0", "r-totals", "r-sysadmin-dsar", "d9", "t4d"), LeakageV11.RECORDED);
     }
 
     @Test

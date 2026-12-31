@@ -40,7 +40,7 @@ import java.util.TreeSet;
  * control is CONTROL_SILENT (as v10) <i>and</i> a family in which a control named in {@link #CONTROLS} wrote no probe at all, so a control that
  * went missing (a class that never ran, a plant renamed) cannot hide behind another that fired. Only a timing probe may refuse to judge (rule
  * 7): a SHARED from any other probe is an ERROR. Recorded, not judged (rule 8): {@code r0}, {@code r-totals}, {@code r-sysadmin-dsar},
- * {@code d9}, written as residuals or measurements.
+ * {@code d9} and {@code t4d} (v11 ruling 10: {@code t4e} carries the gate), written as residuals or measurements.
  *
  * <p>The verdict is written alone, one word, to {@link #VERDICT}: {@code PASS}, {@code FAIL}, {@code SHARED}, {@code VOID} or {@code NOTRUN}.
  * The scripts and the sprint gate read that file and nothing else: the JSON holds other keys (each timing probe's own {@code probeVerdict})

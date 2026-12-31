@@ -60,7 +60,7 @@ final class V11Bank {
 
     /** Every person of §2 who is a USER. */
     static final List<String> USERS = List.of("rita", "cora", "adam", "sys", "nora", "ines", "ivan", "xavi", "walt", "coco", "coco2", "aud", "greg", "hana",
-            "rex", "rex2", "kim", "piper", "piper2", "owen", "otto", "leaky");
+            "rex", "rex2", "kim", "piper", "piper2", "owen", "otto", "leaky", "wade");
     /** The agents: {@code bot} behind rita and ines (outside by intersection), {@code bot2} behind ines (inside), {@code gbot} behind greg. */
     static final List<String> AGENTS = List.of("bot", "bot2", "gbot");
     /** The group whose member is inside W1 and W2. */
@@ -160,6 +160,8 @@ final class V11Bank {
             role(c, "nora", "v11-nora", "");
             role(c, "nora", "v11-nora", BANK);
             role(c, "walt", "v11-wall", BANK);
+            // wade holds wall.manage only at ou=Credit: an administrator of walls elsewhere, outside W1 and W2 (v11 ruling 7, w6)
+            role(c, "wade", "v11-wall", CREDIT);
             role(c, "greg", "v11-glass", BANK);
             role(c, "owen", "reader", CREDIT);
             for (String p : List.of("coco", "coco2")) {

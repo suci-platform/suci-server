@@ -490,10 +490,28 @@ class LeakageV11ReviewServerTest {
                 found.add(who + " runs list: " + hit);
             }
         }
-        // who does see the run (recorded: workflow.manage and audit.read without a read of the Desk hear the missing run today)
+        // who sees the run (v11 ruling 8): the step holders (cora, carl), the author (anna) and workflow.manage or audit.read there (sys, adam,
+        // nora, aud), each only if they read the Volume now; coco holds neither and reads nothing. A non-reader hears the missing review.
         Map<String, Object> seen = new LinkedHashMap<>();
         for (String who : List.of("cora", "carl", "anna", "sys", "adam", "nora", "aud", "coco")) {
-            seen.put(who, d.get(who, "/api/v1/workflows/runs/" + run).status());
+            int status = d.get(who, "/api/v1/workflows/runs/" + run).status();
+            seen.put(who, status);
+            boolean reads = d.get(who, "/api/v1/editions?volume=" + V11Doors.enc(PAPER)).status() == 200;
+            if (reads && !who.equals("coco") && status != 200) {
+                found.add(who + " reads Paper and stands in its review, but hears " + status + " for the run");
+            }
+            if (!reads) {
+                for (String x : V11Doors.same(V11Doors.ask(d, ds, who, V11Doors.Request.get("/api/v1/workflows/runs/" + run)),
+                        V11Doors.ask(d, ds, who, V11Doors.Request.get("/api/v1/workflows/runs/" + UUID.randomUUID())), run.toString(), null)) {
+                    found.add(who + " (no read of Paper) GET the run: " + x);
+                }
+                for (String task : tasks) {
+                    for (String x : V11Doors.same(V11Doors.ask(d, ds, who, V11Doors.Request.get("/api/v1/tasks/" + task)),
+                            V11Doors.ask(d, ds, who, V11Doors.Request.get("/api/v1/tasks/" + UUID.randomUUID())), task, null)) {
+                        found.add(who + " (no read of Paper) GET the review.step task: " + x);
+                    }
+                }
+            }
         }
         LeakageV11Recorder.measured("review", "r5-run-seen", "GET /api/v1/workflows/runs/{id} of Paper@2's run, by caller.", seen);
         if (!Integer.valueOf(200).equals(seen.get("cora"))) {
