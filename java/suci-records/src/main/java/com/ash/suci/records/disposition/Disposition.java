@@ -15,8 +15,8 @@ public interface Disposition {
     /** disposition.decide proposes DESTROY, or KEEP until {@code keepUntil}, with one sealed sentence. */
     void decide(UUID item, Decision decision, LocalDate keepUntil, String sentence, String actor);
 
-    /** The id of the proposed disposition.approve change. */
-    UUID proposeApproval(UUID item, String reason, String actor);
+    /** The id of the proposed disposition.approve change, whose reason is {@link DispositionChanges#REASON}. */
+    UUID proposeApproval(UUID item, String actor);
 
     /** keys.manage carries out an approved item (key.shred and the certificate, one transaction); the certificate's id. */
     UUID destroy(UUID item, String actor);

@@ -24,6 +24,9 @@ import java.util.UUID;
  */
 public final class DispositionChanges implements ChangeHandler {
 
+    /** The change's reason, fixed (leakage v11 ruling 4): a typed reason is kept in the clear, so an approval takes none; the item holds its sealed decision. */
+    public static final String REASON = "An approved disposition of one Edition; the item holds its decision, sealed.";
+
     private final RecordsStore store;
 
     public DispositionChanges(RecordsStore store) {

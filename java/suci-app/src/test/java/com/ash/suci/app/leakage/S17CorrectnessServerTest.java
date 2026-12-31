@@ -207,7 +207,7 @@ class S17CorrectnessServerTest {
     /** Decided DESTROY by coco and approved by coco2: APPROVED. */
     void approvedItem(String item) throws Exception {
         V11Bank.ok(door().post("coco", "/api/v1/dispositions/" + item + "/decide", "{\"decision\":\"DESTROY\",\"reason\":\"Past its period.\"}"), "deciding");
-        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{\"reason\":\"The decision is sound.\"}"), "coco", "coco2");
+        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{}"), "coco", "coco2");
         assertEquals("APPROVED", state(item));
     }
 
@@ -271,7 +271,7 @@ class S17CorrectnessServerTest {
         String nextYear = java.time.LocalDate.now().plusYears(1).toString();
         V11Bank.ok(d.post("coco", "/api/v1/dispositions/" + keep + "/decide", "{\"decision\":\"KEEP\",\"keepUntil\":" + V11Doors.q(nextYear)
                 + ",\"reason\":\"The desk still uses it.\"}"), "deciding KEEP");
-        V11Bank.approvedChange(d, V11Doors.Request.post("/api/v1/dispositions/" + keep + "/approve", "{\"reason\":\"Keep it a year.\"}"), "coco", "coco2");
+        V11Bank.approvedChange(d, V11Doors.Request.post("/api/v1/dispositions/" + keep + "/approve", "{}"), "coco", "coco2");
         assertEquals("KEPT", state(keep));
         sweep.run();
         assertEquals(keep, item(cards.get(S7KEEP + "@1")), "nothing new before its keep-until day");
@@ -285,7 +285,7 @@ class S17CorrectnessServerTest {
         String seats = item(cards.get(SEATS));
         assertNotNull(seats, "the sweep of the first case proposed Seats");
         V11Bank.ok(d.post("coco", "/api/v1/dispositions/" + seats + "/decide", "{\"decision\":\"DESTROY\",\"reason\":\"Past its period.\"}"), "deciding");
-        String change = V11Bank.ok(d.post("coco", "/api/v1/dispositions/" + seats + "/approve", "{\"reason\":\"Sound.\"}"), "filing").body().path("changeId")
+        String change = V11Bank.ok(d.post("coco", "/api/v1/dispositions/" + seats + "/approve", "{}"), "filing").body().path("changeId")
                 .asText();
         assertEquals(403, d.post("coco", "/api/v1/admin/changes/" + change + "/approve", "{}").status(), "decider and approver: refused");
         V11Bank.approve(d, "coco2", change);

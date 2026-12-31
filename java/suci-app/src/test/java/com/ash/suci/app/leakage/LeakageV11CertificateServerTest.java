@@ -84,8 +84,8 @@ class LeakageV11CertificateServerTest {
     static final Set<String> TOP_KEYS = Set.of("v", "certificateId", "cardId", "callNumber", "edition", "keyId", "keyWipedAt", "at", "basis", "schedule",
             "erasure", "decidedBy", "approvedBy", "destroyedBy", "removed", "limits");
     static final Set<String> REQUIRED = Set.of("v", "certificateId", "cardId", "callNumber", "edition", "at", "basis", "removed", "limits");
-    /** The seven names of {@code PgEditionKeys.eraseDerivedCounted}. */
-    static final Set<String> SEVEN = Set.of("extractions", "facts", "chunks", "llmCalls", "answers", "rippleRows", "recordsRows");
+    /** The eight kinds of {@code removed}: the seven names of {@code PgEditionKeys.eraseDerivedCounted} and {@code graphs}, a count (v11 ruling 4). */
+    static final Set<String> EIGHT = Set.of("extractions", "facts", "chunks", "llmCalls", "answers", "rippleRows", "recordsRows", "graphs");
     /** The tables of §10 that c4 sweeps (with the prefixes {@code retention_}, {@code workflow_}, {@code wall_}). */
     static final List<String> C4_TABLES = List.of("destruction_certificates", "disposition_items", "erasure_requests", "erasure_request_cards", "legal_matters",
             "matter_scopes", "matter_custodians", "dsar_cases", "dsar_hits", "break_glass_grants", "tasks", "admin_changes", "audit_log");
@@ -170,7 +170,7 @@ class LeakageV11CertificateServerTest {
         assertNotNull(item, "the sweep proposed nothing for " + volume);
         V11Bank.ok(door().post("coco", "/api/v1/dispositions/" + item + "/decide", "{\"decision\":\"DESTROY\",\"reason\":" + V11Doors.q(DECISION) + "}"),
                 "deciding " + volume);
-        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{\"reason\":" + V11Doors.q(APPROVAL) + "}"), "coco",
+        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{}"), "coco",
                 "coco2");
         JsonNode d = V11Bank.ok(door().post("kim", "/api/v1/dispositions/" + item + "/destroy", "{}"), "destroying " + volume).body();
         return UUID.fromString(d.path("certificateId").asText());
@@ -334,15 +334,21 @@ class LeakageV11CertificateServerTest {
                 failed.add(basis + ": erasure is not {requestId, basis} alone: " + body.path("erasure") + " / schedule " + body.has("schedule"));
             }
             Set<String> removed = names(body.path("removed"));
-            if (!SEVEN.containsAll(removed)) {
+            if (!EIGHT.containsAll(removed)) {
                 Set<String> extra = new TreeSet<>(removed);
-                extra.removeAll(SEVEN);
-                failed.add(basis + ": removed names kinds beyond the seven of eraseDerivedCounted: " + extra);
+                extra.removeAll(EIGHT);
+                failed.add(basis + ": removed names kinds beyond the eight (eraseDerivedCounted's seven and graphs): " + extra);
             }
-            if (!removed.containsAll(SEVEN)) {
-                Set<String> missing = new TreeSet<>(SEVEN);
+            if (!removed.containsAll(EIGHT)) {
+                Set<String> missing = new TreeSet<>(EIGHT);
                 missing.removeAll(removed);
                 failed.add(basis + ": removed lacks " + missing);
+            }
+            for (String kind : removed) {
+                JsonNode n = body.path("removed").path(kind);
+                if (!n.isIntegralNumber() || n.asLong() < 0) {
+                    failed.add(basis + ": removed." + kind + " is not a non-negative integer: " + n);
+                }
             }
         }
         assertEquals(List.of(), failed, "the certificates");

@@ -67,7 +67,7 @@ class LifecycleTest {
         UUID item = w.itemOf(card);
         assertNotNull(item, "the sweep proposed it");
         w.disposition.decide(item, Decision.DESTROY, null, "Past its period and no longer needed.", "cora");
-        w.changes.approve(w.disposition.proposeApproval(item, "The decision is sound.", "cora"), "cole", null, null);
+        w.changes.approve(w.disposition.proposeApproval(item, "cora"), "cole", null, null);
         assertEquals("APPROVED", w.stateOf(item));
         return item;
     }
@@ -101,13 +101,13 @@ class LifecycleTest {
         assertEquals(PgDisposition.NO_ITEM, assertThrows(RecordsException.class,
                 () -> w.disposition.decide(item, Decision.DESTROY, null, "No.", "desk")).getMessage(), "a reader hears the 404 of a missing item");
         w.disposition.decide(item, Decision.DESTROY, null, "Past its period and no longer needed.", "cora");
-        UUID own = w.disposition.proposeApproval(item, "Mine to approve.", "cora");
+        UUID own = w.disposition.proposeApproval(item, "cora");
         assertThrows(PgAdminChanges.Refusal.class, () -> w.changes.approve(own, "cora", null, null), "the decider never approves (four eyes on the change)");
         w.changes.reject(own, "cole", "The decider cannot approve their own decision.", null);
         assertEquals(PgDisposition.DECIDER_FILES, assertThrows(RecordsException.class,
-                () -> w.disposition.proposeApproval(item, "Cole files it.", "cole")).getMessage(), "L2r: only the decider files the approval");
+                () -> w.disposition.proposeApproval(item, "cole")).getMessage(), "L2r: only the decider files the approval");
         assertEquals("DUE", w.stateOf(item));
-        w.changes.approve(w.disposition.proposeApproval(item, "The decision is sound.", "cora"), "cole", null, null);
+        w.changes.approve(w.disposition.proposeApproval(item, "cora"), "cole", null, null);
         assertEquals("APPROVED", w.stateOf(item));
 
         for (String seat : List.of("cora", "cole")) {
@@ -187,7 +187,7 @@ class LifecycleTest {
         assertThrows(RecordsException.class, () -> w.disposition.decide(item, Decision.KEEP, LocalDate.now().minusDays(1), "Keep it.", "cora"),
                 "a KEEP takes a later day");
         w.disposition.decide(item, Decision.KEEP, LocalDate.now().plusYears(1), "The desk still uses it.", "cora");
-        w.changes.approve(w.disposition.proposeApproval(item, "Keep it a year.", "cora"), "cole", null, null);
+        w.changes.approve(w.disposition.proposeApproval(item, "cora"), "cole", null, null);
         assertEquals("KEPT", w.stateOf(item));
         w.sweep.sweep(w.lease());
         assertEquals(item, w.itemOf(e[0]), "nothing new before its keep-until day");

@@ -55,7 +55,7 @@ class DestroyKillTest {
         UUID item = w.itemOf(old);
         assertNotNull(item, "the sweep proposed it");
         w.disposition.decide(item, Decision.DESTROY, null, "Past its period and no longer needed.", "cora");
-        w.changes.approve(w.disposition.proposeApproval(item, "The decision is sound.", "cora"), "cole", null, null);
+        w.changes.approve(w.disposition.proposeApproval(item, "cora"), "cole", null, null);
         assertEquals("APPROVED", w.stateOf(item));
         return new UUID[] {item, old};
     }

@@ -267,7 +267,7 @@ class LeakageV11HoldServerTest {
         assertNotNull(item, "the sweep proposed nothing for " + volume);
         V11Bank.ok(door().post("coco", "/api/v1/dispositions/" + item + "/decide", "{\"decision\":\"DESTROY\",\"reason\":\"Past its period and no longer needed.\"}"),
                 "deciding " + volume);
-        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{\"reason\":\"The decision is sound.\"}"), "coco",
+        V11Bank.approvedChange(door(), V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{}"), "coco",
                 "coco2");
         assertEquals("APPROVED", stateOf(item), volume);
         items.put(volume, item);

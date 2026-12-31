@@ -628,6 +628,7 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A custodian holds what they own as a person.** A CUSTODIAN scope holds the Editions the person (or an agent of theirs) acquired and the Volumes they have owned since the scope was added; Volumes owned by a group they belong to are not held through them.
 - **A scope is never removed.** To narrow a matter, open the narrower matter and release the wide one, which takes a second person. Moving a node out from under a held node is refused while the matter is open.
 - **HELD on an item is a label.** The sweep follows the matters once a pass; the destruction judges the hold again, in its own transaction.
+- **A change's typed reason is kept in the clear and never removed.** Retention schedules and bindings, matter releases and workflow bindings take one; write no document text or person's name there. Walls, break-glass, DSAR, erasure and disposition approvals carry a fixed sentence instead.
 
 ## DSAR and erasure (S17)
 

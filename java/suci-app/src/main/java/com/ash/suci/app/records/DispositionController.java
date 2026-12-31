@@ -38,7 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  * <li>{@code GET /api/v1/dispositions?state=…}; {@code GET /api/v1/dispositions/{id}}.</li>
  * <li>{@code POST /api/v1/dispositions/{id}/decide} {@code {"decision":"DESTROY"|"KEEP","keepUntil"?,"reason"}};
- * {@code POST …/approve} {@code {"reason"}} (proposes the approval); {@code POST …/destroy} (keys.manage).</li>
+ * {@code POST …/approve}, no body (proposes the approval, with a fixed reason); {@code POST …/destroy} (keys.manage).</li>
  * <li>{@code GET /api/v1/certificates/{id}}: what it certifies, its signed body, the signature and the signing key's public halves, so it
  * can be checked offline ({@code suci-admin certificate verify}).</li>
  * </ul>
@@ -57,9 +57,6 @@ public class DispositionController {
     }
 
     public record Decide(String decision, String keepUntil, String reason) {
-    }
-
-    public record Reason(String reason) {
     }
 
     @GetMapping("/api/v1/dispositions")
@@ -100,10 +97,11 @@ public class DispositionController {
     }
 
     @PostMapping("/api/v1/dispositions/{id}/approve")
-    public Map<String, Object> approve(@PathVariable("id") String id, @RequestBody(required = false) Reason b, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public Map<String, Object> approve(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
         String who = entitlements.requireUser(p);
         UUID item = id(id, PgDisposition.NO_ITEM);
-        return RecordsHttp.proposed(call(() -> disposition.proposeApproval(item, b == null ? null : b.reason(), who)));
+        // no typed reason (leakage v11 ruling 4): the change carries DispositionChanges.REASON
+        return RecordsHttp.proposed(call(() -> disposition.proposeApproval(item, who)));
     }
 
     @PostMapping("/api/v1/dispositions/{id}/destroy")

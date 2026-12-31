@@ -111,13 +111,12 @@ public final class PgDisposition implements Disposition {
     }
 
     @Override
-    public UUID proposeApproval(UUID item, String reason, String actor) {
+    public UUID proposeApproval(UUID item, String actor) {
         return store.act("change.propose", String.valueOf(item), actor, c -> {
             Item it = item(c, item, false);
             if (it == null || !holds(c, actor, RecordsVocabulary.DISPOSITION_DECIDE, it.path())) {
                 throw new RecordsException(Kind.MISSING, NO_ITEM);
             }
-            String why = RecordsStore.sentence(reason, "An approval's reason");
             if (it.decidedBy() == null) {
                 throw new RecordsException(Kind.REFUSED, "This item has not been decided.");
             }
@@ -136,7 +135,8 @@ public final class PgDisposition implements Disposition {
                 throw new RecordsException(Kind.REFUSED, "An approval of this item is already waiting for a second person.");
             }
             try {
-                return changes.propose(c, RecordsVocabulary.CHANGE_DISPOSITION_APPROVE, Payload.of("item", item.toString(), "volume", it.volume().toString()), why, actor);
+                return changes.propose(c, RecordsVocabulary.CHANGE_DISPOSITION_APPROVE, Payload.of("item", item.toString(), "volume", it.volume().toString()),
+                        DispositionChanges.REASON, actor);
             } catch (PgAdminChanges.Refusal e) {
                 throw new RecordsException(e.status() == 404 ? Kind.MISSING : e.status() == 400 ? Kind.INVALID : Kind.REFUSED, sentence(e.getMessage()));
             }

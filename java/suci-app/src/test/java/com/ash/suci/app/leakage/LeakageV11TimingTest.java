@@ -218,7 +218,7 @@ class LeakageV11TimingTest {
         for (String v : List.of(D3, D1, CERT)) {
             String item = item(keyed.get(v));
             V11Bank.ok(d.post("coco", "/api/v1/dispositions/" + item + "/decide", "{\"decision\":\"DESTROY\",\"reason\":\"Past its period.\"}"), "deciding " + v);
-            V11Bank.approvedChange(d, V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{\"reason\":\"The decision is sound.\"}"), "coco", "coco2");
+            V11Bank.approvedChange(d, V11Doors.Request.post("/api/v1/dispositions/" + item + "/approve", "{}"), "coco", "coco2");
         }
         certificate = UUID.fromString(V11Bank.ok(d.post("kim", "/api/v1/dispositions/" + item(keyed.get(CERT)) + "/destroy", "{}"), "destroying Cert").body()
                 .path("certificateId").asText());
