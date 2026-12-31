@@ -80,17 +80,51 @@ public class StacksController {
             me.put("protection", Map.of("encryption", enc.name(), "lake", lake.mode().name(), "retainDays", lake.retainDays() == null ? "" : lake.retainDays()));
             out.put("node", me);
         }
-        List<PgStacks.Node> children = stacks.children(at, after, n);
-        Set<CallNumber> seen = visible(who, children);
+        Page page = visibleChildren((limit1, offset) -> stacks.children(at, after, limit1, offset), n, batch -> visible(who, batch));
         List<Map<String, Object>> list = new ArrayList<>();
-        for (PgStacks.Node c : children) {
-            if (seen.contains(c.callNumber())) {
-                list.add(view(who, c));
-            }
+        for (PgStacks.Node c : page.shown()) {
+            list.add(view(who, c));
         }
         out.put("children", list);
-        out.put("next", children.size() == n ? children.getLast().callNumber().toString() : null);
+        out.put("more", page.more());
+        out.put("next", page.more() ? page.shown().getLast().callNumber().toString() : null);
         return out;
+    }
+
+    /** A page of visible children: up to {@code n}, and whether a further visible child exists. */
+    record Page(List<PgStacks.Node> shown, boolean more) {
+    }
+
+    /** Reads {@code limit} children from the {@code offset}-th on, in the browse's one order. */
+    @FunctionalInterface
+    interface Batches {
+        List<PgStacks.Node> read(int limit, int offset);
+    }
+
+    /**
+     * Pages over the visible children only (leakage v11 ruling 6): batches of {@code n + 1} are read and filtered until {@code n} are shown
+     * and one more visible child is seen, or the children run out. A hidden child is never counted, never ends a page and is never the
+     * cursor, so a page says nothing of what a wall hides.
+     */
+    static Page visibleChildren(Batches batches, int n, java.util.function.Function<List<PgStacks.Node>, Set<CallNumber>> visible) {
+        List<PgStacks.Node> shown = new ArrayList<>();
+        int offset = 0;
+        while (true) {
+            List<PgStacks.Node> batch = batches.read(n + 1, offset);
+            Set<CallNumber> seen = visible.apply(batch);
+            for (PgStacks.Node c : batch) {
+                if (seen.contains(c.callNumber())) {
+                    if (shown.size() == n) {
+                        return new Page(shown, true);
+                    }
+                    shown.add(c);
+                }
+            }
+            if (batch.size() < n + 1) {
+                return new Page(shown, false);
+            }
+            offset += batch.size();
+        }
     }
 
     public record NewNode(String parent, String rdn, String type, String name) {

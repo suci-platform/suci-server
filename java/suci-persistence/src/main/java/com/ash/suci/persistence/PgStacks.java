@@ -78,11 +78,20 @@ public final class PgStacks {
 
     /** The children of a node in name order (null: the Libraries), after {@code after} (a Call Number) for paging. */
     public List<Node> children(CallNumber parent, String after, int limit) {
+        return children(parent, after, limit, 0);
+    }
+
+    /**
+     * {@link #children(CallNumber, String, int)}, skipping the first {@code offset} of them: one browse reads its batches this way, so each
+     * batch follows the last in the same order (leakage v11 ruling 6).
+     */
+    public List<Node> children(CallNumber parent, String after, int limit, int offset) {
         if (parent == null) {
-            return query(NODE + "WHERE nlevel(n.ltree_path) = 1 AND n.call_number > ? ORDER BY n.call_number LIMIT ?", after == null ? "" : after, limit);
+            return query(NODE + "WHERE nlevel(n.ltree_path) = 1 AND n.call_number > ? ORDER BY n.call_number LIMIT ? OFFSET ?", after == null ? "" : after,
+                    limit, offset);
         }
-        return query(NODE + "WHERE n.ltree_path ~ (?::text || '.*{1}')::lquery AND n.call_number > ? ORDER BY n.display_name, n.call_number LIMIT ?",
-                parent.ltree(), after == null ? "" : after, limit);
+        return query(NODE + "WHERE n.ltree_path ~ (?::text || '.*{1}')::lquery AND n.call_number > ? ORDER BY n.display_name, n.call_number LIMIT ? OFFSET ?",
+                parent.ltree(), after == null ? "" : after, limit, offset);
     }
 
     /**
