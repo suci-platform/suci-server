@@ -633,6 +633,13 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
 - **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.
 
+- **`leakage-v11:r-sysadmin-dsar`** The system administrator holds `dsar.manage` and `content.read` everywhere (owner's rule), so a DSAR case run by
+  them reads the subject's words wherever no wall stops them (foundation L14). Leakage v11 records it as a residual and does not judge it; the
+  privacy officer's own case shows places only outside their scope.
+- **`leakage-v11:r-totals`** The installation's totals (`GET /api/v1/search/status`, `/search/indexing`, `/lake/protection`, the health and cluster
+  pages) count rows of the whole installation, walled and held ones included, by design. Leakage v11 asks them in twin worlds and records how
+  they differ, unjudged. Open for the lead: whether an administrator without content rights may see them; until it is ruled, they may.
+
 ## Review workflows (S17)
 
 - **Review is owed by the binding in force when the Edition was committed.** One committed before a binding was approved is not reviewed, even when a curator releases it from a SHACL hold later; the same is true of one committed while that approval was still being written.
