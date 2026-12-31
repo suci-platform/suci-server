@@ -169,6 +169,17 @@ suci:
     prompt-tokens: 6000         # prompt tokens at most; lowest-ranked passages are dropped whole
     answer-tokens: 600          # answer tokens at most
     wall-seconds: 30            # one ask's wall time at most
+  # S17 records, privacy and barriers (docs/CONFIGURATION.md "Records, privacy and barriers"); RecordsSettings checks every value at start
+  walls:
+    crossing-max-days: 30       # the longest crossing of a wall a person may be given (1 to 90)
+  break-glass:
+    hours: 4                    # how long an approved break-glass read lasts (1 to 24)
+    emergency: ${SUCI_BREAK_GLASS_EMERGENCY:false}   # opens at once and is reviewed afterwards; off until the owner decides (decision 4)
+  dsar:
+    case-days: 30               # how long an approved DSAR case stays open (1 to 90)
+  retention:
+    sweep-minutes: 60           # how often the retention sweep looks for due Editions (1 to 1440); it destroys nothing
+    zone: ${SUCI_RETENTION_ZONE:UTC}                 # the bank's stated time zone: due dates are days there
   cluster:
     heartbeat-seconds: ${SUCI_HEARTBEAT_SECONDS:5}       # how often this node beats
     lease-seconds: ${SUCI_LEASE_SECONDS:15}              # a lease outlives at least two missed beats (>= 3 heartbeats)

@@ -5,8 +5,16 @@
   <parent><groupId>com.ash.suci.server</groupId><artifactId>suci-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
   <artifactId>suci-records</artifactId>
   <name>Sūci Server: records</name>
-  <description>Retention, legal hold, disposition, workflow, attestation.</description>
+  <description>Retention, legal hold, disposition and certificates, DSAR and erasure, review workflows, information walls and break-glass (S17).
+    The foundation gives signatures and types; the walls, records, privacy and workflow lanes implement them on the schema's tables.</description>
   <dependencies>
+    <!-- s17-records: certificates are signed as Editions are (ML-DSA-65 + Ed25519) -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-trust</artifactId><version>${project.version}</version></dependency>
+    <!-- CallNumber, AsOf and CardScope (a wall is applied where scope is made) -->
     <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-core</artifactId><version>${project.version}</version></dependency>
+    <!-- s17-walls: the change store (maker-checker), PgAccessControl in tests, WallTimes, the pool and the schema file for tests -->
+    <dependency><groupId>com.ash.suci.server</groupId><artifactId>suci-persistence</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>

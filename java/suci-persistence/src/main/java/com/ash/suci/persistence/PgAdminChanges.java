@@ -36,7 +36,9 @@ import javax.sql.DataSource;
  *       checked again inside the transaction that applies the change, holding the change {@code FOR UPDATE}.</li>
  *   <li>At apply the basis is computed again: if it differs, the world moved since the proposal and the change fails as STALE rather than
  *       being applied over something its approver never saw.</li>
- *   <li>Approving applies at once, in one transaction; a change that cannot be applied is recorded FAILED with one sentence why.</li>
+ *   <li>Approving applies at once, in one transaction: the change is APPROVED (decided) first, then applied, then APPLIED, so a row that
+ *       names its change sees it approved; a change that cannot be applied is rolled back to the proposal and recorded FAILED with one
+ *       sentence why.</li>
  *   <li>A change waits at most 7 days, then expires. Its proposer may withdraw it while it waits.</li>
  *   <li>A change is visible only to its proposer and to those who could approve it; to anyone else it does not exist.</li>
  *   <li>Every transition, and every refusal of one, is in the audit log: ALLOWED, DENIED or FAILED.</li>
@@ -352,6 +354,9 @@ public final class PgAdminChanges {
             }
             Savepoint before = c.setSavepoint();
             try {
+                // decided before it is applied (S17): a row that names its change (records_change_check, barrier_grants_check) is written
+                // while the change is already APPROVED by its second person; a failure rolls this back with the rest
+                exec(c, "UPDATE admin_changes SET state = 'APPROVED', decided_by = ?, decided_at = now(), decision_note = ? WHERE change_id = ?", by, n, id);
                 h.apply(c, r.payload, by);
             } catch (SQLException | RuntimeException e) {
                 c.rollback(before);
@@ -361,8 +366,7 @@ public final class PgAdminChanges {
                 // a payload the handler cannot use is the request's fault (400); anything else is the state of things (409)
                 return new Refusal(e instanceof IllegalArgumentException ? 400 : 409, "the change was approved but could not be applied: " + why, false);
             }
-            exec(c, "UPDATE admin_changes SET state = 'APPLIED', decided_by = ?, decided_at = now(), applied_at = now(), decision_note = ? WHERE change_id = ?",
-                    by, n, id);
+            exec(c, "UPDATE admin_changes SET state = 'APPLIED', applied_at = now() WHERE change_id = ?", id);
             audit(c, by, "change.approve", id.toString(), "ALLOWED", r.kind, n);
             return row(c, id, v, false).viewed(v);
         });

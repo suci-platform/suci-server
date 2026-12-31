@@ -98,17 +98,35 @@ class PgEditionKeysTest {
     void shreddingWipesTheKeyForGoodButNotUnderLegalHold() throws SQLException {
         EditionKey held = keys.newEditionKey(POLICY);
         UUID card = card("cn=Held Policy,ou=Credit,ou=Risk,o=Bank", held.keyId());
+        String matter;
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'HELD', 'legal')");
+            st.execute("INSERT INTO principals (principal_id, kind, display_name) VALUES ('legal', 'USER', 'Legal'), ('legal2', 'USER', 'Legal 2') "
+                    + "ON CONFLICT DO NOTHING");
+            // S17: a hold is an open matter, read by card_held in the shred's own transaction; a matter over the Risk Wing holds the Edition
+            try (var rs = st.executeQuery("INSERT INTO legal_matters (code, title_enc, key_enc, opened_by) VALUES ('M-KEYS', '\\x01', '\\x02', 'legal') "
+                    + "RETURNING matter_id")) {
+                rs.next();
+                matter = rs.getString(1);
+            }
+            st.execute("INSERT INTO matter_scopes (matter_id, kind, node_id, added_by) SELECT '" + matter + "', 'NODE', node_id, 'legal' FROM library_nodes "
+                    + "WHERE call_number = '" + RISK + "'");
         }
-        var e = assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", APPROVED));
+        var e = assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", ShredApproval.of(db.ds, held.keyId())));
+        assertEquals(PgEditionKeys.LEGAL_HOLD, e.getMessage(), "one sentence, and no matter named to the person who asked");
         assertTrue(e.getMessage().contains("legal hold"), e.getMessage());
         assertThrows(KeyException.class, () -> keys.destroy(held.keyId(), "custodian", null), "needs approval");
 
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
-            st.execute("INSERT INTO edition_events (card_id, kind, actor, at) VALUES ('" + card + "', 'UNHELD', 'legal', now() + interval '1 second')");
+            String change;
+            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason, state, decided_by, decided_at) VALUES ('matter.release', '{}', "
+                    + "'legal', 'settled', 'APPROVED', 'legal2', now()) RETURNING change_id")) {
+                rs.next();
+                change = rs.getString(1);
+            }
+            st.execute("UPDATE legal_matters SET state = 'RELEASED', released_at = now(), released_by = 'legal2', change_id = '" + change + "' WHERE matter_id = '"
+                    + matter + "'");
         }
-        keys.destroy(held.keyId(), "custodian", APPROVED);
+        keys.destroy(held.keyId(), "custodian", ShredApproval.of(db.ds, held.keyId()));
         assertEquals("DESTROYED", keys.state(held.keyId()).orElseThrow());
         assertThrows(KeyException.class, () -> keys.open(held.keyId()));
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
@@ -119,11 +137,62 @@ class PgEditionKeysTest {
     }
 
     @Test
+    void aHeldEventAloneHoldsNothingTheMattersDecide() throws SQLException {
+        EditionKey k = keys.newEditionKey(POLICY);
+        UUID card = card("cn=Event Only,ou=Credit,ou=Risk,o=Bank", k.keyId());
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            // HELD on edition_events is the record curators hear on the feed, written after a matter; it is never what a shred reads
+            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'HELD', 'legal')");
+        }
+        keys.destroy(k.keyId(), "custodian", ShredApproval.of(db.ds, k.keyId()));
+        assertEquals("DESTROYED", keys.state(k.keyId()).orElseThrow());
+    }
+
+    @Test
     void oneKeyPerDataSubjectAndErasureIsFinal() {
         EditionKey a = keys.subjectKey("subject:emp-1042", POLICY);
         assertEquals(a.keyId(), keys.subjectKey("subject:emp-1042", POLICY).keyId());
-        keys.destroy(a.keyId(), "custodian", APPROVED);
+        keys.destroy(a.keyId(), "custodian", ShredApproval.of(db.ds, a.keyId()));
         assertThrows(KeyException.class, () -> keys.subjectKey("subject:emp-1042", POLICY), "an erased subject is not silently re-keyed");
+    }
+
+    /**
+     * S17 review L13: a bare key.shred is a destruction too, so it needs three different people: the change's proposer and approver never
+     * destroy, the change names its key, and a change that is not approved, of another kind or for another key destroys nothing.
+     */
+    @Test
+    void aBareKeyShredNeedsThreeDifferentPeople() throws SQLException {
+        EditionKey k = keys.newEditionKey(POLICY);
+        card("cn=Three People,ou=Credit,ou=Risk,o=Bank", k.keyId());
+        UUID change = ShredApproval.of(db.ds, k.keyId());
+        for (String seat : new String[] {ShredApproval.PROPOSER, ShredApproval.APPROVER}) {
+            var e = assertThrows(KeyException.class, () -> keys.destroy(k.keyId(), seat, change), seat);
+            assertEquals(PgEditionKeys.THREE_PEOPLE, e.getMessage());
+        }
+        assertEquals(PgEditionKeys.THREE_PEOPLE, assertThrows(KeyException.class, () -> keys.destroy(k.keyId(), "custodian", APPROVED)).getMessage(),
+                "a change that is not there");
+        EditionKey other = keys.newEditionKey(POLICY);
+        assertEquals(PgEditionKeys.THREE_PEOPLE, assertThrows(KeyException.class, () -> keys.destroy(k.keyId(), "custodian", ShredApproval.of(db.ds,
+                other.keyId()))).getMessage(), "a key.shred of another key");
+        UUID proposed, wrongKind;
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason) VALUES ('key.shred', jsonb_build_object('keyId', '"
+                    + k.keyId() + "'), '" + ShredApproval.PROPOSER + "', 'r') RETURNING change_id")) {
+                rs.next();
+                proposed = rs.getObject(1, UUID.class);
+            }
+            try (var rs = st.executeQuery("INSERT INTO admin_changes (kind, payload, proposed_by, reason, state, decided_by, decided_at) VALUES ('role.assign', "
+                    + "jsonb_build_object('keyId', '" + k.keyId() + "'), '" + ShredApproval.PROPOSER + "', 'r', 'APPROVED', '" + ShredApproval.APPROVER
+                    + "', now()) RETURNING change_id")) {
+                rs.next();
+                wrongKind = rs.getObject(1, UUID.class);
+            }
+        }
+        assertThrows(KeyException.class, () -> keys.destroy(k.keyId(), "custodian", proposed), "a proposal is not an approval");
+        assertThrows(KeyException.class, () -> keys.destroy(k.keyId(), "custodian", wrongKind), "nor a change of another kind");
+        assertEquals("ACTIVE", keys.state(k.keyId()).orElseThrow(), "every refusal left the key whole");
+        keys.destroy(k.keyId(), "custodian", change);
+        assertEquals("DESTROYED", keys.state(k.keyId()).orElseThrow(), "the third person destroys it");
     }
 
     private static UUID card(String volume, String keyId) throws SQLException {

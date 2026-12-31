@@ -474,6 +474,8 @@ class SuciServerTest {
 
     @Autowired
     com.ash.suci.persistence.PgEditionKeys editionKeys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
 
     /** Uploads an Edition and waits for the Dock to finish with it: readers see an Edition only once it is published. */
     com.fasterxml.jackson.databind.JsonNode publish(String who, String volume, String text, String... params) throws Exception {
@@ -583,7 +585,7 @@ class SuciServerTest {
     void cryptoShreddingLeavesTheProofButNeverTheText() throws Exception {
         var e = publish("wes", "cn=Shred Me,ou=Credit,ou=Risk,o=Bank", "A secret that must be erasable.");
         String card = e.get("cardId").asText();
-        editionKeys.destroy(e.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, shredDs, e.get("keyId").asText(), "key-custodian");
         content("cora", card, 410);
         var report = verify("cora", card);
         org.junit.jupiter.api.Assertions.assertEquals("SHREDDED", report.get("verdict").asText(), report.toString());
@@ -872,7 +874,10 @@ class SuciServerTest {
         org.junit.jupiter.api.Assertions.assertFalse(view.get("store").get("objectLock").asBoolean(), "the test lake is a folder");
         String lock = "{\"at\":\"ou=Archive,o=Vault\",\"mode\":\"OBJECT_LOCK\",\"retainDays\":2555}";
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON).content(lock))
-                .andExpect(status().isNotFound());                                        // retention.manage, over a Wing Wes cannot see
+                .andExpect(status().isNotFound());                                        // wes cannot see the Archive: it is a missing node (S17 B2)
+        mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("wes")).contentType(MediaType.APPLICATION_JSON)
+                        .content(lock.replace("ou=Archive,o=Vault", "ou=Records,o=Vault")))
+                .andExpect(status().isForbidden());                                       // seen, but it needs retention.manage
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON).content(lock))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("no Object Lock")));
         mvc.perform(put("/api/v1/lake/protection").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)

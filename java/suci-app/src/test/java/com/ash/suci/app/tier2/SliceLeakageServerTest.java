@@ -77,6 +77,8 @@ class SliceLeakageServerTest {
     MockMvc mvc;
     @Autowired
     PgEditionKeys keys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
     @LocalServerPort
     int port;
     final ObjectMapper json = new ObjectMapper();
@@ -253,7 +255,7 @@ class SliceLeakageServerTest {
         mvc.perform(post("/api/v1/holdshelf/" + hold + "/withdraw").header("Authorization", bearer("cleo")).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reason\":\"Withdrawn: the document names a class we do not hold.\"}")).andExpect(status().isOk());
         JsonNode shred = publish(volume("Shred"), text("shred", null), "DONE");
-        keys.destroy(shred.get("keyId").asText(), "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(keys, shredDs, shred.get("keyId").asText(), "key-custodian");
         unread = List.of(new Edition("v1", first.get("cardId").asText(), first.get("graph").asText()),
                 new Edition("held", held.get("cardId").asText(), held.get("graph").asText()),
                 new Edition("withdrawn", gone.get("cardId").asText(), gone.get("graph").asText()),

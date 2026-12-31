@@ -316,7 +316,7 @@ class LeakageV10StoreServerTest {
                 throw new IllegalStateException("before the shred of " + doc + " there was nothing to forget: diffs " + diffIds + ", runs " + runIds + ", tasks "
                         + taskIds);
             }
-            editionKeys.destroy(docs.get(doc).path("keyId").asText(), "cara", UUID.randomUUID());
+            com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, docs.get(doc).path("keyId").asText(), "cara");   // S17 review L13: a key.shred needs three people
             if (!V10Bank.await(ds, "SELECT (NOT EXISTS (SELECT 1 FROM edition_diffs WHERE card_a = '" + x + "' OR card_b = '" + x + "'))::int", 1, 120)) {
                 found.add(doc + ": a diff with the shredded card is still there two minutes after the shred");
             }

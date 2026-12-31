@@ -593,7 +593,7 @@ class LeakageV5ServerTest {
                 assertTrue(cards(rest("vera", lane.getValue())).contains(c), v + " is found by " + lane.getKey() + " before");
             }
             if (v.equals("Sh")) {
-                keys.destroy(keyOf.get(v), "key-custodian", UUID.randomUUID());
+                com.ash.suci.app.ShredApproval.destroy(keys, ds, keyOf.get(v), "key-custodian");
             } else {
                 mvc.perform(put("/api/v1/search/indexing").header("Authorization", bearer("gita")).contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("node", volume(PUB, v), "indexed", false, "reason", "leakage v5")))).andExpect(status().isOk());

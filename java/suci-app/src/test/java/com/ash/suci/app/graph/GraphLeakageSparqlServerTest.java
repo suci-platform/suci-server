@@ -386,7 +386,7 @@ class GraphLeakageSparqlServerTest {
         awaitRelay();
         assertTrue(endpoint.containing("SHRED-CANARY-" + RUN) > 0, "the Edition is in the store");
         String keyId = s.path("keyId").asText();
-        editionKeys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, keyId, "key-custodian");
         awaitRelay();
         GraphShreds.Confirmation c = shreds.of(keyId).orElseThrow();
         assertTrue(c.dropPosition() > 0 && c.confirmed(), c.toString());

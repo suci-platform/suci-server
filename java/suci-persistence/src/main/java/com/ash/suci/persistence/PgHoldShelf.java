@@ -86,12 +86,42 @@ public final class PgHoldShelf {
 
     /** Withdrawn: the hold resolves WITHDRAWN and the acquisition fails; the quarantine stays, so the Edition is never shown. */
     public boolean withdrawn(UUID holdId, String by, String reason) {
+        return withdrawn(holdId, by, reason, c -> {
+        });
+    }
+
+    /** {@link #withdrawn(UUID, String, String)} with {@code also} in the same transaction (a REVIEW hold's workflow run ends WITHDRAWN). */
+    public boolean withdrawn(UUID holdId, String by, String reason, PgDock.Results also) {
         return resolve(holdId, "WITHDRAWN", by, reason, (c, h) -> {
+            also.write(c);
             PgDock.exec(c, "UPDATE acquisitions SET state = 'FAILED', finished_at = now(), error = ? WHERE acquisition_id = ?",
                     "withdrawn from the Hold Shelf by " + by, h.acquisitionId());
-            PgDock.event(c, h.acquisitionId(), PgDock.json("step", "validate", "state", "WITHDRAWN", "by", by, "holdId", holdId));
+            PgDock.event(c, h.acquisitionId(), PgDock.json("step", "REVIEW".equals(h.reason()) ? "review" : "validate", "state", "WITHDRAWN", "by", by, "holdId", holdId));
             PgDock.event(c, h.acquisitionId(), PgDock.json("state", "FAILED", "error", "withdrawn from the Hold Shelf"));
         });
+    }
+
+    /**
+     * The last approval of a review (S17 §7), in the approval's transaction: the Edition's open REVIEW hold resolves RELEASED, the acquisition
+     * runs again and the graph step is queued; the publish step writes RELEASED and credits {@code by}. False: there is no open REVIEW hold.
+     */
+    public static boolean approvedByWorkflow(Connection c, UUID card, String by) throws SQLException {
+        Hold h;
+        try (PreparedStatement ps = c.prepareStatement(String.format(SELECT, "NULL") + "WHERE h.card_id = ? AND h.resolved_at IS NULL AND h.reason = 'REVIEW' "
+                + "FOR UPDATE OF h")) {
+            bind(ps, card);
+            List<Hold> one = holds(ps);
+            if (one.isEmpty()) {
+                return false;
+            }
+            h = one.getFirst();
+        }
+        PgDock.exec(c, "UPDATE hold_shelf SET resolved_at = GREATEST(now(), held_at), resolution = 'RELEASED', resolved_by = ?, note = ? WHERE hold_id = ?",
+                by, "Approved by its review workflow.", h.holdId());
+        PgDock.exec(c, "UPDATE acquisitions SET state = 'RUNNING', finished_at = NULL, error = NULL WHERE acquisition_id = ?", h.acquisitionId());
+        PgDock.event(c, h.acquisitionId(), PgDock.json("state", "RUNNING", "resolution", "RELEASED", "by", by));
+        PgDock.enqueue(c, h.acquisitionId(), h.cardId(), "graph");
+        return true;
     }
 
     private static void goOn(Connection c, Hold h, String by, String validateDetailJson, String resolution) throws SQLException {
@@ -118,6 +148,9 @@ public final class PgHoldShelf {
                     return false;
                 }
                 h = one.getFirst();
+            }
+            if ("REVIEW".equals(h.reason()) && !"WITHDRAWN".equals(resolution)) {
+                return false;                                  // only its workflow releases it (S17 §7)
             }
             PgDock.exec(c, "UPDATE hold_shelf SET resolved_at = GREATEST(now(), held_at), resolution = ?, resolved_by = ?, note = ? WHERE hold_id = ?",
                     resolution, by, note, holdId);

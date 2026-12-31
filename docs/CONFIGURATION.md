@@ -57,6 +57,12 @@ and the production profile refuses to start. Set a ceiling at deployment, as a s
 `suci.database.allow-unlimited-temp-files=true` (`SUCI_DATABASE_ALLOW_UNLIMITED_TEMP_FILES`; default false): the server then starts,
 warns, and `GET /api/v1/health/ready` lists the missing ceiling under `warnings` (the node stays UP).
 
+**Statement parameters are never logged.** The DSAR search binds a data subject's names as statement parameters, so it does not run while
+PostgreSQL may write parameters to its log: each search reads `log_parameter_max_length` and `log_parameter_max_length_on_error` and refuses,
+with one sentence and the case left OPEN, unless both are `0`. Set it at deployment, as a superuser:
+`ALTER ROLE <suci_app_role> SET log_parameter_max_length = 0;` (`log_parameter_max_length_on_error` is `0` by default). The waiting search
+is tried again every 5 minutes without spending an attempt.
+
 ## The development administrator
 
 On the first start with no account that has a password, the server creates **`suci-dev-admin`** with the password
@@ -449,6 +455,25 @@ a while later. The cap of 5,000 counted edges a run is a constant, not a setting
 |---|---|---|
 | `suci.ripple.match-millis` | `1000` | How often the matcher reads the publication log |
 | `suci.ripple.run-millis` | `1000` | How often a node looks for `ripple.run` work |
+
+## Records, privacy and barriers (Sprint 17)
+Information walls, break-glass, legal holds, retention and DSAR. `RecordsSettings` checks every value when the server starts; a value outside
+its range stops the start with one sentence. The schema holds the hard ceilings too (a crossing at most 90 days, break-glass at most 24 hours).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `suci.walls.crossing-max-days` | `30` | The longest crossing of a wall a person may be given (1 to 90) |
+| `suci.break-glass.hours` | `4` | How long an approved break-glass read lasts (1 to 24) |
+| `suci.break-glass.emergency` | `false` | The emergency mode: a break-glass read opens at once and is reviewed afterwards. Off until the owner decides |
+| `suci.dsar.case-days` | `30` | How long an approved DSAR case stays open (1 to 90) |
+| `suci.retention.sweep-minutes` | `60` | How often the retention sweep looks for due Editions (1 to 1440); it makes items and tasks and destroys nothing |
+| `suci.retention.zone` | `UTC` | The bank's stated time zone: due dates are whole days there |
+| `suci.retention.sweep-first-seconds` | `60` | How long after start the first retention sweep waits; later sweeps follow `suci.retention.sweep-minutes` |
+| `suci.dsar.search-seconds` | `15` | How often this node looks for queued DSAR searches (each run takes up to 20, then closes the cases whose time ran out) |
+| `suci.dsar.search-first-seconds` | `30` | How long after start the first DSAR search run waits |
+
+**Review workflows have no settings.** A workflow is defined at `POST /api/v1/workflows` (`workflow.manage`) and bound to a node at
+`POST /api/v1/workflows/bindings`, which a second person approves (`workflow.bind`).
 
 ## The Shelves API (Sprint 13)
 

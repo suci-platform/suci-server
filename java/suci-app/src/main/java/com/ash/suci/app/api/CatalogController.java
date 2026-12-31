@@ -44,12 +44,30 @@ public class CatalogController {
         CallNumber node = RolesController.scope(under);
         if (node != null) {
             authority.require(who, "directory.manage", node);
-            return catalog.manage(node);
+            return seen(who, catalog.manage(node));
         }
         List<PgCatalog.ManagedNode> out = new ArrayList<>();
         for (CallNumber lib : catalog.libraries()) {
             if (authority.holds(who, "directory.manage", lib)) {
-                out.add(catalog.manage(lib).getFirst());
+                out.addAll(seen(who, catalog.manage(lib).subList(0, 1)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Of these rows, those the person may see in the Stacks, each with a child count that never includes a node hidden from them (S17
+     * review B4: a node behind a wall the person is outside of is not listed, nor counted, nor are its Editions described).
+     */
+    private List<PgCatalog.ManagedNode> seen(String who, List<PgCatalog.ManagedNode> rows) {
+        List<CallNumber> nodes = rows.stream().map(r -> CallNumber.parse(r.callNumber())).toList();
+        java.util.Set<CallNumber> visible = authority.reachable(who, nodes);
+        List<PgCatalog.ManagedNode> out = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            PgCatalog.ManagedNode r = rows.get(i);
+            if (visible.contains(nodes.get(i))) {
+                out.add(new PgCatalog.ManagedNode(r.callNumber(), r.type(), r.name(), authority.reachableChildren(who, nodes.get(i), r.children()),
+                        r.editions(), r.latestVersion(), r.latestCommittedAt(), r.effectiveAt(), r.expiresAt(), r.protection(), r.classification()));
             }
         }
         return out;

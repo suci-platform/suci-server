@@ -7,6 +7,7 @@ import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.access.AccessControl;
 import com.ash.suci.core.access.AsOf;
 import com.ash.suci.core.access.Permission;
+import com.ash.suci.persistence.WallTimes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,7 +24,7 @@ import java.util.Set;
  * What one subscriber could do as of each event of a page (the feed's "as of the event" half of its scope rule). A Library Card as of a time is
  * never cached elsewhere and costs several statements, so it is asked once per stretch of time in which nothing about this subscriber's grants
  * changed: the stretches are cut at every time one of their ACL lines, role assignments or group memberships (and those of the people behind
- * an agent) starts or ends, in either time axis. Inside a stretch the answer cannot differ, so it is asked at the first event that falls there.
+ * an agent) starts or ends, in either time axis, and (S17) at every bound of a wall row and of their crossings and break-glass grants. Inside a stretch the answer cannot differ, so it is asked at the first event that falls there.
  *
  * <p>One page's, on one thread: not shared. The Time Machine's ticks (S14 §5) use it the same way, one request's, for one Volume's marks.
  */
@@ -38,7 +39,9 @@ public final class AsOfAccess {
             + "SELECT DISTINCT t FROM (SELECT unnest(ARRAY[a.valid_from, a.valid_to, a.tx_from, a.tx_to]) AS t FROM library_acl_history a "
             + "WHERE a.principal_id IN (SELECT id FROM who) "
             + "UNION ALL SELECT unnest(ARRAY[r.valid_from, r.valid_to, r.tx_from, r.tx_to]) FROM role_assignments r WHERE r.principal_id IN (SELECT id FROM who) "
-            + "UNION ALL SELECT unnest(ARRAY[g.valid_from, g.valid_to, g.tx_from, g.tx_to]) FROM group_members g WHERE g.member_id IN (SELECT id FROM who)) x "
+            + "UNION ALL SELECT unnest(ARRAY[g.valid_from, g.valid_to, g.tx_from, g.tx_to]) FROM group_members g WHERE g.member_id IN (SELECT id FROM who)"
+            // S17: walls, crossings and break-glass cut the stretches too (a crossing that ends moves no other row)
+            + WallTimes.union("who") + ") x "
             + "WHERE t > ? AND t <= ? ORDER BY t LIMIT " + (MOST_POINTS + 1);
 
     private final Authority authority;

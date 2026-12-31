@@ -596,7 +596,7 @@ public final class RippleMatcher {
         Owner o = e.kind() == TaskKind.PIN ? null : k.owner();
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO tasks (kind, node_id, source_volume, shelf_id, assignee_principal, assignee_group, by_permission, "
                 + "source_run, source_card, dependent_card, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) "
-                + "ON CONFLICT (node_id, source_volume, kind, shelf_id) WHERE state = 'OPEN' DO UPDATE SET assignee_principal = EXCLUDED.assignee_principal, "
+                + "ON CONFLICT (node_id, source_volume, kind, shelf_id) WHERE state = 'OPEN' AND kind LIKE 'ripple.%' DO UPDATE SET assignee_principal = EXCLUDED.assignee_principal, "
                 + "assignee_group = EXCLUDED.assignee_group, by_permission = EXCLUDED.by_permission, source_run = EXCLUDED.source_run, "
                 + "source_card = EXCLUDED.source_card, dependent_card = EXCLUDED.dependent_card, detail = EXCLUDED.detail, replaced_at = now() "
                 // a run that finishes late never replaces what a newer Edition's run wrote (review L5)

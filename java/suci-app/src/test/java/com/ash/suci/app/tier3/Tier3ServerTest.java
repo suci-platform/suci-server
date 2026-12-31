@@ -67,6 +67,8 @@ class Tier3ServerTest {
     MockMvc mvc;
     @Autowired
     PgEditionKeys editionKeys;
+    @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
     final ObjectMapper json = new ObjectMapper();
 
     static String volume(String stack, String v) {
@@ -312,7 +314,7 @@ class Tier3ServerTest {
                 + "JOIN catalog_cards c USING (card_id) WHERE l.card_id = '" + card + "' LIMIT 1"), "an ENVELOPE Edition's evidence is sealed");
 
         String key = one("SELECT key_id FROM catalog_cards WHERE card_id = '" + card + "'");
-        editionKeys.destroy(key, "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, shredDs, key, "key-custodian");
         assertEquals("0", one("SELECT count(*) FROM llm_calls WHERE card_id = '" + card + "'"), "shredding deletes the Edition's calls");
         assertEquals("0", one("SELECT count(*) FROM facts WHERE card_id = '" + card + "'"));
         assertEquals("0", one("SELECT count(*) FROM extractions WHERE card_id = '" + card + "' AND tier = 3"));

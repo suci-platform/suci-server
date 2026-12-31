@@ -26,6 +26,8 @@ import javax.sql.DataSource;
  * <p>Sprint 16: a shred deletes the card's diffs and notices and empties its ripple tasks; {@code ripple_forget} asks, through
  * {@code shred_vacuum_ask}, for {@code tasks}, {@code answer_notices}, {@code edition_diffs} and {@code edition_diff_items} by name, and those
  * named are vacuumed too.
+ *
+ * <p>Sprint 17: {@code records_forget} asks the same way for {@code dsar_hits}, {@code disposition_items}, {@code workflow_runs} and {@code tasks}.
  */
 public final class PgShredVacuum {
 
@@ -33,7 +35,8 @@ public final class PgShredVacuum {
     private static final Pattern KEPT = Pattern.compile("(\\d+) are dead but not yet removable");
     private static final String LOCK = "hashtextextended('suci-shred-vacuum', 0)";
     /** The tables a request may name: a name from the queue is only ever looked up here, never put in a statement as it came. */
-    private static final List<String> NAMED = List.of("librarian_answers", "tasks", "answer_notices", "edition_diffs", "edition_diff_items");
+    private static final List<String> NAMED = List.of("librarian_answers", "tasks", "answer_notices", "edition_diffs", "edition_diff_items", "dsar_hits",
+            "disposition_items", "workflow_runs");
 
     private PgShredVacuum() {
     }

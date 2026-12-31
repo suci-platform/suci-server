@@ -484,7 +484,7 @@ class LeakageV8LibrarianServerTest {
         assertEquals("ANSWERED", a.body().path("result").asText(), a.raw());
         String id = a.body().path("answerId").asText();
         assertTrue(V8Fixture.sql(ds, "SELECT card_id::text FROM librarian_answer_passages WHERE answer_id = '" + id + "'").contains(card("shredme")));
-        editionKeys.destroy(docs.get("shredme").path("keyId").asText(), "cara", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, docs.get("shredme").path("keyId").asText(), "cara");   // S17 review L13: a key.shred needs three people
         String sealedGone = "SELECT (question_enc IS NULL AND response_enc IS NULL AND key_enc IS NULL AND purged = 'SHREDDED')::text FROM librarian_answers "
                 + "WHERE answer_id = '" + id + "'";
         await("the shred to forget the answer's text", () -> {

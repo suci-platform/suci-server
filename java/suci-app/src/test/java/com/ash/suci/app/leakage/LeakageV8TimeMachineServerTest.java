@@ -205,7 +205,7 @@ class LeakageV8TimeMachineServerTest {
         Thread.sleep(5);
         // since t3: Gone quarantined, Shred shredded through the saga, Lena granted, Rex revoked
         V8Fixture.exec(ds, "INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card("gone") + "', 'QUARANTINED', 'test')");
-        editionKeys.destroy(docs.get("shred").path("keyId").asText(), "cara", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, docs.get("shred").path("keyId").asText(), "cara");   // S17 review L13: a key.shred needs three people
         PgAccessControl ac = new PgAccessControl(ds);
         ac.assignRole("lena", "reader", CallNumber.parse(RISK), Instant.now(), "setup");
         ac.endRole(rexRole, null, "setup");

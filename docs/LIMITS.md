@@ -614,3 +614,29 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **Stale-answer notices** compare a used passage's hash with the new Edition's passages, so they wait until those passages are written; with search off for the document there are none to compare and no notice is made. A notice is checked against the asker's scope now, as S14 re-reads an old answer, and is not shown, nor hinted at, when the check fails.
 - **A shred during a run** writes nothing about the shredded Edition: a run whose source or previous Edition is shredded before it is written fails with one sentence, and an edge into a shredded dependent is dropped.
 - **`leakage-v10:t3`** An owner's task list with 10,000 withheld edges around their documents, against none: on the shared machine every measurement lay above the gate (+1.6 ms against 0.5 ms, load 24–49; rerun with the development administrator present, +1.3 to +1.7 ms, load 27–32). Withheld edges are not stored, so the suspect is the heavy world's 10,000 extra documents under the scope and node joins of the list, not the tasks. Not located, and not a pass: the quiet run (`leakage-v10.sh --gate`) settles it before the pilot bank (S18). If it holds there it is a finding.
+
+## Legal holds, retention and disposition (S17)
+
+- **Opening a matter waits at most 10 seconds** for a destruction already past its hold check (the hold lock); past that it is refused with one sentence and can be tried again. Adding a scope waits the same.
+- **A record class is the submitter's.** A schedule bound to a record class rules an Edition only when the class was given with the document (`recordClass` in its submitted metadata); a class a model reads out of the text never chooses a schedule. Without one, the nearest binding up the tree rules, and with none the Edition is never due.
+- **A Volume is destroyed oldest first.** The newest published Edition of a Volume is destroyed only when no older published Edition remains unshredded, readable now or expired: destroying it first would bring the older one back to readers. A Volume cannot be withdrawn in S17.
+- **Only an encrypted Edition can be disposed of.** Destruction is the existing key.shred, so an Edition published with protection NONE gets no disposition item and is never destroyed by disposition. An item whose key another change (an erasure) destroyed first stays FAILED (`key.gone`); the other change's certificate covers the Edition.
+- **A custodian holds what they own as a person.** A CUSTODIAN scope holds the Editions the person (or an agent of theirs) acquired and the Volumes they have owned since the scope was added; Volumes owned by a group they belong to are not held through them.
+- **A scope is never removed.** To narrow a matter, open the narrower matter and release the wide one, which takes a second person. Moving a node out from under a held node is refused while the matter is open.
+- **HELD on an item is a label.** The sweep follows the matters once a pass; the destruction judges the hold again, in its own transaction.
+
+## DSAR and erasure (S17)
+
+- **A DSAR finds exact words, not meaning.** Each name form is matched as a phrase of passage terms and as a whole form in extractions of every tier, facts and graph literals (Edition graphs and DOMAIN slices); no vector is consulted. Answers and audit lines about a subject who is a user are not searched. A form of letters only is at least 3 characters; one holding a digit at least 2.
+- **Outside the officer's scope a case shows places only:** one row per Call Number, Edition and kind, without a count, a passage number or a term. The words are judged by the Volume's owner (or its curators) through a review task. A closed case shows its state only.
+- **The approver of a case reads its names first** at `GET /api/v1/dsar/cases/{id}/subject`; an approval without that audited read fails, and the officer proposes the case again.
+- **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
+- **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.
+
+## Review workflows (S17)
+
+- **Review is owed by the binding in force when the Edition was committed.** One committed before a binding was approved is not reviewed, even when a curator releases it from a SHACL hold later; the same is true of one committed while that approval was still being written.
+- **Extractions and facts exist before approval,** as for any held Edition. No graph, route, index or vector is written, readers see none of it, and a shred removes it.
+- **A rejected Edition stays held** until a curator withdraws it; the author sends a new Edition.
+- **A binding is replaced, never removed.** Removing a review needs its own two-person change, which is not built (R4).
+- **A step's permission counts through roles only,** and the approver must read the document now (walls included); a grant by Library Card ACL does not make a reviewer.

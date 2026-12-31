@@ -72,9 +72,10 @@ class ShredDuringBulkLoadTest {
     void aShredWaitsABoundedTimeLetsDockWritesThroughAndSucceedsOnceTheLoadEnds() throws Exception {
         EditionKey key = keys.newEditionKey(POLICY);
         UUID card = card(key.keyId());
+        UUID approval = ShredApproval.of(db.ds, key.keyId());       // S17 review L13: three people, the custodian the third
         try (Connection load = db.ds.getConnection()) {
             lock(load, "pg_advisory_lock_shared");                   // the bulk load, for its whole run
-            CompletableFuture<Void> shred = CompletableFuture.runAsync(() -> keys.destroy(key.keyId(), "custodian", UUID.randomUUID()));
+            CompletableFuture<Void> shred = CompletableFuture.runAsync(() -> keys.destroy(key.keyId(), "custodian", approval));
             Thread.sleep(150);                                       // the shred is waiting for the lock
             long t0 = System.nanoTime();
             try (Connection dock = db.ds.getConnection()) {
@@ -90,7 +91,7 @@ class ShredDuringBulkLoadTest {
             assertEquals("ACTIVE", keys.state(key.keyId()).orElseThrow(), "a shred that gave up changed nothing");
             unlock(load);
         }
-        keys.destroy(key.keyId(), "custodian", UUID.randomUUID());
+        keys.destroy(key.keyId(), "custodian", approval);
         assertEquals("DESTROYED", keys.state(key.keyId()).orElseThrow());
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT dropped_at IS NOT NULL, current_setting('lock_timeout') FROM rdf_graphs WHERE card_id = '" + card + "'")) {

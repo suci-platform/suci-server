@@ -36,6 +36,12 @@ public final class Epochs {
     public static final String EMBED_MODEL = "embed-model";
     /** An embedding policy changed (S15): how far each subtree's passages may travel to be embedded. */
     public static final String EMBED_POLICY = "embed-policy";
+    /**
+     * An information wall, its nodes or insiders, a crossing or a break-glass grant changed (S17): whose scope a wall carves. They bump acl and
+     * library-card-scope too, since they change scope. A crossing or a grant that ends by its time changes no row: a cached scope also ends at
+     * the earliest end it read.
+     */
+    public static final String WALLS = "walls";
 
     /** The statements a trigger follows. */
     public enum Event {
@@ -82,14 +88,22 @@ public final class Epochs {
                 "embed_model_in_use", "embed_policies")) {
             w.put(t, new Watch(ALL, List.of()));
         }
+        for (String t : List.of("wall_states", "wall_nodes", "wall_insiders")) {
+            w.put(t, new Watch(ALL, List.of()));
+        }
+        // a review writes the row too, and changes nobody's scope: only the early end counts
+        w.put("wall_crossings", new Watch(ALL, List.of("ended_at")));
+        w.put("break_glass_grants", new Watch(ALL, List.of("closed_at")));
         w.put("access_keys", new Watch(ALL, List.of("principal_id", "expires_at", "revoked_at", "revoked_by")));
         w.put("principals", new Watch(EnumSet.of(Event.UPDATE, Event.DELETE, Event.TRUNCATE), List.of("active", "sponsor")));
         w.put("library_nodes", new Watch(EnumSet.of(Event.UPDATE), List.of("ltree_path")));
         w.put("ontology_editions", new Watch(EnumSet.of(Event.INSERT), List.of()));
         WATCH = Collections.unmodifiableMap(w);
 
-        List<String> access = List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members", "access_keys",
-                "principals", "library_nodes", "domain_kgs", "domain_routes", "llm_policies");
+        List<String> barriers = List.of("wall_states", "wall_nodes", "wall_insiders", "wall_crossings", "break_glass_grants");
+        List<String> access = new java.util.ArrayList<>(List.of("library_acl_history", "role_assignments", "role_permissions", "roles", "group_members",
+                "access_keys", "principals", "library_nodes", "domain_kgs", "domain_routes", "llm_policies"));
+        access.addAll(barriers);
         Map<String, Set<String>> d = new TreeMap<>();
         d.put(ACL, set(access));
         d.put(LIBRARY_CARD_SCOPE, set(access));
@@ -101,6 +115,7 @@ public final class Epochs {
         d.put(SHELVES, set(List.of("shelves", "shelf_versions", "shelf_members", "shelf_shares")));
         d.put(EMBED_MODEL, set(List.of("embed_models", "embed_model_in_use")));
         d.put(EMBED_POLICY, set(List.of("embed_policies")));
+        d.put(WALLS, set(barriers));
         DEPENDS_ON = Collections.unmodifiableMap(d);
     }
 
