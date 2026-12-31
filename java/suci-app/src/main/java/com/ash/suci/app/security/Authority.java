@@ -246,7 +246,8 @@ public class Authority {
      * The subtrees where the principal holds a named role permission now, such as {@code task.work}: the rule of {@link #holds} for a whole query
      * at once. A role at a node covers its subtree, a role over the installation every Library; roles reach the principal directly or through
      * their groups; an agent's is met with every person behind it, and an agent holding nothing holds it nowhere. Named permissions come from
-     * roles only (ACL lines carry the content ladder, {@link Permission}).
+     * roles only (ACL lines carry the content ladder, {@link Permission}). Not walled (S17 review ruling 4): every caller meets it with the
+     * reader's Library Card, which is.
      */
     public SubtreeScope where(String principal, String permission) {
         UserProfile profile = profile(principal);

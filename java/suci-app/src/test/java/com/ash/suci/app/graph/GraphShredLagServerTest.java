@@ -100,7 +100,7 @@ class GraphShredLagServerTest {
         JsonNode e = F.publish(mvc, "walt", VOL, GraphFixture.text("Doc lag", "LAG-CANARY"), null, "DONE");
         String keyId = e.path("keyId").asText();
         assertTrue(shreds.of(keyId).isEmpty(), "not shredded: nothing to confirm");
-        editionKeys.destroy(keyId, "key-custodian", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, keyId, "key-custodian");
         GraphShreds.Confirmation c = shreds.of(keyId).orElseThrow();
         long drop = c.dropPosition();
         assertTrue(drop > 0, "the shred wrote its DropGraphs to the outbox: " + c);

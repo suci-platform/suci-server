@@ -44,6 +44,9 @@ class EpochMapTest {
 
     static TestDatabase db;
     static final String SHELF = "5e1f0000-0000-4000-8000-000000000001";
+    static final String WALL = "3a110000-0000-4000-8000-000000000001", CROSS = "3a110000-0000-4000-8000-000000000002",
+            GLASS = "3a110000-0000-4000-8000-000000000003", CROSSING = "3a110000-0000-4000-8000-000000000004",
+            GRANT = "3a110000-0000-4000-8000-000000000005", INSIDE = "3a110000-0000-4000-8000-000000000006";
 
     @BeforeAll
     static void build() throws SQLException {
@@ -57,6 +60,15 @@ class EpochMapTest {
                     + "repeat('a', 64), 'k', 'u1', now() + interval '1 day')");
             st.execute("INSERT INTO domain_kgs (slug, iri, display_name, node_id, created_by) SELECT 'risk', 'urn:kg:risk', 'Risk', node_id, 'u1' FROM library_nodes");
             st.execute("INSERT INTO shelves (shelf_id, kind, home_node_id, owner, created_by) SELECT '" + SHELF + "', 'SHELF', node_id, 'u1', 'u1' FROM library_nodes");
+            // Sprint 17: a wall, an approved crossing and an approved break-glass, so a change to each barrier table has something to change
+            st.execute("INSERT INTO walls (wall_id, code, created_by) VALUES ('" + WALL + "', 'W-1', 'u2')");
+            st.execute("INSERT INTO admin_changes (change_id, kind, payload, proposed_by, reason, subject_principal, state, decided_by, decided_at) VALUES ('"
+                    + CROSS + "', 'wall.cross', '{}', 'u1', 'r', 'u1', 'APPROVED', 'u2', now()), ('" + GLASS + "', 'breakglass.open', '{}', 'u1', 'r', 'u1', "
+                    + "'APPROVED', 'u2', now()), ('" + INSIDE + "', 'wall.insider.add', '{}', 'u2', 'r', NULL, 'APPROVED', 'u1', now())");
+            st.execute("INSERT INTO wall_crossings (crossing_id, wall_id, principal_id, reason_enc, key_enc, expires_at, change_id) VALUES ('" + CROSSING + "', '"
+                    + WALL + "', 'u1', '\\x01', '\\x02', now() + interval '1 day', '" + CROSS + "')");
+            st.execute("INSERT INTO break_glass_grants (grant_id, principal_id, node_id, reason_enc, key_enc, mode, expires_at, change_id) SELECT '" + GRANT
+                    + "', 'u1', node_id, '\\x01', '\\x02', 'APPROVED', now() + interval '1 hour', '" + GLASS + "' FROM library_nodes");
         }
     }
 
@@ -177,6 +189,11 @@ class EpochMapTest {
                 + "'MIT', 'u1')");
         change.put("embed_model_in_use", "UPDATE embed_model_in_use SET since = now()");
         change.put("embed_policies", "INSERT INTO embed_policies (scope_path, set_by) VALUES ('o_Bank', 'u1')");
+        change.put("wall_states", "INSERT INTO wall_states (wall_id, state, set_by) VALUES ('" + WALL + "', 'OPEN', 'u2')");
+        change.put("wall_nodes", "INSERT INTO wall_nodes (wall_id, node_id, set_by) SELECT '" + WALL + "', node_id, 'u2' FROM library_nodes");
+        change.put("wall_insiders", "INSERT INTO wall_insiders (wall_id, principal_id, set_by, change_id) VALUES ('" + WALL + "', 'u1', 'u2', '" + INSIDE + "')");
+        change.put("wall_crossings", "UPDATE wall_crossings SET ended_at = now(), ended_by = 'u2' WHERE crossing_id = '" + CROSSING + "'");
+        change.put("break_glass_grants", "UPDATE break_glass_grants SET closed_at = now(), closed_by = 'u2' WHERE grant_id = '" + GRANT + "'");
         assertEquals(Epochs.WATCH.keySet(), change.keySet(), "a change for every watched table");
         for (Map.Entry<String, String> e : change.entrySet()) {
             try (Connection c = db.ds.getConnection()) {
@@ -221,7 +238,8 @@ class EpochMapTest {
                 "UPDATE library_nodes SET display_name = 'Renamed'",
                 "INSERT INTO principals (principal_id, kind, display_name) VALUES ('u9', 'USER', 'U9')",
                 "UPDATE principals SET display_name = 'X', email = 'x@example.org' WHERE principal_id = 'u1'",
-                "UPDATE access_keys SET last_used_at = now()")) {
+                "UPDATE access_keys SET last_used_at = now()",
+                "INSERT INTO walls (code, created_by) VALUES ('W-2', 'u2')")) {
             try (Connection c = db.ds.getConnection()) {
                 Map<String, Long> before = epochs(c);
                 c.setAutoCommit(false);

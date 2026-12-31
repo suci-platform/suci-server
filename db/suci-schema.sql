@@ -34,7 +34,7 @@ CREATE TABLE schema_info (
   singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   version      TEXT NOT NULL,
   built_at     TIMESTAMPTZ NOT NULL DEFAULT now());
-INSERT INTO schema_info (version) VALUES ('0.28.0');
+INSERT INTO schema_info (version) VALUES ('0.29.0');
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------
 -- Directory (F-DIR-01): every node at its Call Number (CallNumber.toString) and ltree path (CallNumber.ltree)
@@ -291,6 +291,29 @@ INSERT INTO permissions VALUES
 INSERT INTO role_permissions VALUES ('reader','edition.compare'),('writer','edition.compare'),('curator','edition.compare'),
   ('examiner','edition.compare'),('agent','edition.compare'),('writer','task.work'),('curator','task.work'),
   ('compliance-officer','ripple.oversee');
+-- Records, privacy and barriers (Sprint 17). wall.cross.approve approves a crossing of an information wall (never the person crossing);
+-- breakglass.request asks for a timed READ of one node, which breakglass.approve opens and breakglass.review judges afterwards (never the
+-- requester or the approver); dsar.manage proposes and works data subject access requests and erasure.propose names Editions to erase, both
+-- held by the new platform role privacy-officer, which reads no content; disposition.decide proposes DESTROY or KEEP for a due Edition and goes
+-- with retention.manage; workflow.manage binds a review workflow at a node. wall.manage, hold.manage, retention.manage and keys.manage are R1's.
+-- The agent role carries none of them: an agent gets no crossing, no break-glass and no DSAR.
+INSERT INTO permissions VALUES
+  ('wall.cross.approve','ADMIN','Approve a crossing of an information wall'),
+  ('breakglass.request','ADMIN','Ask for a timed read of one node, opened by a second person'),
+  ('breakglass.approve','ADMIN','Open a break-glass read someone else asked for'),
+  ('breakglass.review','AUDIT','Judge a break-glass read or a wall crossing after it ends'),
+  ('dsar.manage','ADMIN','Propose and work data subject access requests'),
+  ('erasure.propose','ADMIN','Propose the erasure of Editions'),
+  ('disposition.decide','ADMIN','Propose destroying or keeping an Edition whose retention ended'),
+  ('workflow.manage','ADMIN','Bind review workflows to nodes');
+INSERT INTO roles (role_id, display_name, level, built_in, description) VALUES
+  ('privacy-officer','Privacy Officer','PLATFORM',TRUE,'Data subject access requests and erasure proposals; reads no content');
+INSERT INTO role_permissions VALUES
+  ('compliance-officer','wall.cross.approve'),('compliance-officer','breakglass.approve'),('compliance-officer','breakglass.review'),
+  ('compliance-officer','disposition.decide'),
+  ('admin','breakglass.request'),('auditor','breakglass.request'),
+  ('privacy-officer','dsar.manage'),('privacy-officer','erasure.propose'),
+  ('admin','workflow.manage');
 -- system-admin holds every permission, content included, at every node in its scope (the owner's rule), except scim.provision: a SCIM key
 -- is a machine's and is refused everywhere else, so no person's role carries it
 INSERT INTO role_permissions SELECT 'system-admin', permission FROM permissions WHERE permission <> 'scim.provision';
@@ -356,7 +379,10 @@ CREATE TABLE admin_changes (
   change_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   kind              TEXT NOT NULL,                    -- role.assign, acl.change, key.shred, ...; S12: model.card.approve, model.card.retire, feed.webhook.create;
                                                       -- S13: shelf.share, shelf.rehome, shelf.publish; S15: search.model.add,
-                                                      -- search.model.set, embed.policy.set (proposed with llm.manage, as llm.policy.set)
+                                                      -- search.model.set, embed.policy.set (proposed with llm.manage, as llm.policy.set);
+                                                      -- S17: wall.open, wall.insider.add, wall.node.remove, wall.close, wall.cross,
+                                                      -- breakglass.open, matter.release, retention.schedule.set, retention.bind,
+                                                      -- disposition.approve, erasure.approve, dsar.open, workflow.bind
   payload           JSONB NOT NULL,
   proposed_by       TEXT NOT NULL REFERENCES principals(principal_id),
   proposed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -648,7 +674,9 @@ CREATE TABLE hold_shelf (
   hold_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   card_id        UUID NOT NULL REFERENCES catalog_cards(card_id),
   held_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  reason         TEXT NOT NULL CHECK (reason IN ('SHACL','UNKNOWN_CLASS','UNPARSEABLE')),
+  -- REVIEW (Sprint 17): acquired under a node with a review workflow (workflow_bindings) and waiting for its run; report_ttl is then null
+  -- and report_sha256 is the workflow definition's sha256. The last approval releases it (RELEASED), as a curator's release does.
+  reason         TEXT NOT NULL CHECK (reason IN ('SHACL','UNKNOWN_CLASS','UNPARSEABLE','REVIEW')),
   bindings       JSONB NOT NULL DEFAULT '[]',          -- [{ontologyIri, versionIri, from}]: what it was validated against
   report_ttl     TEXT,                                 -- the canonical SHACL validation report (Turtle); null once shredded
   report_sha256  TEXT NOT NULL CHECK (report_sha256 ~ '^[0-9a-f]{64}$'),
@@ -2285,8 +2313,8 @@ BEGIN
   RETURN n;
 END $$;
 
--- Retention (work kind librarian.expire): forgets the sealed text of at most batch answers recorded before cutoff, oldest first; returns how
--- many. Refuses a cutoff less than six months back (the EU AI Act keeps logs at least that long), whatever a setting says.
+-- Retention (work kind librarian.expire): forgets the sealed text of at most batch answers recorded before cutoff, oldest first, never one
+-- that used an Edition under legal hold; returns how many. Refuses a cutoff less than six months back (the EU AI Act keeps logs at least that long), whatever a setting says.
 CREATE FUNCTION librarian_expire(cutoff TIMESTAMPTZ, batch INT) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE n INT;
 BEGIN
@@ -2299,6 +2327,9 @@ BEGIN
   UPDATE librarian_answers a SET question_enc = NULL, response_enc = NULL, key_enc = NULL, purged = 'EXPIRED', purged_at = now()
    WHERE a.answer_id IN (SELECT x.answer_id FROM librarian_answers x
                           WHERE x.at < cutoff AND (x.question_enc IS NOT NULL OR x.response_enc IS NOT NULL OR x.key_enc IS NOT NULL)
+                            -- a legal hold stops the expiry of an answer that used a held Edition (S17 §3)
+                            AND NOT EXISTS (SELECT 1 FROM librarian_answer_passages p WHERE p.answer_id = x.answer_id
+                                               AND EXISTS (SELECT 1 FROM card_holds(p.card_id)))
                           ORDER BY x.at, x.answer_id LIMIT batch FOR UPDATE SKIP LOCKED);
   GET DIAGNOSTICS n = ROW_COUNT;
   PERFORM librarian_vacuum(n);
@@ -2507,6 +2538,9 @@ CREATE INDEX volume_owners_principal ON volume_owners (principal_id) WHERE tx_to
 CREATE INDEX volume_owners_group ON volume_owners (group_id) WHERE tx_to IS NULL AND group_id IS NOT NULL;
 CREATE FUNCTION volume_owners_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
 BEGIN
+  -- S17: naming an owner can put the Volume's Editions under a custodian hold (card_holds), so it takes the hold lock exclusively, as a
+  -- new matter scope does: it waits for a destruction already past card_held, and every later one sees it
+  PERFORM pg_advisory_xact_lock(hashtextextended('suci-legal-holds', 0));
   IF NOT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_id = NEW.node_id AND n.node_type = 'VOLUME') THEN
     RAISE EXCEPTION 'suci: only a Volume names an owner' USING ERRCODE = 'check_violation';
   END IF;
@@ -2577,11 +2611,17 @@ CREATE TRIGGER ripple_runs_no_truncate BEFORE TRUNCATE ON ripple_runs FOR EACH S
 -- then from the references. DONE and DISMISSED take one sentence of note from the person closing it (closed_why PERSON), sealed: note_enc is
 -- AES-256-GCM under the task's own data key, bound to task_id, and key_enc that key wrapped by a key ring's master key. A shred of the source
 -- card, of either card of its run, or of the dependent Edition empties detail and the note and dismisses an open task (closed_why SHREDDED);
--- the row stays.
+-- the row stays. A task whose subject ended with no person (a DSAR case ran out) is DISMISSED by nobody with no note (closed_why EXPIRED).
+-- Sprint 17 adds its kinds, each about a subject_id (never a ripple's columns): review.step (a workflow run, workflow_runs.run_id),
+-- disposition.review (a disposition item), dsar.review (a DSAR case), each also about one Edition (card_id) and its Volume (node_id);
+-- hold.notice (a legal matter, to a custodian), breakglass.review (a break-glass grant) and crossing.review (a wall crossing), about no
+-- document (node_id null). One open task per kind, subject, Edition and assignee. due_at is when it is due (null: cut line 1). A shred of the
+-- Edition empties an S17 task as it empties a ripple task (records_forget).
 CREATE TABLE tasks (
   task_id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind                TEXT NOT NULL CONSTRAINT tasks_kind CHECK (kind IN ('ripple.quote','ripple.citation','ripple.pin')),
-  node_id             UUID NOT NULL REFERENCES library_nodes(node_id),
+  kind                TEXT NOT NULL CONSTRAINT tasks_kind CHECK (kind IN ('ripple.quote','ripple.citation','ripple.pin',
+                        'review.step','disposition.review','dsar.review','hold.notice','breakglass.review','crossing.review')),
+  node_id             UUID REFERENCES library_nodes(node_id),
   source_volume       UUID REFERENCES library_nodes(node_id),
   shelf_id            UUID REFERENCES shelves(shelf_id),
   assignee_principal  TEXT REFERENCES principals(principal_id),
@@ -2596,10 +2636,18 @@ CREATE TABLE tasks (
   replaced_at         TIMESTAMPTZ,                     -- when a later ripple last replaced its references
   closed_by           TEXT REFERENCES principals(principal_id),
   closed_at           TIMESTAMPTZ,
-  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED')),
+  closed_why          TEXT CHECK (closed_why IN ('PERSON','SHREDDED','EXPIRED')),   -- S17: EXPIRED, its subject ended with no person (a case ran out)
   note_enc            BYTEA,
   key_enc             BYTEA,
   shredded_at         TIMESTAMPTZ,
+  subject_id          UUID,                            -- S17: the run, item, case, matter, grant or crossing (by kind; no foreign key across kinds)
+  card_id             UUID REFERENCES catalog_cards(card_id),   -- S17: the Edition a review.step, disposition.review or dsar.review is about
+  due_at              TIMESTAMPTZ,                     -- S17: when it is due; null while due dates are cut (cut line 1)
+  CONSTRAINT tasks_subject CHECK ((kind LIKE 'ripple.%') = (subject_id IS NULL)),
+  CONSTRAINT tasks_records CHECK (kind LIKE 'ripple.%' OR (source_volume IS NULL AND source_run IS NULL AND source_card IS NULL
+                                  AND dependent_card IS NULL AND shelf_id IS NULL)),
+  CONSTRAINT tasks_document CHECK ((kind IN ('hold.notice','breakglass.review','crossing.review')) = (node_id IS NULL)),
+  CONSTRAINT tasks_card CHECK ((kind IN ('review.step','disposition.review','dsar.review')) = (card_id IS NOT NULL)),
   CONSTRAINT tasks_assignee CHECK ((kind = 'ripple.pin' AND num_nonnulls(assignee_principal, assignee_group, by_permission) = 0)
                                    OR (kind <> 'ripple.pin' AND num_nonnulls(assignee_principal, assignee_group, by_permission) = 1)),
   CONSTRAINT tasks_ripple CHECK (kind NOT LIKE 'ripple.%' OR (source_volume IS NOT NULL AND source_run IS NOT NULL AND source_card IS NOT NULL
@@ -2610,8 +2658,13 @@ CREATE TABLE tasks (
   CONSTRAINT tasks_sealed CHECK ((note_enc IS NULL) = (key_enc IS NULL) AND (note_enc IS NULL OR closed_why = 'PERSON')),
   CONSTRAINT tasks_note CHECK (closed_why IS DISTINCT FROM 'PERSON' OR note_enc IS NOT NULL OR shredded_at IS NOT NULL),
   CONSTRAINT tasks_shredded CHECK (shredded_at IS NULL OR (detail IS NULL AND note_enc IS NULL AND key_enc IS NULL)),
-  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')));
-CREATE UNIQUE INDEX tasks_one_open ON tasks (node_id, source_volume, kind, shelf_id) NULLS NOT DISTINCT WHERE state = 'OPEN';
+  CONSTRAINT tasks_shred_close CHECK (closed_why IS DISTINCT FROM 'SHREDDED' OR (shredded_at IS NOT NULL AND state = 'DISMISSED')),
+  -- S17 (S17 review, privacy ruling 2): a task the system closes because its subject ended (a DSAR case ran out) is DISMISSED, by nobody, with no note
+  CONSTRAINT tasks_expired CHECK (closed_why IS DISTINCT FROM 'EXPIRED' OR state = 'DISMISSED'));
+CREATE UNIQUE INDEX tasks_one_open ON tasks (node_id, source_volume, kind, shelf_id) NULLS NOT DISTINCT WHERE state = 'OPEN' AND kind LIKE 'ripple.%';
+CREATE UNIQUE INDEX tasks_one_open_subject ON tasks (kind, subject_id, card_id, assignee_principal, assignee_group, by_permission) NULLS NOT DISTINCT
+  WHERE state = 'OPEN' AND kind NOT LIKE 'ripple.%';
+CREATE INDEX tasks_card ON tasks (card_id) WHERE card_id IS NOT NULL;                                   -- for a shred (S17)
 CREATE INDEX tasks_principal ON tasks (assignee_principal, state, created_at) WHERE assignee_principal IS NOT NULL;
 CREATE INDEX tasks_group ON tasks (assignee_group, state, created_at) WHERE assignee_group IS NOT NULL;
 CREATE INDEX tasks_node ON tasks (node_id, state);
@@ -2634,8 +2687,8 @@ BEGIN
     RAISE EXCEPTION 'suci: tasks are never deleted' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'UPDATE' THEN
-    IF (NEW.task_id, NEW.kind, NEW.node_id, NEW.source_volume, NEW.shelf_id, NEW.created_at)
-       IS DISTINCT FROM (OLD.task_id, OLD.kind, OLD.node_id, OLD.source_volume, OLD.shelf_id, OLD.created_at) THEN
+    IF (NEW.task_id, NEW.kind, NEW.node_id, NEW.source_volume, NEW.shelf_id, NEW.created_at, NEW.subject_id, NEW.card_id)
+       IS DISTINCT FROM (OLD.task_id, OLD.kind, OLD.node_id, OLD.source_volume, OLD.shelf_id, OLD.created_at, OLD.subject_id, OLD.card_id) THEN
       RAISE EXCEPTION 'suci: what a task is about never changes' USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF OLD.shredded_at IS NOT NULL AND NEW.shredded_at IS DISTINCT FROM OLD.shredded_at THEN
@@ -2650,8 +2703,10 @@ BEGIN
       END IF;
       RETURN NEW;
     END IF;
-  ELSIF NOT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_id = NEW.node_id AND n.node_type = 'VOLUME') THEN
+  ELSIF NEW.node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_id = NEW.node_id AND n.node_type = 'VOLUME') THEN
     RAISE EXCEPTION 'suci: a task is about a document' USING ERRCODE = 'check_violation';
+  ELSIF NEW.card_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM catalog_cards cc WHERE cc.card_id = NEW.card_id AND cc.volume_node_id = NEW.node_id) THEN
+    RAISE EXCEPTION 'suci: a task''s Edition is of its document' USING ERRCODE = 'check_violation';
   END IF;
   IF (NEW.assignee_principal IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.assignee_principal AND p.kind = 'USER'))
      OR (NEW.assignee_group IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.assignee_group AND p.kind = 'GROUP')) THEN
@@ -2662,7 +2717,7 @@ BEGIN
     IF NEW.source_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ripple_runs r WHERE r.run_id = NEW.source_run AND r.card_id = NEW.source_card) THEN
       RAISE EXCEPTION 'suci: a ripple task''s source is its run''s Edition' USING ERRCODE = 'check_violation';
     END IF;
-    IF NEW.detail IS NOT NULL AND cards_shredded(ARRAY(SELECT x FROM unnest(ARRAY[NEW.source_card, NEW.dependent_card,
+    IF NEW.detail IS NOT NULL AND cards_shredded(ARRAY(SELECT x FROM unnest(ARRAY[NEW.source_card, NEW.dependent_card, NEW.card_id,
                                     (SELECT r.previous_card_id FROM ripple_runs r WHERE r.run_id = NEW.source_run)]) x WHERE x IS NOT NULL)) THEN
       RAISE EXCEPTION 'suci: a task never refers to a shredded Edition' USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -2709,7 +2764,7 @@ CREATE TRIGGER answer_notices_check BEFORE INSERT ON answer_notices FOR EACH ROW
 CREATE FUNCTION shred_vacuum_ask(tbl TEXT, changed INT) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE mark TEXT := 'suci.vacuum_' || tbl;
 BEGIN
-  IF tbl NOT IN ('tasks','answer_notices','edition_diffs','edition_diff_items') THEN
+  IF tbl NOT IN ('tasks','answer_notices','edition_diffs','edition_diff_items','dsar_hits','disposition_items','workflow_runs') THEN
     RAISE EXCEPTION 'suci: % is not vacuumed for a shred', tbl USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF changed > 0 AND current_setting(mark, true) IS DISTINCT FROM pg_current_xact_id()::text THEN
@@ -2746,6 +2801,1148 @@ BEGIN
   total := total + n;
   PERFORM shred_vacuum_ask('edition_diffs', n);
   PERFORM shred_vacuum_ask('edition_diff_items', n);
+  RETURN total;
+END $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------
+-- Records, privacy and barriers (Sprint 17, F-RM-01..03, F-PRIV-01/02, F-WF-01, F-SEC-04, F-SEC-09): information walls and their crossings,
+-- break-glass, legal holds, retention and disposition, certificates of destruction, DSAR cases and erasure, review workflows. The rule for
+-- all of it: a wall only takes away; a hold only keeps; and the two doors that add (a crossing, break-glass) are timed grants with a sealed
+-- reason, a second person, an end and a review. What tightens applies at once (audited); what loosens carries an approved admin_changes row.
+-- Sealed columns (*_enc) are AES-256-GCM under the row's own data key, bound to the row's id, and key_enc is that key wrapped by a key ring's
+-- master key, as tasks.note_enc is. No table here holds a title, passage text or a hash of content.
+
+-- The identities of a principal at a point: itself and every group it is in then, through nested groups (16 levels, as PgAccessControl).
+CREATE FUNCTION identities_at(p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS SETOF TEXT LANGUAGE sql STABLE SET search_path = suci AS $$
+  WITH RECURSIVE ids(id, depth) AS (
+    SELECT p, 0
+    UNION
+    SELECT gm.group_id, ids.depth + 1 FROM group_members gm JOIN ids ON gm.member_id = ids.id
+     WHERE gm.valid_from <= at AND (gm.valid_to IS NULL OR gm.valid_to > at) AND gm.tx_from <= known AND (gm.tx_to IS NULL OR gm.tx_to > known)
+       AND ids.depth < 16)
+  SELECT DISTINCT id FROM ids
+$$;
+
+-- Whether a change is approved (APPROVED or APPLIED, decided by a second person) and of one of the kinds named (L3 of the S17 review).
+CREATE FUNCTION change_is(change UUID, kinds TEXT[]) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT EXISTS (SELECT 1 FROM admin_changes c WHERE c.change_id = change AND c.kind = ANY (kinds) AND c.state IN ('APPROVED','APPLIED')
+                    AND c.decided_by IS NOT NULL)
+$$;
+-- A row that carries a change_id carries an approved change of the kinds its trigger names (TG_ARGV), checked when the change is written.
+CREATE FUNCTION records_change_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE ch UUID := (to_jsonb(NEW) ->> 'change_id')::uuid;
+BEGIN
+  IF ch IS NOT NULL AND (TG_OP = 'INSERT' OR ch IS DISTINCT FROM (to_jsonb(OLD) ->> 'change_id')::uuid) AND NOT change_is(ch, TG_ARGV) THEN
+    RAISE EXCEPTION 'suci: % carries an approved change of kind %', TG_TABLE_NAME, array_to_string(TG_ARGV, ' or ') USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+
+-- An information wall (F-SEC-04, ruling 1): a set of nodes (wall_nodes) and the people and groups inside it (wall_insiders). While a wall is
+-- OPEN, everyone else is denied every node inside it, whatever role or grant they hold, administrators, curators and system-admin included:
+-- the wall is taken out of the reader's allowed set where scope is worked out (walled_paths, then CardScope.walledOff), once, so every door
+-- obeys it and a walled node answers as a missing one. wall.manage manages a wall without being inside it. Two desks apart are two walls.
+-- The identity is fixed (append-only); the state is bitemporal in wall_states. A code names it, never what it guards.
+CREATE TABLE walls (
+  wall_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code          TEXT UNIQUE NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9._-]{0,39}$'),
+  created_by    TEXT NOT NULL REFERENCES principals(principal_id),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TRIGGER walls_append_only BEFORE UPDATE OR DELETE ON walls FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER walls_no_truncate BEFORE TRUNCATE ON walls FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A wall's state, closed in transaction time only: a change of state closes the current row (tx_to) and writes the new state as the
+-- current row; the past stays answerable as it was known. A wall opens at once with no insiders (ruling 8), so an OPEN row carries no
+-- change; closing loosens, so a CLOSED row carries the approved wall.close change (records_change_check).
+CREATE TABLE wall_states (
+  wall_id       UUID NOT NULL REFERENCES walls(wall_id),
+  state         TEXT NOT NULL CHECK (state IN ('OPEN','CLOSED')),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  -- S17 review ruling 3: why the wall was opened, sealed under a data key wrapped by a key ring (key_enc: the ring's id, length-prefixed,
+  -- then the wrapped key, as a task's note). Kept on the OPEN row when a reason was given; never in the clear.
+  reason_enc    BYTEA,
+  key_enc       BYTEA,
+  PRIMARY KEY (wall_id, tx_from),
+  CONSTRAINT wall_states_close CHECK ((state = 'CLOSED') = (change_id IS NOT NULL)),
+  CONSTRAINT wall_states_reason CHECK ((reason_enc IS NULL) = (key_enc IS NULL) AND (reason_enc IS NULL OR state = 'OPEN')),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX wall_states_current ON wall_states (wall_id) WHERE tx_to IS NULL;
+CREATE TRIGGER wall_states_close_only BEFORE UPDATE OR DELETE ON wall_states FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER wall_states_no_truncate BEFORE TRUNCATE ON wall_states FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The nodes a wall protects (each with its subtree), bitemporal and close-only. Adding a node tightens and applies at once, with no change; a
+-- removal loosens: it closes the current row and writes a successor with valid_to that carries the approved wall.node.remove change. The
+-- current index leaves such successors out, so the node can be added back at once.
+CREATE TABLE wall_nodes (
+  wall_id       UUID NOT NULL REFERENCES walls(wall_id),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  PRIMARY KEY (wall_id, node_id, tx_from),
+  CONSTRAINT wall_nodes_change CHECK ((valid_to IS NULL) = (change_id IS NULL)),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX wall_nodes_current ON wall_nodes (wall_id, node_id) WHERE tx_to IS NULL AND valid_to IS NULL;
+CREATE INDEX wall_nodes_node ON wall_nodes (node_id) WHERE tx_to IS NULL;
+CREATE TRIGGER wall_nodes_close_only BEFORE UPDATE OR DELETE ON wall_nodes FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER wall_nodes_no_truncate BEFORE TRUNCATE ON wall_nodes FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Who is inside a wall: a person (principal_id, a USER) or a group (group_id), bitemporal and close-only. Adding an insider loosens: an open
+-- row carries the approved wall.insider.add change (or the wall.open change that named the first insiders); removing one tightens and
+-- applies at once: the row is closed and its successor, with valid_to, carries no change. Who is inside is itself a secret: read only with wall.manage
+-- or audit.read, and an insider is not told who else is. An agent is never named: it is inside only when every person behind it is.
+CREATE TABLE wall_insiders (
+  insider_row   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wall_id       UUID NOT NULL REFERENCES walls(wall_id),
+  principal_id  TEXT REFERENCES principals(principal_id),
+  group_id      TEXT REFERENCES principals(principal_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  CONSTRAINT wall_insiders_one CHECK (num_nonnulls(principal_id, group_id) = 1),
+  CONSTRAINT wall_insiders_change CHECK ((valid_to IS NULL) = (change_id IS NOT NULL)),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX wall_insiders_current ON wall_insiders (wall_id, principal_id, group_id) NULLS NOT DISTINCT WHERE tx_to IS NULL AND valid_to IS NULL;
+CREATE FUNCTION wall_insiders_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF (NEW.principal_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.principal_id AND p.kind = 'USER'))
+     OR (NEW.group_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.group_id AND p.kind = 'GROUP')) THEN
+    RAISE EXCEPTION 'suci: an insider is a person or a group' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER wall_insiders_check BEFORE INSERT ON wall_insiders FOR EACH ROW EXECUTE FUNCTION wall_insiders_check();
+CREATE TRIGGER wall_insiders_close_only BEFORE UPDATE OR DELETE ON wall_insiders FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER wall_insiders_no_truncate BEFORE TRUNCATE ON wall_insiders FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A crossing (owner decision 3): one wall lifted for one person, from valid_from until expires_at (at most 90 days: the setting's ceiling is
+-- never over it), counted only while live, read in the scope query: no sweep ends it. It grants nothing (the person still needs an ordinary
+-- grant to read). Proposed by the person or their manager, approved by wall.cross.approve, never the person (the change's subject is the
+-- person, so admin_changes refuses them as its approver); its reason is sealed. Ending it early tightens: at once, audited. When it ends a
+-- crossing.review task goes to a reviewer who is neither the person nor the approver; the outcome takes one sealed sentence. An agent gets none.
+CREATE TABLE wall_crossings (
+  crossing_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wall_id       UUID NOT NULL REFERENCES walls(wall_id),
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  reason_enc    BYTEA NOT NULL,
+  key_enc       BYTEA NOT NULL,
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id     UUID NOT NULL REFERENCES admin_changes(change_id),
+  ended_at      TIMESTAMPTZ,
+  ended_by      TEXT REFERENCES principals(principal_id),
+  reviewed_by   TEXT REFERENCES principals(principal_id),
+  reviewed_at   TIMESTAMPTZ,
+  outcome       TEXT CHECK (outcome IN ('JUSTIFIED','NOT_JUSTIFIED')),
+  note_enc      BYTEA,
+  CONSTRAINT wall_crossings_window CHECK (expires_at > valid_from AND expires_at <= valid_from + interval '90 days'),
+  CONSTRAINT wall_crossings_ended CHECK ((ended_at IS NULL) = (ended_by IS NULL) AND (ended_at IS NULL OR ended_at < expires_at)),
+  CONSTRAINT wall_crossings_review CHECK ((reviewed_at IS NULL) = (reviewed_by IS NULL) AND (reviewed_at IS NULL) = (outcome IS NULL)
+                                          AND (reviewed_at IS NULL) = (note_enc IS NULL)));
+CREATE UNIQUE INDEX wall_crossings_change ON wall_crossings (change_id);   -- one approval opens one crossing
+CREATE INDEX wall_crossings_live ON wall_crossings (wall_id, principal_id, expires_at);
+CREATE INDEX wall_crossings_unreviewed ON wall_crossings (expires_at) WHERE reviewed_at IS NULL;
+
+-- Break-glass (F-SEC-09, owner decision 4, ruling 2): a row the scope query reads as an ALLOW of READ at one node while
+-- opened_at <= t < expires_at and it is not closed. Reads then go through the doors that exist; there is no administrator read path. It does
+-- not cross a wall (walls are taken out after it is added), lift a hold, open a shredded Edition, reach the Hold Shelf or give WRITE. Asked
+-- for by a person (breakglass.request, never an agent) with a sealed reason; APPROVED: opened by breakglass.open, approved by
+-- breakglass.approve, never the requester; EMERGENCY (off unless suci.break-glass.emergency): opens at once, every compliance officer gets a
+-- task in the same transaction, and a second emergency grant is refused while one is unreviewed. At most 24 hours. When it ends a
+-- breakglass.review task goes to a reviewer who is neither the requester nor the approver; JUSTIFIED or NOT_JUSTIFIED with one sealed sentence.
+CREATE TABLE break_glass_grants (
+  grant_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  reason_enc    BYTEA NOT NULL,
+  key_enc       BYTEA NOT NULL,
+  mode          TEXT NOT NULL CHECK (mode IN ('APPROVED','EMERGENCY')),
+  opened_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  closed_at     TIMESTAMPTZ,
+  closed_by     TEXT REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  reviewed_by   TEXT REFERENCES principals(principal_id),
+  reviewed_at   TIMESTAMPTZ,
+  outcome       TEXT CHECK (outcome IN ('JUSTIFIED','NOT_JUSTIFIED')),
+  note_enc      BYTEA,
+  CONSTRAINT break_glass_grants_approved CHECK ((mode = 'APPROVED') = (change_id IS NOT NULL)),
+  CONSTRAINT break_glass_grants_window CHECK (expires_at > opened_at AND expires_at <= opened_at + interval '24 hours'),
+  CONSTRAINT break_glass_grants_closed CHECK ((closed_at IS NULL) = (closed_by IS NULL) AND (closed_at IS NULL OR closed_at < expires_at)),
+  CONSTRAINT break_glass_grants_review CHECK ((reviewed_at IS NULL) = (reviewed_by IS NULL) AND (reviewed_at IS NULL) = (outcome IS NULL)
+                                              AND (reviewed_at IS NULL) = (note_enc IS NULL)));
+CREATE UNIQUE INDEX break_glass_grants_change ON break_glass_grants (change_id) WHERE change_id IS NOT NULL;   -- one approval, one grant
+CREATE INDEX break_glass_grants_live ON break_glass_grants (principal_id, expires_at);
+CREATE INDEX break_glass_grants_unreviewed ON break_glass_grants (expires_at) WHERE reviewed_at IS NULL;
+
+-- What may change of a crossing or a grant: it is ended early once (tightening), and reviewed once after it ended, by someone who is neither
+-- its person nor its approver (same_person: an agent and its sponsor are one). Its person, place, reason and window never change; never
+-- deleted. A crossing's or an approved grant's change is of its own kind and names the person as its subject. A crossing and a grant are
+-- for people only.
+CREATE FUNCTION barrier_grants_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE
+  kind_needed TEXT := CASE TG_TABLE_NAME WHEN 'wall_crossings' THEN 'wall.cross' ELSE 'breakglass.open' END;
+  ended_col TEXT := CASE TG_TABLE_NAME WHEN 'wall_crossings' THEN 'ended_at' ELSE 'closed_at' END;
+  by_col TEXT := CASE TG_TABLE_NAME WHEN 'wall_crossings' THEN 'ended_by' ELSE 'closed_by' END;
+  n JSONB; o JSONB; approver TEXT; ends TIMESTAMPTZ;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: % rows are never deleted', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  n := to_jsonb(NEW);
+  IF NEW.change_id IS NOT NULL THEN
+    SELECT c.decided_by INTO approver FROM admin_changes c WHERE c.change_id = NEW.change_id;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.principal_id AND p.kind = 'USER') THEN
+      RAISE EXCEPTION 'suci: only a person may cross a wall or break the glass' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.change_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM admin_changes c WHERE c.change_id = NEW.change_id AND c.kind = kind_needed
+                                                    AND c.subject_principal = NEW.principal_id AND c.state IN ('APPROVED','APPLIED')
+                                                    AND c.decided_by IS NOT NULL) THEN
+      RAISE EXCEPTION 'suci: the change is an approved % for this person', kind_needed USING ERRCODE = 'check_violation';
+    END IF;
+    IF approver IS NOT NULL AND same_person(approver, NEW.principal_id) THEN
+      RAISE EXCEPTION 'suci: nobody approves their own %', kind_needed USING ERRCODE = 'check_violation';
+    END IF;
+    IF TG_TABLE_NAME = 'break_glass_grants' AND n ->> 'mode' = 'EMERGENCY' THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('suci-break-glass-emergency', 0));
+      IF EXISTS (SELECT 1 FROM break_glass_grants g WHERE g.mode = 'EMERGENCY' AND g.reviewed_at IS NULL) THEN
+        RAISE EXCEPTION 'suci: an emergency break-glass is still unreviewed' USING ERRCODE = 'insufficient_privilege';
+      END IF;
+    END IF;
+    IF n -> ended_col <> 'null'::jsonb OR NEW.reviewed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'suci: a % starts open and unreviewed', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  o := to_jsonb(OLD);
+  IF (n - ended_col - by_col - 'reviewed_by' - 'reviewed_at' - 'outcome' - 'note_enc') <> (o - ended_col - by_col - 'reviewed_by' - 'reviewed_at' - 'outcome' - 'note_enc')
+     OR (o -> ended_col <> 'null'::jsonb AND (n -> ended_col, n -> by_col) IS DISTINCT FROM (o -> ended_col, o -> by_col))
+     OR (OLD.reviewed_at IS NOT NULL AND (n -> 'reviewed_by', n -> 'reviewed_at', n -> 'outcome', n -> 'note_enc')
+                                         IS DISTINCT FROM (o -> 'reviewed_by', o -> 'reviewed_at', o -> 'outcome', o -> 'note_enc')) THEN
+    RAISE EXCEPTION 'suci: a % is only ended early, or reviewed, once', TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.reviewed_at IS NOT NULL AND OLD.reviewed_at IS NULL THEN
+    ends := LEAST(NEW.expires_at, (n ->> ended_col)::timestamptz);
+    IF NEW.reviewed_at < ends THEN
+      RAISE EXCEPTION 'suci: a % is reviewed after it ends', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+    END IF;
+    IF same_person(NEW.reviewed_by, NEW.principal_id) OR (approver IS NOT NULL AND same_person(NEW.reviewed_by, approver)) THEN
+      RAISE EXCEPTION 'suci: the reviewer is neither the person nor the approver' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER wall_crossings_check BEFORE INSERT OR UPDATE OR DELETE ON wall_crossings FOR EACH ROW EXECUTE FUNCTION barrier_grants_check();
+CREATE TRIGGER wall_crossings_no_truncate BEFORE TRUNCATE ON wall_crossings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER break_glass_grants_check BEFORE INSERT OR UPDATE OR DELETE ON break_glass_grants FOR EACH ROW EXECUTE FUNCTION barrier_grants_check();
+CREATE TRIGGER break_glass_grants_no_truncate BEFORE TRUNCATE ON break_glass_grants FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Whether person p (or one of its groups then) is named inside wall w at a point (valid at `at`, known at `known`).
+CREATE FUNCTION wall_insider(w UUID, p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT EXISTS (SELECT 1 FROM wall_insiders i WHERE i.wall_id = w
+                    AND i.valid_from <= at AND (i.valid_to IS NULL OR i.valid_to > at) AND i.tx_from <= known AND (i.tx_to IS NULL OR i.tx_to > known)
+                    AND COALESCE(i.principal_id, i.group_id) IN (SELECT identities_at(p, at, known)))
+$$;
+
+-- Whether person p holds a crossing of wall w live at a point: recorded by `known`, inside its window at `at`, and not ended by then (as
+-- known then). The Time Machine's rule (S14, then and now) asks both instants, so a crossing that has ended gives nothing afterwards, even
+-- for the days it was live.
+CREATE FUNCTION wall_crossed(w UUID, p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT EXISTS (SELECT 1 FROM wall_crossings c WHERE c.wall_id = w AND c.principal_id = p AND c.created_at <= known
+                    AND c.valid_from <= at AND c.expires_at > at AND (c.ended_at IS NULL OR c.ended_at > at OR c.ended_at > known))
+$$;
+
+-- Whether principal p is inside wall w at a point. A person: named (or a group of theirs is), or holding a live crossing. An agent
+-- (intersection, as S13): only when every person behind it (people_behind, the agent itself left out) is named inside; crossings do not count
+-- for an agent, and an agent with nobody behind it is outside. Services and everyone else: as a person, and they hold no crossing.
+CREATE FUNCTION wall_inside(w UUID, p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM principals a WHERE a.principal_id = p AND a.kind = 'AGENT') THEN
+           EXISTS (SELECT 1 FROM people_behind(p) b WHERE b <> p)
+           AND NOT EXISTS (SELECT 1 FROM people_behind(p) b WHERE b <> p AND NOT wall_insider(w, b, at, known))
+         ELSE wall_insider(w, p, at, known) OR wall_crossed(w, p, at, known) END
+$$;
+
+-- THE wall rule in SQL (ruling 1): the nodes principal p is walled off from at a point: every node of every wall OPEN then that p is not
+-- inside. The reader's allowed set is ALLOW - DENY - these subtrees (CardScope.walledOff); nothing else checks a wall, so a door cannot
+-- forget one. A walled node is then exactly a node the reader has no grant for: the same 404, by the same reads.
+CREATE FUNCTION walled_paths(p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS TABLE (node_id UUID, call_number TEXT, ltree_path ltree)
+  LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT DISTINCT n.node_id, n.call_number, n.ltree_path
+    FROM wall_states s
+    JOIN wall_nodes wn ON wn.wall_id = s.wall_id
+     AND wn.valid_from <= at AND (wn.valid_to IS NULL OR wn.valid_to > at) AND wn.tx_from <= known AND (wn.tx_to IS NULL OR wn.tx_to > known)
+    JOIN library_nodes n ON n.node_id = wn.node_id
+   WHERE s.state = 'OPEN'
+     AND s.valid_from <= at AND (s.valid_to IS NULL OR s.valid_to > at) AND s.tx_from <= known AND (s.tx_to IS NULL OR s.tx_to > known)
+     AND NOT wall_inside(s.wall_id, p, at, known)
+$$;
+
+-- The nodes break-glass opens to person p for READ at a point: grants recorded by `known`, inside their window at `at` and not closed by
+-- then (as known then). The scope query adds them to READ only, before walls are taken out; an agent never has one.
+CREATE FUNCTION break_glass_paths(p TEXT, at TIMESTAMPTZ, known TIMESTAMPTZ) RETURNS TABLE (grant_id UUID, node_id UUID, call_number TEXT, ltree_path ltree)
+  LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT g.grant_id, n.node_id, n.call_number, n.ltree_path
+    FROM break_glass_grants g JOIN library_nodes n ON n.node_id = g.node_id
+   WHERE g.principal_id = p AND g.opened_at <= known AND g.opened_at <= at AND g.expires_at > at
+     AND (g.closed_at IS NULL OR g.closed_at > at OR g.closed_at > known)
+$$;
+
+-- Legal holds (F-RM-02, ruling 3). A matter is opened at once (hold.manage) and released only through the approved matter.release change.
+-- Its code is what a holder of hold.manage is told when a destruction is refused; its title is sealed. A matter is read only with hold.manage
+-- or audit.read. A row is evidence: it is released once and never deleted.
+CREATE TABLE legal_matters (
+  matter_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code          TEXT UNIQUE NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9._-]{0,39}$'),
+  title_enc     BYTEA NOT NULL,
+  key_enc       BYTEA NOT NULL,
+  state         TEXT NOT NULL DEFAULT 'OPEN' CHECK (state IN ('OPEN','RELEASED')),
+  opened_by     TEXT NOT NULL REFERENCES principals(principal_id),
+  opened_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  released_at   TIMESTAMPTZ,
+  released_by   TEXT REFERENCES principals(principal_id),
+  change_id     UUID REFERENCES admin_changes(change_id),
+  CONSTRAINT legal_matters_released CHECK ((state = 'RELEASED') = (released_at IS NOT NULL) AND (released_at IS NULL) = (released_by IS NULL)
+                                           AND (released_at IS NULL) = (change_id IS NULL)));
+CREATE FUNCTION legal_matters_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: legal matters are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'OPEN' THEN
+      RAISE EXCEPTION 'suci: a matter opens OPEN' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.state <> 'OPEN' OR NEW.state <> 'RELEASED'
+     OR (to_jsonb(NEW) - 'state' - 'released_at' - 'released_by' - 'change_id') <> (to_jsonb(OLD) - 'state' - 'released_at' - 'released_by' - 'change_id') THEN
+    RAISE EXCEPTION 'suci: a matter is only ever released, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER legal_matters_check BEFORE INSERT OR UPDATE OR DELETE ON legal_matters FOR EACH ROW EXECUTE FUNCTION legal_matters_check();
+CREATE TRIGGER legal_matters_no_truncate BEFORE TRUNCATE ON legal_matters FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- What a matter holds: a node (everything under it, Editions published later included), a Volume, one Edition (CARD), or a custodian (the
+-- Editions that person or an agent of theirs acquired and those of the Volumes they own under volume_owners; cut line 5; scope_covers).
+-- Bitemporal and close-only; adding a scope applies at once, and a scope is never removed: to narrow a matter, open the narrower one and
+-- release the wide one (matter.release, two people; ruling 3 of the records review). Adding one takes the hold lock exclusively (matter_scopes_check), so it waits
+-- for every destruction already past card_held, and every destruction after it sees it: a matter opened one instant before a destruction
+-- wins, and one opened after finds the Edition already gone.
+CREATE TABLE matter_scopes (
+  scope_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  matter_id     UUID NOT NULL REFERENCES legal_matters(matter_id),
+  kind          TEXT NOT NULL CHECK (kind IN ('NODE','VOLUME','CARD','CUSTODIAN')),
+  node_id       UUID REFERENCES library_nodes(node_id),
+  card_id       UUID REFERENCES catalog_cards(card_id),
+  principal_id  TEXT REFERENCES principals(principal_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  added_by      TEXT NOT NULL REFERENCES principals(principal_id),
+  CONSTRAINT matter_scopes_ref CHECK (CASE kind
+    WHEN 'CARD' THEN card_id IS NOT NULL AND node_id IS NULL AND principal_id IS NULL
+    WHEN 'CUSTODIAN' THEN principal_id IS NOT NULL AND node_id IS NULL AND card_id IS NULL
+    ELSE node_id IS NOT NULL AND card_id IS NULL AND principal_id IS NULL END),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE INDEX matter_scopes_matter ON matter_scopes (matter_id) WHERE tx_to IS NULL;
+CREATE INDEX matter_scopes_node ON matter_scopes (node_id) WHERE tx_to IS NULL AND node_id IS NOT NULL;
+CREATE INDEX matter_scopes_card ON matter_scopes (card_id) WHERE tx_to IS NULL AND card_id IS NOT NULL;
+CREATE INDEX matter_scopes_custodian ON matter_scopes (principal_id) WHERE tx_to IS NULL AND principal_id IS NOT NULL;
+CREATE FUNCTION matter_scopes_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('suci-legal-holds', 0));
+  IF NOT EXISTS (SELECT 1 FROM legal_matters m WHERE m.matter_id = NEW.matter_id AND m.state = 'OPEN') THEN
+    RAISE EXCEPTION 'suci: a released matter holds nothing' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.kind = 'VOLUME' AND NOT EXISTS (SELECT 1 FROM library_nodes n WHERE n.node_id = NEW.node_id AND n.node_type = 'VOLUME') THEN
+    RAISE EXCEPTION 'suci: a VOLUME scope names a Volume' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.kind = 'CUSTODIAN' AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.principal_id AND p.kind = 'USER') THEN
+    RAISE EXCEPTION 'suci: a custodian is a person' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER matter_scopes_check BEFORE INSERT ON matter_scopes FOR EACH ROW EXECUTE FUNCTION matter_scopes_check();
+CREATE TRIGGER matter_scopes_close_only BEFORE UPDATE OR DELETE ON matter_scopes FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER matter_scopes_no_truncate BEFORE TRUNCATE ON matter_scopes FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A custodian's notice: a hold.notice task with the matter's code and the instruction to keep, acknowledged once. It lists no document.
+CREATE TABLE matter_custodians (
+  matter_id       UUID NOT NULL REFERENCES legal_matters(matter_id),
+  principal_id    TEXT NOT NULL REFERENCES principals(principal_id),
+  notified_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  acknowledged_at TIMESTAMPTZ,
+  PRIMARY KEY (matter_id, principal_id),
+  CHECK (acknowledged_at IS NULL OR acknowledged_at >= notified_at));
+CREATE FUNCTION matter_custodians_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.acknowledged_at IS NOT NULL OR NEW.acknowledged_at IS NULL
+     OR (to_jsonb(NEW) - 'acknowledged_at') <> (to_jsonb(OLD) - 'acknowledged_at') THEN
+    RAISE EXCEPTION 'suci: a notice is only ever acknowledged, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER matter_custodians_check BEFORE UPDATE OR DELETE ON matter_custodians FOR EACH ROW EXECUTE FUNCTION matter_custodians_check();
+
+-- What one scope of a matter covers (S17 §3; the one rule, L7r): a CARD scope that Edition, a NODE or VOLUME scope every Edition at or
+-- under its node (following the node's live path; moving out of a held node is refused, library_nodes_hold_move), a CUSTODIAN what they
+-- acquired themselves or through an agent of theirs (people_behind, L7), and the Volumes they have owned at any time since the scope was added
+-- (a later change of owner, made at once by one person, never lifts a hold: only matter.release does). A group's Volumes are not a person's.
+CREATE FUNCTION scope_covers(p_kind TEXT, p_node UUID, p_card UUID, p_principal TEXT, p_since TIMESTAMPTZ, p_target UUID, p_volume UUID,
+                             p_volume_path ltree) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT CASE p_kind
+    WHEN 'CARD' THEN p_card = p_target
+    WHEN 'NODE' THEN EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = p_node AND h.ltree_path @> p_volume_path)
+    WHEN 'VOLUME' THEN EXISTS (SELECT 1 FROM library_nodes h WHERE h.node_id = p_node AND h.ltree_path @> p_volume_path)
+    WHEN 'CUSTODIAN' THEN EXISTS (SELECT 1 FROM acquisitions a WHERE a.card_id = p_target AND p_principal IN (SELECT people_behind(a.acquired_by)))
+                       OR EXISTS (SELECT 1 FROM volume_owners o WHERE o.node_id = p_volume AND o.principal_id = p_principal
+                                     AND (o.tx_to IS NULL OR o.tx_to > p_since))
+    ELSE FALSE END
+$$;
+
+-- The OPEN matters that hold a card now, from the matters themselves (never from a list a job keeps), by scope_covers. Read with hold.manage
+-- only.
+CREATE FUNCTION card_holds(card UUID) RETURNS TABLE (matter_id UUID, code TEXT) LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT DISTINCT m.matter_id, m.code
+    FROM catalog_cards c
+    JOIN library_nodes v ON v.node_id = c.volume_node_id
+    JOIN matter_scopes s ON s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
+    JOIN legal_matters m ON m.matter_id = s.matter_id AND m.state = 'OPEN'
+   WHERE c.card_id = card
+     AND scope_covers(s.kind, s.node_id, s.card_id, s.principal_id, s.tx_from, c.card_id, c.volume_node_id, v.ltree_path)
+$$;
+
+-- The Editions a matter's current scopes cover, open or released, by the same rule (L7r): what HELD and UNHELD are worked out over.
+CREATE FUNCTION matter_cards(matter UUID) RETURNS SETOF UUID LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT DISTINCT c.card_id
+    FROM matter_scopes s
+    JOIN catalog_cards c ON (s.kind = 'CARD' AND c.card_id = s.card_id)
+                         OR (s.kind IN ('NODE','VOLUME') AND c.volume_node_id IN (SELECT v2.node_id FROM library_nodes h JOIN library_nodes v2
+                                                                                   ON h.ltree_path @> v2.ltree_path WHERE h.node_id = s.node_id))
+                         OR (s.kind = 'CUSTODIAN' AND (c.card_id IN (SELECT a.card_id FROM acquisitions a WHERE s.principal_id IN (SELECT people_behind(a.acquired_by)))
+                                                       OR c.volume_node_id IN (SELECT o.node_id FROM volume_owners o WHERE o.principal_id = s.principal_id)))
+    JOIN library_nodes v ON v.node_id = c.volume_node_id
+   WHERE s.matter_id = matter AND s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
+     AND scope_covers(s.kind, s.node_id, s.card_id, s.principal_id, s.tx_from, c.card_id, c.volume_node_id, v.ltree_path)
+$$;
+
+-- THE one function for "is it held" (S17 §0): whether any OPEN matter holds the card now. Called inside the transaction that destroys
+-- (key.shred, disposition, erasure), after the card's key row is locked: it takes the hold lock shared, so it waits for a matter being opened
+-- (matter_scopes_check holds it exclusively) and reads the matters with a snapshot taken after that wait (plpgsql: each statement its own).
+-- Volatile on purpose: never folded into a caller's snapshot.
+CREATE FUNCTION card_held(card UUID) RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE SET search_path = suci AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('suci-legal-holds', 0));
+  RETURN EXISTS (SELECT 1 FROM card_holds(card));
+END $$;
+
+-- A move out of a held node (B5 of the records review): a NODE or VOLUME scope follows the node's live path, so moving a Volume out from under
+-- an OPEN matter's node would lift the hold with directory.manage alone, which only matter.release (two people) may do. A move takes the hold
+-- lock exclusively (so it waits for a destruction past card_held, and a destruction waits for it), and is refused while the old place is held
+-- and the new one is not. Checked per statement, after it, so a subtree moving with its held node is allowed.
+CREATE FUNCTION library_nodes_hold_lock() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NEW.ltree_path IS DISTINCT FROM OLD.ltree_path THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('suci-legal-holds', 0));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER library_nodes_hold_lock BEFORE UPDATE OF ltree_path ON library_nodes FOR EACH ROW EXECUTE FUNCTION library_nodes_hold_lock();
+CREATE FUNCTION library_nodes_hold_move() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM moved_old o JOIN moved_new n ON n.node_id = o.node_id AND n.ltree_path IS DISTINCT FROM o.ltree_path
+               JOIN matter_scopes s ON s.kind IN ('NODE','VOLUME') AND s.tx_to IS NULL AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())
+               JOIN legal_matters m ON m.matter_id = s.matter_id AND m.state = 'OPEN'
+               JOIN library_nodes h ON h.node_id = s.node_id
+               LEFT JOIN moved_old ho ON ho.node_id = h.node_id
+              WHERE coalesce(ho.ltree_path, h.ltree_path) @> o.ltree_path AND NOT (h.ltree_path @> n.ltree_path)) THEN
+    RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER library_nodes_hold_move AFTER UPDATE ON library_nodes REFERENCING OLD TABLE AS moved_old NEW TABLE AS moved_new
+  FOR EACH STATEMENT EXECUTE FUNCTION library_nodes_hold_move();
+
+-- Retention schedules (F-RM-01, owner decision 7): rows, not rules evaluated from the ontology. A schedule (code, ISO 8601 period, trigger,
+-- action, the citation it rests on) is bound to a record class of the ontology (record_class_iri; at most one schedule per class) or to nodes
+-- (retention_bindings); packs ship them. Each change is a new version (retention.schedule.set, maker-checker), bitemporal and close-only.
+-- trigger: PUBLISHED (from publication), SUPERSEDED (from the day the Edition stopped being the newest), EVENT (from a recorded
+-- retention_events row of event_concept for its Volume; cut line 4). action: REVIEW (a person decides) or DESTROY (a person still decides:
+-- disposition is never automatic, owner decision 8).
+CREATE TABLE retention_schedules (
+  schedule_id       UUID NOT NULL DEFAULT gen_random_uuid(),
+  version           INT NOT NULL CHECK (version > 0),
+  code              TEXT NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9._-]{0,39}$'),
+  record_class_iri  TEXT CHECK (record_class_iri ~ '^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>"]+$'),
+  period            TEXT NOT NULL CHECK (period ~ '^P([0-9]+Y)?([0-9]+M)?([0-9]+W)?([0-9]+D)?$' AND period <> 'P'),
+  trigger           TEXT NOT NULL CHECK (trigger IN ('PUBLISHED','SUPERSEDED','EVENT')),
+  event_concept     TEXT CHECK (event_concept ~ '^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>"]+$'),
+  action            TEXT NOT NULL CHECK (action IN ('REVIEW','DESTROY')),
+  citation          TEXT NOT NULL CHECK (char_length(citation) BETWEEN 1 AND 200),
+  valid_from        TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from           TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by            TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id         UUID NOT NULL REFERENCES admin_changes(change_id),
+  PRIMARY KEY (schedule_id, version),
+  CONSTRAINT retention_schedules_event CHECK ((trigger = 'EVENT') = (event_concept IS NOT NULL)),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX retention_schedules_current ON retention_schedules (schedule_id) WHERE tx_to IS NULL;
+CREATE UNIQUE INDEX retention_schedules_code ON retention_schedules (code) WHERE tx_to IS NULL;
+CREATE UNIQUE INDEX retention_schedules_class ON retention_schedules (record_class_iri) WHERE tx_to IS NULL AND record_class_iri IS NOT NULL;
+CREATE TRIGGER retention_schedules_close_only BEFORE UPDATE OR DELETE ON retention_schedules FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER retention_schedules_no_truncate BEFORE TRUNCATE ON retention_schedules FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A schedule bound to a node (retention.bind, maker-checker): an Edition's schedule is its record class's if the ontology gives it one, else
+-- the nearest binding up the tree, else none (and then nothing is ever due). Bitemporal and close-only.
+CREATE TABLE retention_bindings (
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  schedule_id   UUID NOT NULL,
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID NOT NULL REFERENCES admin_changes(change_id),
+  PRIMARY KEY (node_id, tx_from),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX retention_bindings_current ON retention_bindings (node_id) WHERE tx_to IS NULL;
+CREATE FUNCTION retention_bindings_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM retention_schedules s WHERE s.schedule_id = NEW.schedule_id AND s.tx_to IS NULL) THEN
+    RAISE EXCEPTION 'suci: a binding names a current schedule' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER retention_bindings_check BEFORE INSERT ON retention_bindings FOR EACH ROW EXECUTE FUNCTION retention_bindings_check();
+CREATE TRIGGER retention_bindings_close_only BEFORE UPDATE OR DELETE ON retention_bindings FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER retention_bindings_no_truncate BEFORE TRUNCATE ON retention_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- An event a schedule may count from (cut line 4): a concept that happened to a Volume on a day (the bank's time zone). Append-only.
+CREATE TABLE retention_events (
+  event_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  volume_node_id  UUID NOT NULL REFERENCES library_nodes(node_id),
+  event_concept   TEXT NOT NULL CHECK (event_concept ~ '^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>"]+$'),
+  occurred_on     DATE NOT NULL,
+  recorded_by     TEXT NOT NULL REFERENCES principals(principal_id),
+  recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id       UUID NOT NULL);                     -- the retention.event audit line's id (recording an event tightens nothing it hides)
+CREATE INDEX retention_events_volume ON retention_events (volume_node_id, event_concept);
+CREATE TRIGGER retention_events_append_only BEFORE UPDATE OR DELETE ON retention_events FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER retention_events_no_truncate BEFORE TRUNCATE ON retention_events FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- A certificate of destruction (ruling 6): one per destroyed Edition, written in the transaction that marks it destroyed, signed as Editions
+-- are (ML-DSA-65 + Ed25519) over body, its canonical JSON. It holds the card id, the Call Number, the Edition number, the key id and when its
+-- wrapped key was wiped, the schedule's code, version and citation or the erasure request's basis, the three people, the count of derived
+-- rows removed by kind, the instant, and the one sentence from LIMITS on backups and logs. It holds no title, no text and no hash of the
+-- content (a hash would let anyone with a copy prove what was destroyed). Read with retention.manage or audit.read; append-only.
+-- Whether a JSON text has no object with a key twice, anywhere (jsonb keeps the last of two, so a check on body::jsonb alone would not see a
+-- value the signed text still holds).
+CREATE FUNCTION json_keys_unique(j JSON) RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE k TEXT; v JSON; n INT; d INT;
+BEGIN
+  IF json_typeof(j) = 'object' THEN
+    SELECT count(*), count(DISTINCT key) INTO n, d FROM json_object_keys(j) key;
+    IF n <> d THEN
+      RETURN FALSE;
+    END IF;
+    FOR k, v IN SELECT key, value FROM json_each(j) LOOP
+      IF NOT json_keys_unique(v) THEN
+        RETURN FALSE;
+      END IF;
+    END LOOP;
+  ELSIF json_typeof(j) = 'array' THEN
+    FOR v IN SELECT value FROM json_array_elements(j) LOOP
+      IF NOT json_keys_unique(v) THEN
+        RETURN FALSE;
+      END IF;
+    END LOOP;
+  END IF;
+  RETURN TRUE;
+END $$;
+
+-- Whether a certificate body holds only what a certificate may (B4 of the S17 review): a JSON object with no key twice; each top-level key
+-- named, each with its type; schedule {code, version, citation} and erasure {requestId, basis} closed; removed a map of short camelCase kind
+-- names (none naming a passage, text, content, a hash or a body: name kinds like chunks, facts) to whole numbers; limits at most 300
+-- characters; and no string anywhere that holds 32 or more hex digits or 43 or more base64 characters in a row (a content hash in any
+-- encoding). The Call Number, Edition and key are compared with the card itself on insert (destruction_certificates_check). A guard, not the
+-- proof: leakage v11 searches every certificate for text, titles and content hashes.
+CREATE FUNCTION certificate_body_ok(body TEXT) RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE j JSONB; k TEXT; v JSONB;
+  uuid_re CONSTANT TEXT := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  ts_re CONSTANT TEXT := '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$';
+BEGIN
+  BEGIN
+    IF NOT json_keys_unique(body::json) THEN
+      RETURN FALSE;
+    END IF;
+    j := body::jsonb;
+  EXCEPTION WHEN others THEN
+    RETURN FALSE;
+  END;
+  IF jsonb_typeof(j) <> 'object' THEN
+    RETURN FALSE;
+  END IF;
+  -- no string anywhere that could carry a hash, but the Call Number and the three seats (B1 of the records review): a long Volume name or a
+  -- pairwise OIDC subject is not a hash, and destruction_certificates_check pins each of them to the card and to principals
+  IF EXISTS (SELECT 1 FROM jsonb_path_query(j - 'callNumber' - 'decidedBy' - 'approvedBy' - 'destroyedBy', 'strict $.**') x WHERE jsonb_typeof(x) = 'string'
+                AND (x #>> '{}' ~ '[0-9A-Fa-f]{32,}' OR x #>> '{}' ~ '[A-Za-z0-9+/_-]{43,}')) THEN
+    RETURN FALSE;
+  END IF;
+  FOR k, v IN SELECT key, value FROM jsonb_each(j) LOOP
+    IF NOT (CASE k
+      WHEN 'v' THEN v = '1'::jsonb
+      WHEN 'certificateId' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ uuid_re
+      WHEN 'cardId' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ uuid_re
+      WHEN 'callNumber' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') BETWEEN 1 AND 2048
+      WHEN 'edition' THEN jsonb_typeof(v) = 'number' AND (v #>> '{}') ~ '^[1-9][0-9]{0,8}$'
+      WHEN 'keyId' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^[A-Za-z0-9_-]{1,40}$'
+      WHEN 'keyWipedAt' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ ts_re
+      WHEN 'at' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ ts_re
+      WHEN 'basis' THEN v IN ('"SCHEDULE"'::jsonb, '"ERASURE"'::jsonb)
+      WHEN 'schedule' THEN jsonb_typeof(v) = 'object'
+        AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys(v) x WHERE x NOT IN ('code','version','citation'))
+        AND (v -> 'code' IS NULL OR (jsonb_typeof(v -> 'code') = 'string' AND v ->> 'code' ~ '^[A-Z0-9][A-Z0-9._-]{0,39}$'))
+        AND (v -> 'version' IS NULL OR (jsonb_typeof(v -> 'version') = 'number' AND v ->> 'version' ~ '^[1-9][0-9]{0,8}$'))
+        AND (v -> 'citation' IS NULL OR (jsonb_typeof(v -> 'citation') = 'string' AND char_length(v ->> 'citation') BETWEEN 1 AND 200))
+      WHEN 'erasure' THEN jsonb_typeof(v) = 'object'
+        AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys(v) x WHERE x NOT IN ('requestId','basis'))
+        AND (v -> 'requestId' IS NULL OR (jsonb_typeof(v -> 'requestId') = 'string' AND v ->> 'requestId' ~ uuid_re))
+        AND (v -> 'basis' IS NULL OR v -> 'basis' IN ('"DSAR"'::jsonb, '"RETENTION"'::jsonb, '"ORDER"'::jsonb))
+      WHEN 'decidedBy' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') BETWEEN 1 AND 256
+      WHEN 'approvedBy' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') BETWEEN 1 AND 256
+      WHEN 'destroyedBy' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') BETWEEN 1 AND 256
+      WHEN 'removed' THEN jsonb_typeof(v) = 'object'
+        AND NOT EXISTS (SELECT 1 FROM jsonb_each(v) r WHERE r.key !~ '^[a-z][a-zA-Z0-9]{0,31}$'
+                           OR r.key ~* '(title|text|hash|sha|digest|content|passage|body)'
+                           OR jsonb_typeof(r.value) <> 'number' OR (r.value #>> '{}') !~ '^(0|[1-9][0-9]{0,17})$')
+      WHEN 'limits' THEN jsonb_typeof(v) = 'string' AND char_length(v #>> '{}') <= 300
+      ELSE FALSE END) THEN
+      RETURN FALSE;
+    END IF;
+  END LOOP;
+  RETURN TRUE;
+END $$;
+CREATE TABLE destruction_certificates (
+  certificate_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id         UUID UNIQUE NOT NULL REFERENCES catalog_cards(card_id),
+  body            TEXT NOT NULL CONSTRAINT destruction_certificates_body CHECK (certificate_body_ok(body)),
+  body_sha256     TEXT NOT NULL CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),
+  signature       BYTEA NOT NULL,
+  signing_key_id  TEXT NOT NULL REFERENCES signing_keys(key_id),
+  at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT destruction_certificates_sha CHECK (body_sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex')),
+  CONSTRAINT destruction_certificates_card CHECK ((body::jsonb ->> 'cardId') = card_id::text));
+-- A certificate is written for an Edition whose key is already gone (L5 of the S17 review), and what it says of the card is the card's: its
+-- Call Number, Edition number and key, when named. So a Call Number cannot carry anything but the Call Number.
+CREATE FUNCTION destruction_certificates_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE j JSONB := NEW.body::jsonb; c RECORD;
+BEGIN
+  SELECT cc.version_num, cc.key_id, n.call_number INTO c FROM catalog_cards cc JOIN library_nodes n ON n.node_id = cc.volume_node_id
+   WHERE cc.card_id = NEW.card_id;
+  IF NOT cards_shredded(ARRAY[NEW.card_id]) THEN
+    RAISE EXCEPTION 'suci: a certificate is written only after the Edition''s key is destroyed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (j ? 'callNumber' AND j ->> 'callNumber' IS DISTINCT FROM c.call_number)
+     OR (j ? 'edition' AND (j ->> 'edition')::int IS DISTINCT FROM c.version_num)
+     OR (j ? 'keyId' AND j ->> 'keyId' IS DISTINCT FROM c.key_id) THEN
+    RAISE EXCEPTION 'suci: a certificate says of its card only what the card is' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY[j ->> 'decidedBy', j ->> 'approvedBy', j ->> 'destroyedBy']) p
+              WHERE p IS NOT NULL AND NOT EXISTS (SELECT 1 FROM principals x WHERE x.principal_id = p)) THEN
+    RAISE EXCEPTION 'suci: the people on a certificate are principals' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER destruction_certificates_check BEFORE INSERT ON destruction_certificates FOR EACH ROW EXECUTE FUNCTION destruction_certificates_check();
+CREATE TRIGGER destruction_certificates_append_only BEFORE UPDATE OR DELETE ON destruction_certificates FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER destruction_certificates_no_truncate BEFORE TRUNCATE ON destruction_certificates FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Whether three seats of a destruction are held by three different people (ruling 5): the proposer (or decider), the approver and the key
+-- custodian who destroys; an agent and its sponsor are one person (same_person). An empty seat compares with nobody.
+CREATE FUNCTION three_people(proposer TEXT, approver TEXT, executor TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = suci AS $$
+  SELECT NOT ((proposer IS NOT NULL AND approver IS NOT NULL AND same_person(proposer, approver))
+           OR (proposer IS NOT NULL AND executor IS NOT NULL AND same_person(proposer, executor))
+           OR (approver IS NOT NULL AND executor IS NOT NULL AND same_person(approver, executor)))
+$$;
+
+-- Disposition (F-RM-03, owner decision 8): the retention sweep makes an item when an Edition's schedule falls due (due_on, a day in the bank's
+-- time zone): DUE, or HELD when card_held. It destroys nothing. A person with disposition.decide proposes DESTROY or KEEP (KEEP takes a new
+-- review date, keep_until); a second person approves (disposition.approve, change_id); a holder of keys.manage who is neither destroys it with
+-- the existing key.shred. The newest Edition of a live Volume is destroyed only with the Volume withdrawn in the same change. A failure
+-- leaves the item FAILED and the key whole or gone, never half; it is retried until it ends. The schedule and its version are recorded when
+-- the item is made. On a shred the note goes; the row stays as the proof.
+CREATE TABLE disposition_items (
+  item_id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id           UUID NOT NULL REFERENCES catalog_cards(card_id),
+  schedule_id       UUID NOT NULL,
+  schedule_version  INT NOT NULL,
+  due_on            DATE NOT NULL,
+  state             TEXT NOT NULL DEFAULT 'DUE' CHECK (state IN ('DUE','HELD','APPROVED','KEPT','DESTROYED','FAILED')),
+  decision          TEXT CHECK (decision IN ('DESTROY','KEEP')),
+  keep_until        DATE,
+  decided_by        TEXT REFERENCES principals(principal_id),
+  decided_at        TIMESTAMPTZ,
+  approved_by       TEXT REFERENCES principals(principal_id),
+  approved_at       TIMESTAMPTZ,
+  change_id         UUID REFERENCES admin_changes(change_id),
+  destroyed_by      TEXT REFERENCES principals(principal_id),
+  destroyed_at      TIMESTAMPTZ,
+  certificate_id    UUID REFERENCES destruction_certificates(certificate_id),
+  failure           TEXT,
+  note_enc          BYTEA,
+  key_enc           BYTEA,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (schedule_id, schedule_version) REFERENCES retention_schedules(schedule_id, version),
+  CONSTRAINT disposition_items_decision CHECK ((decision IS NULL) = (decided_by IS NULL) AND (decided_by IS NULL) = (decided_at IS NULL)
+                                               AND (keep_until IS NULL OR decision = 'KEEP') AND (decision IS DISTINCT FROM 'KEEP' OR keep_until IS NOT NULL)),
+  CONSTRAINT disposition_items_approval CHECK ((approved_by IS NULL) = (approved_at IS NULL) AND (approved_by IS NULL) = (change_id IS NULL)
+                                               AND (approved_by IS NULL OR decided_by IS NOT NULL)),
+  CONSTRAINT disposition_items_seats CHECK ((decided_by IS NULL OR approved_by IS NULL OR decided_by <> approved_by)
+                                            AND (decided_by IS NULL OR destroyed_by IS NULL OR decided_by <> destroyed_by)
+                                            AND (approved_by IS NULL OR destroyed_by IS NULL OR approved_by <> destroyed_by)),
+  CONSTRAINT disposition_items_approved CHECK (state NOT IN ('APPROVED','DESTROYED','FAILED') OR (decision = 'DESTROY' AND approved_by IS NOT NULL)),
+  CONSTRAINT disposition_items_kept CHECK (state <> 'KEPT' OR (decision = 'KEEP' AND approved_by IS NOT NULL)),
+  CONSTRAINT disposition_items_destroyed CHECK ((state = 'DESTROYED') = (destroyed_at IS NOT NULL) AND (destroyed_at IS NULL) = (destroyed_by IS NULL)
+                                                AND (state = 'DESTROYED') = (certificate_id IS NOT NULL)),
+  CONSTRAINT disposition_items_failure CHECK ((state <> 'FAILED' OR failure IS NOT NULL) AND (failure IS NULL OR failure ~ '^[a-z][a-z0-9.-]{0,63}$')),
+  CONSTRAINT disposition_items_sealed CHECK ((note_enc IS NULL) = (key_enc IS NULL)));
+CREATE UNIQUE INDEX disposition_items_open ON disposition_items (card_id) WHERE state IN ('DUE','HELD','APPROVED','FAILED');
+CREATE INDEX disposition_items_card ON disposition_items (card_id);
+CREATE INDEX disposition_items_due ON disposition_items (state, due_on);
+
+-- What may change of a disposition item. Never deleted; what it is about (card, schedule, due day) never changes. Its decision, approval and
+-- destruction are each written once. The state moves DUE <-> HELD, DUE -> APPROVED | KEPT, APPROVED -> HELD | DESTROYED | FAILED,
+-- FAILED -> DESTROYED | HELD; KEPT and DESTROYED are final. DESTROYED is refused while card_held (judged here, in the destroying transaction,
+-- as PgEditionKeys judges it), and needs three different people (three_people). The note is written once and emptied only by a shred.
+CREATE FUNCTION disposition_items_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n JSONB; o JSONB;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: disposition items are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state NOT IN ('DUE','HELD') OR num_nonnulls(NEW.decided_by, NEW.approved_by, NEW.destroyed_by, NEW.certificate_id) > 0 THEN
+      RAISE EXCEPTION 'suci: an item starts DUE or HELD, undecided' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  n := to_jsonb(NEW); o := to_jsonb(OLD);
+  IF (NEW.item_id, NEW.card_id, NEW.schedule_id, NEW.schedule_version, NEW.due_on, NEW.created_at)
+     IS DISTINCT FROM (OLD.item_id, OLD.card_id, OLD.schedule_id, OLD.schedule_version, OLD.due_on, OLD.created_at) THEN
+    RAISE EXCEPTION 'suci: what a disposition item is about never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (OLD.decided_by IS NOT NULL AND (n -> 'decision', n -> 'keep_until', n -> 'decided_by', n -> 'decided_at')
+                                     IS DISTINCT FROM (o -> 'decision', o -> 'keep_until', o -> 'decided_by', o -> 'decided_at'))
+     OR (OLD.approved_by IS NOT NULL AND (n -> 'approved_by', n -> 'approved_at', n -> 'change_id') IS DISTINCT FROM (o -> 'approved_by', o -> 'approved_at', o -> 'change_id'))
+     OR (OLD.destroyed_by IS NOT NULL AND (n -> 'destroyed_by', n -> 'destroyed_at', n -> 'certificate_id')
+                                          IS DISTINCT FROM (o -> 'destroyed_by', o -> 'destroyed_at', o -> 'certificate_id')) THEN
+    RAISE EXCEPTION 'suci: a decision, an approval and a destruction are each written once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.state <> OLD.state AND NOT ((OLD.state, NEW.state) IN (('DUE','HELD'), ('HELD','DUE'), ('DUE','APPROVED'), ('DUE','KEPT'), ('APPROVED','HELD'),
+                                                                 ('APPROVED','DESTROYED'), ('APPROVED','FAILED'), ('FAILED','DESTROYED'), ('FAILED','HELD'))) THEN
+    RAISE EXCEPTION 'suci: a disposition item that is % cannot become %', OLD.state, NEW.state USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (OLD.note_enc IS NOT NULL AND NEW.note_enc IS NULL AND NOT cards_shredded(ARRAY[OLD.card_id]))
+     OR (OLD.note_enc IS NOT NULL AND NEW.note_enc IS NOT NULL AND (NEW.note_enc, NEW.key_enc) IS DISTINCT FROM (OLD.note_enc, OLD.key_enc))
+     OR (OLD.note_enc IS NULL AND NEW.note_enc IS NOT NULL AND cards_shredded(ARRAY[OLD.card_id])) THEN
+    RAISE EXCEPTION 'suci: a disposition note is written once and emptied only by a shred' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT three_people(NEW.decided_by, NEW.approved_by, NEW.destroyed_by) THEN
+    RAISE EXCEPTION 'suci: the proposer, the approver and the destroyer are three different people' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.approved_by IS NOT NULL AND OLD.approved_by IS NULL
+     AND NOT EXISTS (SELECT 1 FROM admin_changes c WHERE c.change_id = NEW.change_id AND c.decided_by = NEW.approved_by) THEN
+    RAISE EXCEPTION 'suci: the approver is the person who approved the change' USING ERRCODE = 'check_violation';
+  END IF;
+  -- the key's destruction is the commit point: an item is DESTROYED only once its Edition is gone (key.shred judged the hold under the
+  -- key's lock), and a matter opened after that does not stop it recording what happened; before it, a hold refuses
+  IF NEW.state = 'DESTROYED' AND OLD.state <> 'DESTROYED' AND NOT cards_shredded(ARRAY[NEW.card_id]) THEN
+    IF card_held(NEW.card_id) THEN
+      RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RAISE EXCEPTION 'suci: an Edition is marked destroyed only after its key is destroyed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.certificate_id IS NOT NULL AND OLD.certificate_id IS NULL
+     AND NOT EXISTS (SELECT 1 FROM destruction_certificates d WHERE d.certificate_id = NEW.certificate_id AND d.card_id = NEW.card_id) THEN
+    RAISE EXCEPTION 'suci: the certificate is of this Edition' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER disposition_items_check BEFORE INSERT OR UPDATE OR DELETE ON disposition_items FOR EACH ROW EXECUTE FUNCTION disposition_items_check();
+CREATE TRIGGER disposition_items_no_truncate BEFORE TRUNCATE ON disposition_items FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- DSAR cases (F-PRIV-02, owner decision 5, ruling 4): proposed by dsar.manage with the subject's names and identifiers (sealed), opened by a
+-- second person (dsar.open, change_id), live for 30 days (suci.dsar.case-days). The search reads every Edition, whatever the officer may read,
+-- and writes references only (dsar_hits); the officer sees every place, walls included, and the words only where their own scope reads them.
+-- A case's page shows its state and hits, never a time taken or a count of Editions read. Never deleted.
+CREATE TABLE dsar_cases (
+  case_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  subject_enc   BYTEA NOT NULL,
+  key_enc       BYTEA NOT NULL,
+  state         TEXT NOT NULL DEFAULT 'PROPOSED' CHECK (state IN ('PROPOSED','OPEN','SEARCHED','CLOSED')),
+  opened_by     TEXT NOT NULL REFERENCES principals(principal_id),        -- who proposed it
+  proposed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  change_id     UUID NOT NULL REFERENCES admin_changes(change_id),
+  opened_at     TIMESTAMPTZ,
+  expires_at    TIMESTAMPTZ,
+  closed_at     TIMESTAMPTZ,
+  CONSTRAINT dsar_cases_open CHECK ((opened_at IS NULL) = (expires_at IS NULL) AND (expires_at IS NULL OR expires_at > opened_at)
+                                    AND (state = 'PROPOSED' OR state = 'CLOSED' OR opened_at IS NOT NULL) AND (state <> 'PROPOSED' OR opened_at IS NULL)),
+  CONSTRAINT dsar_cases_closed CHECK ((state = 'CLOSED') = (closed_at IS NOT NULL)));
+CREATE FUNCTION dsar_cases_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: DSAR cases are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'PROPOSED' OR num_nonnulls(NEW.opened_at, NEW.expires_at, NEW.closed_at) > 0 THEN
+      RAISE EXCEPTION 'suci: a DSAR case starts PROPOSED' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.state = 'OPEN' AND OLD.state = 'PROPOSED' AND NOT change_is(NEW.change_id, ARRAY['dsar.open']) THEN
+    RAISE EXCEPTION 'suci: a DSAR case opens on its approved dsar.open change' USING ERRCODE = 'check_violation';
+  END IF;
+  IF (to_jsonb(NEW) - 'state' - 'opened_at' - 'expires_at' - 'closed_at') <> (to_jsonb(OLD) - 'state' - 'opened_at' - 'expires_at' - 'closed_at')
+     OR (OLD.opened_at IS NOT NULL AND (NEW.opened_at, NEW.expires_at) IS DISTINCT FROM (OLD.opened_at, OLD.expires_at))
+     OR (NEW.state <> OLD.state AND NOT ((OLD.state, NEW.state) IN (('PROPOSED','OPEN'), ('PROPOSED','CLOSED'), ('OPEN','SEARCHED'), ('OPEN','CLOSED'),
+                                                                    ('SEARCHED','CLOSED'))))
+     OR (OLD.state = 'CLOSED') THEN
+    RAISE EXCEPTION 'suci: a DSAR case only moves forward, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER dsar_cases_check BEFORE INSERT OR UPDATE OR DELETE ON dsar_cases FOR EACH ROW EXECUTE FUNCTION dsar_cases_check();
+CREATE TRIGGER dsar_cases_no_truncate BEFORE TRUNCATE ON dsar_cases FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Where a case's subject is named: references only, each in its own column, and no column that could hold text. PASSAGE: a passage's
+-- ordinal; MENTION: an extraction of any tier (tier, ordinal; S17 review, privacy ruling 4); FACT: a fact's key (tier, ordinal); TRIPLE: a quad's four ids; ANSWER: a
+-- Librarian answer asked by the subject; AUDIT: an audit line about the subject (cut line 7: ANSWER and AUDIT). review: the officer, or
+-- outside the officer's scope the Volume's owner or curators through a dsar.review task, marks a hit INCLUDED or EXCLUDED, once. A shred of
+-- the card deletes its hits (records_forget), and nothing else does.
+CREATE TABLE dsar_hits (
+  hit_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id       UUID NOT NULL REFERENCES dsar_cases(case_id),
+  card_id       UUID REFERENCES catalog_cards(card_id),
+  kind          TEXT NOT NULL CHECK (kind IN ('PASSAGE','MENTION','FACT','TRIPLE','ANSWER','AUDIT')),
+  ref_tier      SMALLINT CHECK (ref_tier IN (1, 2, 3)),
+  ref_ordinal   INT CHECK (ref_ordinal >= 0),
+  ref_quad      BIGINT[],
+  ref_answer    UUID,
+  ref_audit     BIGINT,
+  review        TEXT NOT NULL DEFAULT 'PENDING' CHECK (review IN ('PENDING','INCLUDED','EXCLUDED')),
+  reviewed_by   TEXT REFERENCES principals(principal_id),
+  reviewed_at   TIMESTAMPTZ,
+  found_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT dsar_hits_ref CHECK (COALESCE(CASE kind
+    WHEN 'PASSAGE' THEN card_id IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_tier, ref_quad, ref_answer, ref_audit) = 0
+    WHEN 'MENTION' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
+    WHEN 'FACT' THEN card_id IS NOT NULL AND ref_tier IS NOT NULL AND ref_ordinal IS NOT NULL AND num_nonnulls(ref_quad, ref_answer, ref_audit) = 0
+    WHEN 'TRIPLE' THEN card_id IS NOT NULL AND array_ndims(ref_quad) = 1 AND cardinality(ref_quad) = 4 AND array_position(ref_quad, NULL) IS NULL
+                       AND num_nonnulls(ref_tier, ref_ordinal, ref_answer, ref_audit) = 0
+    WHEN 'ANSWER' THEN card_id IS NULL AND ref_answer IS NOT NULL AND num_nonnulls(ref_tier, ref_ordinal, ref_quad, ref_audit) = 0
+    ELSE card_id IS NULL AND ref_audit IS NOT NULL AND num_nonnulls(ref_tier, ref_ordinal, ref_quad, ref_answer) = 0 END, FALSE)),
+  CONSTRAINT dsar_hits_review CHECK ((review = 'PENDING') = (reviewed_by IS NULL) AND (reviewed_by IS NULL) = (reviewed_at IS NULL)));
+CREATE UNIQUE INDEX dsar_hits_one ON dsar_hits (case_id, kind, card_id, ref_tier, ref_ordinal, ref_quad, ref_answer, ref_audit) NULLS NOT DISTINCT;
+CREATE INDEX dsar_hits_card ON dsar_hits (card_id) WHERE card_id IS NOT NULL;
+CREATE FUNCTION dsar_hits_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.card_id IS NULL OR NOT cards_shredded(ARRAY[OLD.card_id]) THEN
+      RAISE EXCEPTION 'suci: a DSAR hit goes only with its shredded Edition' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.card_id IS NOT NULL AND cards_shredded(ARRAY[NEW.card_id]) THEN
+      RAISE EXCEPTION 'suci: a DSAR hit never refers to a shredded Edition' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.review <> 'PENDING' OR (to_jsonb(NEW) - 'review' - 'reviewed_by' - 'reviewed_at') <> (to_jsonb(OLD) - 'review' - 'reviewed_by' - 'reviewed_at') THEN
+    RAISE EXCEPTION 'suci: a DSAR hit is only reviewed, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER dsar_hits_check BEFORE INSERT OR UPDATE OR DELETE ON dsar_hits FOR EACH ROW EXECUTE FUNCTION dsar_hits_check();
+CREATE TRIGGER dsar_hits_no_truncate BEFORE TRUNCATE ON dsar_hits FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Erasure (F-PRIV-01 workflow, owner decision 6): per Edition, no per-subject keys. erasure.propose names Editions (usually a case's included
+-- hits); a held Edition makes the request REFUSED_HOLD at once; a compliance officer approves (erasure.approve, change_id); a holder of
+-- keys.manage who is neither destroys each Edition with key.shred, and each gets a certificate. Erasing part of a document is a successor
+-- Edition without the personal data, published by its curator, then the older Editions erased.
+CREATE TABLE erasure_requests (
+  request_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  basis         TEXT NOT NULL CHECK (basis IN ('DSAR','RETENTION','ORDER')),
+  case_id       UUID REFERENCES dsar_cases(case_id),
+  state         TEXT NOT NULL DEFAULT 'PROPOSED' CHECK (state IN ('PROPOSED','APPROVED','REFUSED_HOLD','DONE')),
+  proposed_by   TEXT NOT NULL REFERENCES principals(principal_id),
+  proposed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  approved_by   TEXT REFERENCES principals(principal_id),
+  approved_at   TIMESTAMPTZ,
+  change_id     UUID REFERENCES admin_changes(change_id),
+  done_at       TIMESTAMPTZ,
+  CONSTRAINT erasure_requests_case CHECK ((basis = 'DSAR') = (case_id IS NOT NULL)),
+  CONSTRAINT erasure_requests_approval CHECK ((approved_by IS NULL) = (approved_at IS NULL) AND (approved_by IS NULL) = (change_id IS NULL)
+                                              AND (state NOT IN ('APPROVED','DONE') OR approved_by IS NOT NULL)),
+  CONSTRAINT erasure_requests_seats CHECK (approved_by IS NULL OR approved_by <> proposed_by),
+  CONSTRAINT erasure_requests_done CHECK ((state = 'DONE') = (done_at IS NOT NULL)));
+CREATE FUNCTION erasure_requests_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: erasure requests are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'PROPOSED' OR num_nonnulls(NEW.approved_by, NEW.approved_at, NEW.change_id, NEW.done_at) > 0 THEN
+      RAISE EXCEPTION 'suci: an erasure request starts PROPOSED' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF (NEW.request_id, NEW.basis, NEW.case_id, NEW.proposed_by, NEW.proposed_at) IS DISTINCT FROM (OLD.request_id, OLD.basis, OLD.case_id, OLD.proposed_by, OLD.proposed_at)
+     OR (OLD.approved_by IS NOT NULL AND (NEW.approved_by, NEW.approved_at, NEW.change_id) IS DISTINCT FROM (OLD.approved_by, OLD.approved_at, OLD.change_id))
+     OR (NEW.state <> OLD.state AND NOT ((OLD.state, NEW.state) IN (('PROPOSED','APPROVED'), ('PROPOSED','REFUSED_HOLD'), ('APPROVED','REFUSED_HOLD'),
+                                                                    ('APPROVED','DONE')))) THEN
+    RAISE EXCEPTION 'suci: an erasure request only moves forward, once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT three_people(NEW.proposed_by, NEW.approved_by, NULL) THEN
+    RAISE EXCEPTION 'suci: the proposer, the approver and the destroyer are three different people' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.approved_by IS NOT NULL AND OLD.approved_by IS NULL
+     AND NOT EXISTS (SELECT 1 FROM admin_changes c WHERE c.change_id = NEW.change_id AND c.decided_by = NEW.approved_by) THEN
+    RAISE EXCEPTION 'suci: the approver is the person who approved the change' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER erasure_requests_check BEFORE INSERT OR UPDATE OR DELETE ON erasure_requests FOR EACH ROW EXECUTE FUNCTION erasure_requests_check();
+CREATE TRIGGER erasure_requests_no_truncate BEFORE TRUNCATE ON erasure_requests FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The Editions a request erases, each destroyed once, with its certificate, by a third person, never under a hold.
+CREATE TABLE erasure_request_cards (
+  request_id      UUID NOT NULL REFERENCES erasure_requests(request_id),
+  card_id         UUID NOT NULL REFERENCES catalog_cards(card_id),
+  state           TEXT NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','DESTROYED','FAILED')),
+  destroyed_by    TEXT REFERENCES principals(principal_id),
+  destroyed_at    TIMESTAMPTZ,
+  certificate_id  UUID REFERENCES destruction_certificates(certificate_id),
+  failure         TEXT,
+  PRIMARY KEY (request_id, card_id),
+  CONSTRAINT erasure_request_cards_destroyed CHECK ((state = 'DESTROYED') = (destroyed_at IS NOT NULL) AND (destroyed_at IS NULL) = (destroyed_by IS NULL)
+                                                    AND (state = 'DESTROYED') = (certificate_id IS NOT NULL)),
+  CONSTRAINT erasure_request_cards_failure CHECK ((state <> 'FAILED' OR failure IS NOT NULL) AND (failure IS NULL OR failure ~ '^[a-z][a-z0-9.-]{0,63}$')));
+CREATE INDEX erasure_request_cards_card ON erasure_request_cards (card_id);
+CREATE FUNCTION erasure_request_cards_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE r erasure_requests;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: an erasure''s Editions are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'PENDING' THEN
+      RAISE EXCEPTION 'suci: an erased Edition starts PENDING' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF (NEW.request_id, NEW.card_id) IS DISTINCT FROM (OLD.request_id, OLD.card_id) OR OLD.state = 'DESTROYED'
+     OR (NEW.state <> OLD.state AND NOT ((OLD.state, NEW.state) IN (('PENDING','DESTROYED'), ('PENDING','FAILED'), ('FAILED','DESTROYED')))) THEN
+    RAISE EXCEPTION 'suci: an erased Edition is destroyed once' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.state = 'DESTROYED' THEN
+    SELECT * INTO r FROM erasure_requests WHERE request_id = NEW.request_id;
+    IF r.state <> 'APPROVED' THEN
+      RAISE EXCEPTION 'suci: only an approved erasure destroys' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NOT three_people(r.proposed_by, r.approved_by, NEW.destroyed_by) THEN
+      RAISE EXCEPTION 'suci: the proposer, the approver and the destroyer are three different people' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT cards_shredded(ARRAY[NEW.card_id]) THEN
+      IF card_held(NEW.card_id) THEN
+        RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      RAISE EXCEPTION 'suci: an Edition is marked destroyed only after its key is destroyed' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM destruction_certificates d WHERE d.certificate_id = NEW.certificate_id AND d.card_id = NEW.card_id) THEN
+      RAISE EXCEPTION 'suci: the certificate is of this Edition' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER erasure_request_cards_check BEFORE INSERT OR UPDATE OR DELETE ON erasure_request_cards FOR EACH ROW EXECUTE FUNCTION erasure_request_cards_check();
+CREATE TRIGGER erasure_request_cards_no_truncate BEFORE TRUNCATE ON erasure_request_cards FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Review workflows (F-WF-01, ruling 9): review rides the Hold Shelf. A definition is JSON of at most five steps, each a permission at the
+-- node and a count of people; no script and no condition language. Versioned and hashed (sha256 of the steps as PostgreSQL prints them);
+-- append-only; a run keeps the version it started on. The built-in one: review, then approve.
+-- Whether a definition's steps are 1 to 5 objects of exactly {permission, people}, a permission's name and 1 to 5 people.
+CREATE FUNCTION workflow_steps_ok(steps JSONB) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT jsonb_typeof(steps) = 'array' AND jsonb_array_length(CASE WHEN jsonb_typeof(steps) = 'array' THEN steps ELSE '[]' END) BETWEEN 1 AND 5
+     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(steps) = 'array' THEN steps ELSE '[]' END) s
+                      WHERE jsonb_typeof(s) <> 'object'
+                         OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(CASE WHEN jsonb_typeof(s) = 'object' THEN s ELSE '{}' END) k)
+                            IS DISTINCT FROM ARRAY['people','permission']
+                         OR jsonb_typeof(s -> 'permission') IS DISTINCT FROM 'string' OR (s ->> 'permission') !~ '^[a-z]+(\.[a-z]+)+$'
+                         OR jsonb_typeof(s -> 'people') IS DISTINCT FROM 'number' OR (s ->> 'people') !~ '^[1-5]$')
+$$;
+CREATE TABLE workflow_definitions (
+  definition_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code          TEXT NOT NULL CHECK (code ~ '^[a-z][a-z0-9-]{0,39}$'),
+  version       INT NOT NULL CHECK (version > 0),
+  steps         JSONB NOT NULL CONSTRAINT workflow_definitions_steps CHECK (workflow_steps_ok(steps)),
+  sha256        TEXT NOT NULL,
+  created_by    TEXT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (code, version),
+  CONSTRAINT workflow_definitions_sha CHECK (sha256 = encode(sha256(convert_to(steps::text, 'UTF8')), 'hex')));
+CREATE FUNCTION workflow_definitions_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.steps) s WHERE NOT EXISTS (SELECT 1 FROM permissions p WHERE p.permission = s ->> 'permission')) THEN
+    RAISE EXCEPTION 'suci: a workflow step names a permission of the schema' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER workflow_definitions_check BEFORE INSERT ON workflow_definitions FOR EACH ROW EXECUTE FUNCTION workflow_definitions_check();
+CREATE TRIGGER workflow_definitions_append_only BEFORE UPDATE OR DELETE ON workflow_definitions FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER workflow_definitions_no_truncate BEFORE TRUNCATE ON workflow_definitions FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+INSERT INTO workflow_definitions (code, version, steps, sha256, created_by)
+  SELECT 'review-approve', 1, s, encode(sha256(convert_to(s::text, 'UTF8')), 'hex'), 'suci'
+    FROM (SELECT '[{"permission": "content.curate", "people": 1}, {"permission": "holdshelf.release", "people": 1}]'::jsonb AS s) x;
+
+-- A workflow bound at a node (workflow.bind, maker-checker): an Edition acquired under it is held with reason REVIEW. Bitemporal, close-only.
+CREATE TABLE workflow_bindings (
+  node_id       UUID NOT NULL REFERENCES library_nodes(node_id),
+  definition_id UUID NOT NULL REFERENCES workflow_definitions(definition_id),
+  valid_from    TIMESTAMPTZ NOT NULL DEFAULT now(), valid_to TIMESTAMPTZ,
+  tx_from       TIMESTAMPTZ NOT NULL DEFAULT now(), tx_to TIMESTAMPTZ,
+  set_by        TEXT NOT NULL REFERENCES principals(principal_id),
+  change_id     UUID NOT NULL REFERENCES admin_changes(change_id),
+  PRIMARY KEY (node_id, tx_from),
+  CHECK (valid_to IS NULL OR valid_to > valid_from),
+  CHECK (tx_to IS NULL OR tx_to > tx_from));
+CREATE UNIQUE INDEX workflow_bindings_current ON workflow_bindings (node_id) WHERE tx_to IS NULL;
+CREATE TRIGGER workflow_bindings_close_only BEFORE UPDATE OR DELETE ON workflow_bindings FOR EACH ROW EXECUTE FUNCTION only_close_in_tx_time();
+CREATE TRIGGER workflow_bindings_no_truncate BEFORE TRUNCATE ON workflow_bindings FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- One run per held Edition, on the version it started with. step: the step waiting (0 first). Each step makes review.step tasks; the last
+-- approval releases the Edition (RELEASED). A rejection takes one sealed sentence and leaves the Edition held. The author (its acquirer) is
+-- neither reviewer nor approver, and nobody approves two steps of one run (same_person: an agent and its sponsor are one). A shred empties the
+-- note; the row stays.
+CREATE TABLE workflow_runs (
+  run_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  card_id       UUID UNIQUE NOT NULL REFERENCES catalog_cards(card_id),
+  definition_id UUID NOT NULL REFERENCES workflow_definitions(definition_id),
+  author        TEXT NOT NULL REFERENCES principals(principal_id),
+  step          INT NOT NULL DEFAULT 0 CHECK (step >= 0 AND step < 5),
+  state         TEXT NOT NULL DEFAULT 'OPEN' CHECK (state IN ('OPEN','APPROVED','REJECTED','WITHDRAWN')),
+  started_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at   TIMESTAMPTZ,
+  finished_by   TEXT REFERENCES principals(principal_id),
+  note_enc      BYTEA,
+  key_enc       BYTEA,
+  shredded_at   TIMESTAMPTZ,
+  CONSTRAINT workflow_runs_finished CHECK ((state = 'OPEN') = (finished_at IS NULL) AND (finished_at IS NULL) = (finished_by IS NULL)),
+  CONSTRAINT workflow_runs_sealed CHECK ((note_enc IS NULL) = (key_enc IS NULL) AND (note_enc IS NULL OR state = 'REJECTED')),
+  CONSTRAINT workflow_runs_note CHECK (state <> 'REJECTED' OR note_enc IS NOT NULL OR shredded_at IS NOT NULL),
+  CONSTRAINT workflow_runs_shredded CHECK (shredded_at IS NULL OR note_enc IS NULL));
+CREATE FUNCTION workflow_runs_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: workflow runs are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'OPEN' OR NEW.step <> 0 OR num_nonnulls(NEW.finished_at, NEW.finished_by, NEW.note_enc, NEW.shredded_at) > 0 THEN
+      RAISE EXCEPTION 'suci: a workflow run starts OPEN at its first step' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF (NEW.run_id, NEW.card_id, NEW.definition_id, NEW.author, NEW.started_at) IS DISTINCT FROM (OLD.run_id, OLD.card_id, OLD.definition_id, OLD.author, OLD.started_at)
+     OR (OLD.state <> 'OPEN' AND (to_jsonb(NEW) - 'note_enc' - 'key_enc' - 'shredded_at') <> (to_jsonb(OLD) - 'note_enc' - 'key_enc' - 'shredded_at'))
+     OR (NEW.step <> OLD.step AND NEW.step <> OLD.step + 1)
+     OR (OLD.shredded_at IS NOT NULL AND NEW.shredded_at IS DISTINCT FROM OLD.shredded_at)
+     OR (OLD.note_enc IS NOT NULL AND NEW.note_enc IS NOT NULL AND (NEW.note_enc, NEW.key_enc) IS DISTINCT FROM (OLD.note_enc, OLD.key_enc))
+     OR (OLD.note_enc IS NOT NULL AND NEW.note_enc IS NULL AND NEW.shredded_at IS NULL) THEN
+    RAISE EXCEPTION 'suci: a workflow run moves a step at a time, finishes once, and only a shred empties it' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER workflow_runs_check BEFORE INSERT OR UPDATE OR DELETE ON workflow_runs FOR EACH ROW EXECUTE FUNCTION workflow_runs_check();
+CREATE TRIGGER workflow_runs_no_truncate BEFORE TRUNCATE ON workflow_runs FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- Who approved each step of a run. A person (never an agent or a service), not the author, and nobody twice in one run.
+CREATE TABLE workflow_approvals (
+  run_id        UUID NOT NULL REFERENCES workflow_runs(run_id),
+  step          INT NOT NULL CHECK (step >= 0 AND step < 5),
+  principal_id  TEXT NOT NULL REFERENCES principals(principal_id),
+  at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, step, principal_id));
+CREATE FUNCTION workflow_approvals_check() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE r workflow_runs;
+BEGIN
+  SELECT * INTO r FROM workflow_runs WHERE run_id = NEW.run_id FOR SHARE;
+  IF r.state <> 'OPEN' OR r.step <> NEW.step THEN
+    RAISE EXCEPTION 'suci: only the waiting step of an open run is approved' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = NEW.principal_id AND p.kind = 'USER') THEN
+    RAISE EXCEPTION 'suci: a person approves a step' USING ERRCODE = 'check_violation';
+  END IF;
+  IF same_person(NEW.principal_id, r.author)
+     OR EXISTS (SELECT 1 FROM workflow_approvals a WHERE a.run_id = NEW.run_id AND same_person(a.principal_id, NEW.principal_id)) THEN
+    RAISE EXCEPTION 'suci: the author approves nothing, and nobody approves twice' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER workflow_approvals_check BEFORE INSERT ON workflow_approvals FOR EACH ROW EXECUTE FUNCTION workflow_approvals_check();
+CREATE TRIGGER workflow_approvals_append_only BEFORE UPDATE OR DELETE ON workflow_approvals FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE TRIGGER workflow_approvals_no_truncate BEFORE TRUNCATE ON workflow_approvals FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+
+-- The shred rule (S17 §0): for these cards, deletes their DSAR hits, empties the notes of their disposition items and workflow runs, and
+-- empties the S17 tasks about them (an open one is dismissed, closed_why SHREDDED). Their certificates, disposition items and the matters
+-- stay: they are the proof. Returns how many rows it changed. Called by PgEditionKeys.eraseDerived, in the shred's own transaction, after the
+-- key is destroyed or the SHREDDED event written (dsar_hits_check and disposition_items_check let the emptying through only then).
+-- Every S17 row that carries a change carries an approved change of its own kind (L3 of the S17 review). dsar_cases checks its own, on
+-- opening (its change is proposed with the case); disposition_items and erasure_requests also name the change's approver as theirs.
+CREATE TRIGGER wall_states_change BEFORE INSERT OR UPDATE ON wall_states FOR EACH ROW EXECUTE FUNCTION records_change_check('wall.close');
+CREATE TRIGGER wall_nodes_change BEFORE INSERT OR UPDATE ON wall_nodes FOR EACH ROW EXECUTE FUNCTION records_change_check('wall.node.remove');
+CREATE TRIGGER wall_insiders_change BEFORE INSERT OR UPDATE ON wall_insiders FOR EACH ROW EXECUTE FUNCTION records_change_check('wall.insider.add', 'wall.open');
+CREATE TRIGGER legal_matters_change BEFORE INSERT OR UPDATE ON legal_matters FOR EACH ROW EXECUTE FUNCTION records_change_check('matter.release');
+CREATE TRIGGER retention_schedules_change BEFORE INSERT OR UPDATE ON retention_schedules FOR EACH ROW EXECUTE FUNCTION records_change_check('retention.schedule.set');
+CREATE TRIGGER retention_bindings_change BEFORE INSERT OR UPDATE ON retention_bindings FOR EACH ROW EXECUTE FUNCTION records_change_check('retention.bind');
+CREATE TRIGGER workflow_bindings_change BEFORE INSERT OR UPDATE ON workflow_bindings FOR EACH ROW EXECUTE FUNCTION records_change_check('workflow.bind');
+CREATE TRIGGER disposition_items_change BEFORE INSERT OR UPDATE ON disposition_items FOR EACH ROW EXECUTE FUNCTION records_change_check('disposition.approve');
+CREATE TRIGGER erasure_requests_change BEFORE INSERT OR UPDATE ON erasure_requests FOR EACH ROW EXECUTE FUNCTION records_change_check('erasure.approve');
+
+CREATE FUNCTION records_forget(cards UUID[]) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
+DECLARE n INT; total INT := 0;
+BEGIN
+  DELETE FROM dsar_hits h WHERE h.card_id = ANY (cards);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  total := total + n;
+  PERFORM shred_vacuum_ask('dsar_hits', n);
+  UPDATE disposition_items d SET note_enc = NULL, key_enc = NULL WHERE d.card_id = ANY (cards) AND d.note_enc IS NOT NULL;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  total := total + n;
+  PERFORM shred_vacuum_ask('disposition_items', n);
+  UPDATE workflow_runs r SET note_enc = NULL, key_enc = NULL, shredded_at = now() WHERE r.card_id = ANY (cards) AND r.shredded_at IS NULL;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  total := total + n;
+  PERFORM shred_vacuum_ask('workflow_runs', n);
+  UPDATE tasks t SET detail = NULL, note_enc = NULL, key_enc = NULL, shredded_at = now(),
+         state = CASE WHEN t.state = 'OPEN' THEN 'DISMISSED' ELSE t.state END,
+         closed_at = coalesce(t.closed_at, now()), closed_why = coalesce(t.closed_why, 'SHREDDED')
+   WHERE t.shredded_at IS NULL AND t.card_id = ANY (cards);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  total := total + n;
+  PERFORM shred_vacuum_ask('tasks', n);
   RETURN total;
 END $$;
 
@@ -2909,7 +4106,9 @@ CREATE TABLE work_queue (
   kind           TEXT NOT NULL,                      -- e.g. dock.extract, graph.apply, reindex, exam.run, feed.sweep; S13: shelf.backfill,
                                                      -- shelf.expire, shelf.recompile, tier3.reextract; S14: librarian.expire;
                                                      -- S15: search.reembed (a model's vectors written beside the one in use);
-                                                     -- S16: diff.compute (a pair of Editions), ripple.run (one published Edition)
+                                                     -- S16: diff.compute (a pair of Editions), ripple.run (one published Edition);
+                                                     -- S17: retention.sweep (under the lease retention-sweep), dsar.search (one case),
+                                                     -- disposition.destroy (one approved item or erased Edition)
   partition_key  TEXT,                               -- work with the same key runs in order (e.g. a Stack, the graph)
   payload        JSONB NOT NULL,
   state          TEXT NOT NULL DEFAULT 'READY' CHECK (state IN ('READY','CLAIMED','DONE','FAILED')),
@@ -2944,7 +4143,7 @@ CREATE TABLE cache_epochs (
   cache_name     TEXT PRIMARY KEY,                   -- see Epochs.java: one map of every epoch and the tables it follows
   epoch          BIGINT NOT NULL DEFAULT 1);
 INSERT INTO cache_epochs (cache_name) VALUES ('acl'), ('library-card-scope'), ('ontology'), ('graph-bulk'), ('llm-policy'), ('kg-routes'), ('models'), ('shelves'),
-  ('embed-model'), ('embed-policy');
+  ('embed-model'), ('embed-policy'), ('walls');
 
 -- Bumps an epoch once per transaction (a SCIM bulk change of a thousand statements updates the row once) and announces it on suci_epoch at
 -- commit. The row lock is held until the transaction ends, so changes that bump the same epoch commit one after another (LIMITS.md).
@@ -3002,7 +4201,14 @@ BEGIN
       ('shelf_shares',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''shelves'''),
       ('embed_models',        'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-model'''),
       ('embed_model_in_use',  'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-model'''),
-      ('embed_policies',      'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-policy''')) AS x(tbl, events, epochs) LOOP
+      ('embed_policies',      'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''embed-policy'''),
+      -- Sprint 17: a wall, its nodes, its insiders, a crossing and break-glass change the reader's scope. A crossing or a grant ending by its
+      -- time changes no row, so a cached scope must also end by the earliest expires_at it read (WallScope.liveUntil); reviews bump nothing.
+      ('wall_states',         'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''walls'''),
+      ('wall_nodes',          'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''walls'''),
+      ('wall_insiders',       'INSERT OR UPDATE OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''walls'''),
+      ('wall_crossings',      'INSERT OR UPDATE OF ended_at OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''walls'''),
+      ('break_glass_grants',  'INSERT OR UPDATE OF closed_at OR DELETE OR TRUNCATE', '''acl'', ''library-card-scope'', ''walls''')) AS x(tbl, events, epochs) LOOP
     EXECUTE format('CREATE TRIGGER %I AFTER %s ON %I FOR EACH STATEMENT EXECUTE FUNCTION epochs_bump(%s)',
                    t.tbl || '_epochs', t.events, t.tbl, t.epochs);
   END LOOP;

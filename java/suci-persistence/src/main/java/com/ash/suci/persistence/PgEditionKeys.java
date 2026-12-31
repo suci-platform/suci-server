@@ -62,6 +62,12 @@ public final class PgEditionKeys implements EditionKeys {
     private volatile Duration termLockWait = Duration.ofSeconds(5);
     private volatile int shredAttempts = 6;
 
+    /**
+     * What the person who asked hears when a hold refuses a destruction (S17 §3): the same sentence whichever matter holds and however many.
+     * Only a holder of {@code hold.manage} is told the matters' codes, by the records lane, never here.
+     */
+    public static final String LEGAL_HOLD = "Refused: under legal hold.";
+
     /** Sets the wait for the graph store's locks and the attempts before a shred gives up (operations, tests). */
     public PgEditionKeys shredRetry(Duration wait, int attempts) {
         if (wait.isNegative() || wait.isZero() || attempts < 1) {
@@ -185,15 +191,50 @@ public final class PgEditionKeys implements EditionKeys {
         return one("SELECT state FROM edition_keys WHERE key_id = ?", rs -> rs.getString(1), keyId);
     }
 
+    /** What a refused authority hears (S17 review L13): every destruction has three different people and an approved reason. */
+    public static final String THREE_PEOPLE = "Destroying a key needs an approved key.shred, disposition or erasure, and three different people.";
+
+    /**
+     * What one shred did, given to the caller's {@link Finish} inside the shredding transaction: the key, its Editions, when the wrapped key
+     * was wiped (the database's clock), and how many derived rows went, by kind (named as a certificate may name them: {@code chunks},
+     * {@code facts}, never a word for text or a hash).
+     */
+    public record Shred(String keyId, List<UUID> cards, java.time.Instant wipedAt, java.util.Map<String, Long> removed) {
+        public Shred {
+            cards = List.copyOf(cards);
+            removed = java.util.Map.copyOf(removed);
+        }
+    }
+
+    /**
+     * Work done in the shredding transaction after the key is destroyed and every copy cleared, before the commit (a certificate and the
+     * item or erased Edition marked DESTROYED, S17 §5): it all commits together or not at all. Throwing rolls the whole shred back.
+     */
+    @FunctionalInterface
+    public interface Finish {
+        void run(Connection c, Shred shred) throws SQLException;
+    }
+
+    /**
+     * Crypto-shredding with the three seats of a destruction (ruling 5, S17 review L13). {@code changeId} is one of: an approved
+     * {@code key.shred} change naming this key ({@code payload.keyId}) whose proposer, approver and {@code by} are three different people; an
+     * approved disposition item ({@code disposition_items.change_id}) of every Edition under the key, decided, approved and now destroyed by
+     * three different people; or an approved erasure request ({@code erasure_requests.change_id}) naming every Edition under the key, with its
+     * proposer, approver and {@code by} three different people. Anything else is refused with {@link #THREE_PEOPLE}.
+     */
     @Override
     public void destroy(String keyId, String by, UUID changeId) {
+        destroy(keyId, by, changeId, null);
+    }
+
+    /** {@link #destroy(String, String, UUID)}, then {@code finish} in the same transaction; what was shredded. */
+    public Shred destroy(String keyId, String by, UUID changeId, Finish finish) {
         if (changeId == null) {
             throw new KeyException("destroying a key needs an approved change");
         }
         for (int attempt = 1; ; attempt++) {
             try {
-                destroyOnce(keyId, by, changeId);
-                return;
+                return destroyOnce(keyId, by, changeId, finish);
             } catch (GraphStoreBusy e) {
                 if (attempt >= shredAttempts) {
                     throw new KeyException("The graph store stayed busy with a bulk load, so the key was not destroyed; try again when the load ends.", e);
@@ -208,7 +249,7 @@ public final class PgEditionKeys implements EditionKeys {
         }
     }
 
-    private void destroyOnce(String keyId, String by, UUID changeId) {
+    private Shred destroyOnce(String keyId, String by, UUID changeId, Finish finish) {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -217,14 +258,17 @@ public final class PgEditionKeys implements EditionKeys {
                 if (!"ACTIVE".equals(state)) {
                     throw new KeyException("key " + keyId + " is already destroyed");
                 }
-                // a card is held while its latest HELD/UNHELD event is HELD
-                List<String> held = query(c, "SELECT cc.edition_dn FROM catalog_cards cc WHERE cc.key_id = ? AND (SELECT e.kind FROM edition_events e "
-                        + "WHERE e.card_id = cc.card_id AND e.kind IN ('HELD','UNHELD') ORDER BY e.at DESC LIMIT 1) = 'HELD'", rs -> rs.getString(1), keyId);
+                authorised(c, keyId, by, changeId);
+                // a hold is judged here, in the destroying transaction and under the key's row lock, from the open matters themselves
+                // (card_held, S17 §0), never from the HELD/UNHELD events a matcher writes later: a matter opened one instant before wins
+                List<UUID> held = query(c, "SELECT cc.card_id FROM catalog_cards cc WHERE cc.key_id = ? AND card_held(cc.card_id)",
+                        rs -> rs.getObject(1, UUID.class), keyId);
                 if (!held.isEmpty()) {
-                    throw new KeyException("refused: under legal hold: " + held);
+                    throw new KeyException(LEGAL_HOLD);
                 }
-                exec(c, "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = ?, change_id = ? "
-                        + "WHERE key_id = ?", by, changeId, keyId);
+                java.time.Instant wiped = query(c, "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = ?, "
+                        + "change_id = ? WHERE key_id = ? RETURNING destroyed_at", rs -> rs.getObject(1, java.time.OffsetDateTime.class).toInstant(), by, changeId, keyId)
+                        .getFirst();
                 exec(c, "INSERT INTO edition_events (card_id, kind, actor, detail) SELECT card_id, 'SHREDDED', ?, jsonb_build_object('keyId', ?::text, "
                         + "'changeId', ?::text) FROM catalog_cards WHERE key_id = ?", by, keyId, changeId.toString(), keyId);
                 // what quotes the content goes with the key: the Editions' graphs, the bodies of their graph changes, their holds' reports
@@ -245,8 +289,14 @@ public final class PgEditionKeys implements EditionKeys {
                         + "AND (graph_iri IN (SELECT edition_graph_uri FROM catalog_cards WHERE key_id = ?) OR graph_iri = ANY(?))", keyId,
                         iris.toArray(String[]::new));
                 PgHoldShelf.emptyReports(c, cards);
-                eraseDerived(c, keyId);
+                java.util.Map<String, Long> removed = new java.util.TreeMap<>(eraseDerivedCounted(c, cards));
+                removed.put("graphs", (long) iris.size());
+                Shred shred = new Shred(keyId, cards, wiped, removed);
+                if (finish != null) {
+                    finish.run(c, shred);
+                }
                 c.commit();
+                return shred;
             } catch (RuntimeException | SQLException e) {
                 c.rollback();
                 throw e;
@@ -277,8 +327,9 @@ public final class PgEditionKeys implements EditionKeys {
      * Everything taken out of the Editions' text goes with the key: extractions (front matter, tables, identifiers, amounts), facts, chunks
      * and their vectors (an embedding is a summary of the text), Tier 3's calls, the sealed question and answer of every Librarian answer
      * given one of its passages, and (Sprint 16) every diff it is in, the references and sealed notes of the ripple tasks it started and the
-     * stale-answer notices of its ripples (a passage's chunk_sha256 is a fingerprint of its text). Only the counts and hashes in the saga's step
-     * details, the answers' hashes and the ids of ripple runs and tasks remain, as proof.
+     * stale-answer notices of its ripples (a passage's chunk_sha256 is a fingerprint of its text). Sprint 17: its DSAR hits, the notes of its
+     * disposition items and workflow runs, and its review, disposition and DSAR tasks. Only the counts and hashes in the saga's step details,
+     * the answers' hashes, the ids of ripple runs and tasks, certificates, disposition items and legal matters remain, as proof.
      */
     static void eraseDerived(Connection c, String keyId) throws SQLException {
         eraseDerived(c, query(c, "SELECT card_id FROM catalog_cards WHERE key_id = ? ORDER BY card_id", rs -> rs.getObject(1, UUID.class), keyId));
@@ -290,19 +341,68 @@ public final class PgEditionKeys implements EditionKeys {
      * later sprint adds under another key column is not missed here.
      */
     public static void eraseDerived(Connection c, java.util.Collection<UUID> cards) throws SQLException {
+        eraseDerivedCounted(c, cards);
+    }
+
+    /**
+     * {@link #eraseDerived(Connection, java.util.Collection)}, with how many rows went by kind, for a certificate of destruction (S17 §5). The
+     * kinds are named as a certificate may name them (never a word for text, content or a hash): {@code extractions}, {@code facts},
+     * {@code chunks}, {@code llmCalls}, {@code answers} (Librarian answers emptied), {@code rippleRows}, {@code recordsRows}.
+     */
+    public static java.util.Map<String, Long> eraseDerivedCounted(Connection c, java.util.Collection<UUID> cards) throws SQLException {
+        java.util.Map<String, Long> out = new java.util.TreeMap<>();
         if (cards.isEmpty()) {
-            return;
+            return out;
         }
         java.sql.Array ids = c.createArrayOf("uuid", cards.toArray());
-        for (String sql : List.of("DELETE FROM extractions WHERE card_id = ANY (?)", "DELETE FROM facts WHERE card_id = ANY (?)",
-                "SELECT chunks_erase(?)",                                // and asks for the vacuum that takes the deleted rows off the disk pages
-                "DELETE FROM llm_calls WHERE card_id = ANY (?)",         // Tier 3's prompts and answers quote the passage (Sprint 10)
-                "SELECT librarian_forget(?)",                            // the Librarian's sealed questions and answers that used it (Sprint 14)
-                "SELECT ripple_forget(?)")) {                            // its diffs, the tasks' references and notes, the notices (Sprint 16)
-            try (PreparedStatement ps = c.prepareStatement(sql)) {
+        String[][] steps = {
+                {"extractions", "DELETE FROM extractions WHERE card_id = ANY (?)"},
+                {"facts", "DELETE FROM facts WHERE card_id = ANY (?)"},
+                {"chunks", "SELECT count(*) FROM catalog_chunks WHERE card_id = ANY (?)"},
+                {null, "SELECT chunks_erase(?)"},                                // and asks for the vacuum that takes the deleted rows off the disk pages
+                {"llmCalls", "DELETE FROM llm_calls WHERE card_id = ANY (?)"},   // Tier 3's prompts and answers quote the passage (Sprint 10)
+                {"answers", "SELECT librarian_forget(?)"},                       // the Librarian's sealed questions and answers that used it (Sprint 14)
+                {"rippleRows", "SELECT ripple_forget(?)"},                       // its diffs, the tasks' references and notes, the notices (Sprint 16)
+                {"recordsRows", "SELECT records_forget(?)"}};                    // its DSAR hits, disposition and workflow notes, S17 tasks (Sprint 17)
+        for (String[] step : steps) {
+            try (PreparedStatement ps = c.prepareStatement(step[1])) {
                 ps.setArray(1, ids);
-                ps.execute();
+                if (step[1].startsWith("DELETE")) {
+                    out.put(step[0], (long) ps.executeUpdate());
+                } else {
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (step[0] != null && rs.next()) {
+                            out.put(step[0], rs.getLong(1));
+                        }
+                    }
+                }
             }
+        }
+        return out;
+    }
+
+    /**
+     * Refuses a shred whose change is not an approved key.shred, disposition or erasure covering this key with three different people
+     * (S17 review L13). Read in the shredding transaction, after the key row is locked.
+     */
+    private static void authorised(Connection c, String keyId, String by, UUID changeId) throws SQLException {
+        // a bare key.shred naming this key: proposer, approver and executor three different people
+        boolean bare = !query(c, "SELECT 1 FROM admin_changes ch WHERE ch.change_id = ? AND ch.kind = 'key.shred' AND ch.state IN ('APPROVED','APPLIED') "
+                + "AND ch.decided_by IS NOT NULL AND ch.payload ->> 'keyId' = ? AND three_people(ch.proposed_by, ch.decided_by, ?)", rs -> 1, changeId, keyId, by)
+                .isEmpty();
+        if (bare) {
+            return;
+        }
+        // an approved disposition or erasure: every Edition under the key is covered by it, each with three different people
+        boolean covered = !query(c, "WITH cards AS (SELECT card_id FROM catalog_cards WHERE key_id = ?), "
+                + "items AS (SELECT d.card_id FROM disposition_items d WHERE d.change_id = ? AND d.state IN ('APPROVED','FAILED') AND d.decision = 'DESTROY' "
+                + "  AND three_people(d.decided_by, d.approved_by, ?)), "
+                + "erased AS (SELECT rc.card_id FROM erasure_requests r JOIN erasure_request_cards rc ON rc.request_id = r.request_id "
+                + "  WHERE r.change_id = ? AND r.state = 'APPROVED' AND rc.state IN ('PENDING','FAILED') AND three_people(r.proposed_by, r.approved_by, ?)) "
+                + "SELECT 1 WHERE EXISTS (SELECT 1 FROM cards) AND NOT EXISTS (SELECT 1 FROM cards k WHERE k.card_id NOT IN (SELECT card_id FROM items) "
+                + "  AND k.card_id NOT IN (SELECT card_id FROM erased))", rs -> 1, keyId, changeId, by, changeId, by).isEmpty();
+        if (!covered) {
+            throw new KeyException(THREE_PEOPLE);
         }
     }
 

@@ -9,6 +9,7 @@ import com.ash.suci.core.access.Permission;
 import com.ash.suci.core.epoch.EpochClock;
 import com.ash.suci.core.epoch.EpochClock.Reading;
 import com.ash.suci.persistence.Epochs;
+import com.ash.suci.persistence.WallTimes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -30,7 +31,10 @@ import javax.sql.DataSource;
  * <p><b>The boundary.</b> A principal's access changes on its own only when a dated row starts or ends: a membership of the principal or of
  * a group it is in, an ACL line or a role assignment of any of them. Rows that start later for a group it joins later are reached through
  * that join's own boundary, which comes first. So an entry made at {@code t} holds until the earliest {@code valid_from}, {@code valid_to},
- * {@code tx_from} or {@code tx_to} after {@code t} among those rows (the same group walk as enforcement, at most 16 levels).
+ * {@code tx_from} or {@code tx_to} after {@code t} among those rows (the same group walk as enforcement, at most 16 levels). Sprint 17 adds
+ * the walls: an entry also ends at the next bound of any wall row and at the start or end of the principal's crossings and break-glass grants
+ * ({@link WallTimes}, the bound {@code WallScope.liveUntil} gives), because a crossing or a grant that runs out changes no row and moves no
+ * epoch.
  *
  * <p>Search (S11), the Access Explorer and the Graph Lens ask for {@link #scope} here; as-of questions go to {@link AccessControl}
  * directly and are never cached.
@@ -57,6 +61,8 @@ public final class NowAccess {
             + "SELECT v.t FROM group_members gm, LATERAL " + TIMES.formatted("gm") + " WHERE gm.member_id IN (SELECT id FROM i)" + CURRENT.formatted("gm")
             + "UNION ALL SELECT v.t FROM library_acl_history a, LATERAL " + TIMES.formatted("a") + " WHERE a.principal_id IN (SELECT id FROM i)" + CURRENT.formatted("a")
             + "UNION ALL SELECT v.t FROM role_assignments ra, LATERAL " + TIMES.formatted("ra") + " WHERE ra.principal_id IN (SELECT id FROM i)" + CURRENT.formatted("ra")
+            // S17: a crossing or a break-glass grant ends by time alone, moving no epoch; a wall's rows bound it too (WallScope.liveUntil)
+            + WallTimes.union("i")
             + ") x WHERE x.t > ?";
 
     private record ScopeKey(String principal, Permission permission) {

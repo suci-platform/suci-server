@@ -689,7 +689,7 @@ class LeakageV7ShelvesServerTest {
         assertTrue(Long.parseLong(F.sql("SELECT count(*) FROM suci.shelf_matches WHERE card_id = '" + card + "'").getFirst()) > 0, "Memo is a match first");
         Instant before = Instant.now();
         Thread.sleep(20);
-        editionKeys.destroy(docs.get("memo").path("keyId").asText(), "wes", UUID.randomUUID());
+        com.ash.suci.app.ShredApproval.destroy(editionKeys, ds, docs.get("memo").path("keyId").asText(), "wes");
         await("the matcher to forget the shredded Edition's matches", () -> {
             try {
                 return "0".equals(F.sql("SELECT count(*) FROM suci.shelf_matches WHERE card_id = '" + card + "'").getFirst())

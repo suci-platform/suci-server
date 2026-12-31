@@ -88,6 +88,8 @@ class LeakageV4ServerTest {
     @Autowired
     PgEditionKeys keys;
     @Autowired
+    javax.sql.DataSource shredDs;          // S17 review L13: a key.shred needs three people
+    @Autowired
     PgPeople people;
     @Autowired
     PgStacks stacks;
@@ -474,7 +476,7 @@ class LeakageV4ServerTest {
 
     @Test
     void shreddingHidesAtOnce() throws Exception {
-        narrow("shred", t -> keys.destroy(t.keyId, "key-custodian", UUID.randomUUID()), null);
+        narrow("shred", t -> com.ash.suci.app.ShredApproval.destroy(keys, shredDs, t.keyId, "key-custodian"), null);
     }
 
     @Test

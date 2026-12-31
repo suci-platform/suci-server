@@ -88,6 +88,7 @@ public final class DockService {
     };
     private volatile Gate gate;
     private volatile Tier2Step tier2;
+    private volatile ReviewGate reviewGate;
     private final Map<String, DockStep> steps = new java.util.concurrent.ConcurrentHashMap<>(Map.of("facts", stub("facts"), "index", stub("index")));
     private final Map<String, DockJob> jobs = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
             DockJob.LAKE_TABLES, unwanted(DockJob.LAKE_TABLES), DockJob.EXTRACT3, unwanted(DockJob.EXTRACT3)));
@@ -110,6 +111,11 @@ public final class DockService {
     /** Wired at start (GateConfiguration): the resolve, validate and graph steps wait for it. */
     public void gate(Gate gate) {
         this.gate = gate;
+    }
+
+    /** Wired at start (WorkflowConfiguration): the graph step waits for it, so no graph, route, index or vector is written for an Edition that owes a review. */
+    public void reviewGate(ReviewGate reviewGate) {
+        this.reviewGate = reviewGate;
     }
 
     public Gate gate() {
@@ -315,6 +321,13 @@ public final class DockService {
             case "extract2" -> extract2(work, acquisition, card, next);
             case "validate" -> validate(g, work, acquisition, card, next);
             case "graph" -> {
+                ReviewGate review = this.reviewGate;
+                if (review == null) {
+                    throw new IllegalStateException("the Dock's review gate is not wired yet");   // retried, never passed by
+                }
+                if (review.hold(work, nodeId, acquisition, cardId, acquiredBy)) {
+                    yield true;                                        // held with reason REVIEW: the last approval queues graph again
+                }
                 String validated = dock.stepDetail(cardId, "validate").orElseThrow(() -> new Permanent("the Edition was not validated"));
                 var change = g.graph(card, acquiredBy, validated);
                 var writer = g.writer();
