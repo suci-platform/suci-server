@@ -658,5 +658,11 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **The quiet leakage run** (S13 ruling, S16 ruling 6): judged in S18 on the owner's laptop when it can be left alone. If three attempts end SHARED,
   every undecided probe gets its own line here and the debt moves to "before any bank's own documents or people"; GIN-first search stays built
   and off until every one of its probes is CLEAN.
+- **A number quoted in a sentence carries no concept**, so a document that restates a limit only in prose gets no `ripple.quote` task; only
+  numbers in tables do (S18 ruling 1; the fix is owed in S19).
+- **An Edition acquired with no effective date counts as in force at every earlier moment**; name the date at the Dock (S18 ruling 3; S19
+  decides whether it defaults to the moment of receipt, marked `dateAssumed`).
+- **A reader cannot sponsor an agent without an administrator's role**; the kit grants it for one step and ends it (S18 ruling 5; R4: a
+  grantable `agent.sponsor` permission).
 - **Not yet verified on Windows** (to be found in the first install, docs/WINDOWS.md 5b): pgvector's HNSW through the EDB build; ending an orphaned
   bundled model by its process handle; file replace under Defender; long paths under the lake folder.

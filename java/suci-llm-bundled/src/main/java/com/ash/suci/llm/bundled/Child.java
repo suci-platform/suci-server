@@ -78,7 +78,13 @@ final class Child {
         cleanEnvironment(pb.environment(), libraryDir);
         Process p = pb.start();
         Thread hook = Thread.ofPlatform().unstarted(() -> end(p.toHandle()));
-        Runtime.getRuntime().addShutdownHook(hook);
+        try {
+            Runtime.getRuntime().addShutdownHook(hook);
+        } catch (IllegalStateException shuttingDown) {
+            // S18 review, non-blocking 4: the JVM is already shutting down, so no hook would end this child: end it now
+            end(p.toHandle());
+            throw new IOException("the server is shutting down, so the bundled model's child was ended at once", shuttingDown);
+        }
         String cmd = p.info().command().orElse(launcher.getFirst());
         Files.writeString(pidFile, p.pid() + "\n" + cmd + "\n", StandardCharsets.UTF_8);
         return new Child(p, port, keyFile, pidFile, hook);

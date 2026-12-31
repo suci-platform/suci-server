@@ -178,7 +178,8 @@ public final class PgIdentities implements Identities {
                     String username = a.username();
                     exec(c, "INSERT INTO principals (principal_id, kind, display_name) VALUES (?, 'USER', ?) "
                             + "ON CONFLICT (principal_id) DO UPDATE SET active = TRUE, deactivated_at = NULL", username, a.displayName());
-                    exec(c, "INSERT INTO principal_passwords (principal_id, hash) VALUES (?, ?)", username, hashes.get(i));
+                    // S18 review B1: under the demo mark the first accounts are demo accounts too, so they sign in only while the mark is on
+                    exec(c, "INSERT INTO principal_passwords (principal_id, hash, demo) VALUES (?, ?, ?)", username, hashes.get(i), demo);
                     for (String role : a.roles()) {                          // the whole installation: the empty path contains every node
                         exec(c, "INSERT INTO role_assignments (principal_id, role_id, scope_path, valid_from, granted_by) "
                                 + "VALUES (?, ?, ''::ltree, now(), 'system:seed')", username, role);

@@ -77,17 +77,28 @@ final class PinnedFolder {
         }
     }
 
+    /**
+     * The account this process runs as (S18 review, non-blocking 1): the process's own user, as the operating system names it (a domain
+     * account included), not {@code user.name}, which a launcher may set; the file's owner when that cannot be looked up.
+     */
+    static UserPrincipal currentUser(Path file, AclFileAttributeView view) throws IOException {
+        java.util.Optional<String> user = ProcessHandle.current().info().user();
+        if (user.isPresent()) {
+            try {
+                return file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(user.get());
+            } catch (IOException | UnsupportedOperationException e) {
+                // the file's owner below
+            }
+        }
+        return view.getOwner();
+    }
+
     private static void ownerOnlyAcl(Path file, String posix) throws IOException {
         AclFileAttributeView view = Files.getFileAttributeView(file, AclFileAttributeView.class);
         if (view == null) {
             return;
         }
-        UserPrincipal me;
-        try {
-            me = file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name"));
-        } catch (IOException | UnsupportedOperationException e) {
-            me = view.getOwner();
-        }
+        UserPrincipal me = currentUser(file, view);
         Set<AclEntryPermission> perms = EnumSet.of(AclEntryPermission.READ_DATA, AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.READ_NAMED_ATTRS,
                 AclEntryPermission.READ_ACL, AclEntryPermission.SYNCHRONIZE);
         if (posix.length() > 2 && posix.charAt(2) == 'x') {
@@ -103,7 +114,10 @@ final class PinnedFolder {
         view.setAcl(List.of(b.build()));
     }
 
-    /** Whether only the owner may touch the file, where the store can say (POSIX); true where it cannot. */
+    /**
+     * Whether only the owner may touch the file, where the store can say (POSIX); true where it cannot, so it proves nothing on Windows and
+     * is kept out of any Windows gate (S18 review, non-blocking 3): there the check is {@code icacls}, docs/WINDOWS.md 5b.
+     */
     static boolean ownerOnly(Path file) throws IOException {
         if (!Files.getFileStore(file).supportsFileAttributeView("posix")) {
             return true;

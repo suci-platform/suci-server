@@ -146,6 +146,8 @@ public final class PilotKit {
         String url = in.dbUrl().replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(in.dbUrl(), in.dbUser(), password); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
+            // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search refuses to run otherwise)
+            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
         }
         try {
             Files.createDirectories(home.pilot());
@@ -163,7 +165,7 @@ public final class PilotKit {
 
             ObjectNode m = PilotHome.JSON.createObjectNode();
             m.put("home", dir.toString()).put("createdHome", created).put("adminDbUrl", in.dbUrl()).put("dbUser", in.dbUser())
-                    .put("database", name).put("port", in.port()).put("modelsDir", models.toString());
+                    .put("database", name).put("databasePrefix", in.databasePrefix()).put("port", in.port()).put("modelsDir", models.toString());
             ArrayNode made = m.putArray("made");
             // the server also makes cache, work, run and tmp under its home; nothing else in the home is ever removed
             List.of("pilot", "lake", "keys", "tmp", "cache", "work", "run", "data").forEach(made::add);
@@ -194,7 +196,7 @@ public final class PilotKit {
                 SchemaFile.build(c);
             }
         } catch (IOException | SQLException | RuntimeException e) {
-            drop(in.dbUrl(), in.dbUser(), password, name);
+            drop(in.dbUrl(), in.dbUser(), password, in.databasePrefix(), name);
             PilotHome.deleteTree(home.pilot());
             throw e;
         }
@@ -223,8 +225,10 @@ public final class PilotKit {
         return java.util.HexFormat.of().formatHex(b);
     }
 
-    private static void drop(String adminUrl, String user, String password, String database) throws SQLException {
-        if (!database.matches("[a-z0-9_]+")) {
+    /** Drops only a database the kit made: its prefix as the manifest stores it and 12 hex digits (S18 review, non-blocking 5). */
+    static void drop(String adminUrl, String user, String password, String prefix, String database) throws SQLException {
+        if (prefix == null || prefix.isEmpty() || !prefix.matches("[a-z0-9_]+") || !database.startsWith(prefix)
+                || !database.substring(prefix.length()).matches("[0-9a-f]{12}")) {
             throw new IllegalStateException("the manifest's database name is not one the kit makes.");
         }
         try (Connection c = DriverManager.getConnection(adminUrl, user, password); Statement st = c.createStatement()) {
@@ -404,7 +408,7 @@ public final class PilotKit {
         for (int i = 1; i <= PilotTour.STOPS; i++) {
             PilotTour.Result r = tour.run(i);
             out.println(r.line());
-            failed |= r.outcome() == PilotTour.Outcome.FAIL;
+            failed |= r.outcome() != PilotTour.Outcome.PASS;      // a stop that did not run is not green (S18 review B3)
         }
         return failed ? 1 : 0;
     }
@@ -415,7 +419,7 @@ public final class PilotKit {
         ObjectNode m = home.readManifest();
         String password = home.readSecrets().getProperty("db.catalog.password", "");
         stop(home);
-        drop(m.path("adminDbUrl").asText(), m.path("dbUser").asText(), password, m.path("database").asText());
+        drop(m.path("adminDbUrl").asText(), m.path("dbUser").asText(), password, m.path("databasePrefix").asText(null), m.path("database").asText());
         for (JsonNode made : m.path("made")) {
             String name = made.asText();
             Path p = home.home().resolve(name).normalize();

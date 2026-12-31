@@ -30,6 +30,8 @@ public final class PilotBank {
     public static final String ESCALATION_SHEET = "cn=Rates Escalation Limit Sheet," + MARKET;
     public static final String CREDIT_SHEET = "cn=Credit Desk Limit Sheet," + CREDIT;
 
+    /** The DSAR subject of stop 10: the data steward named in the kit's three limit sheets, two in Market Risk and one in Credit Risk. */
+    public static final String DSAR_SUBJECT = "Dana Quill";
     public static final String SHELF_MARKET = "Market Risk Limits", SHELF_CREDIT = "Counterparty Credit";
     /** The question Priya asks before the policy changes, so that her answer has a notice to receive. */
     public static final String VAR_QUESTION = "What is the Value-at-Risk limit for the Rates portfolio?";
@@ -55,7 +57,8 @@ public final class PilotBank {
             new Person("aisha", "Aisha", List.of(g("curator", RISK), g("curator", FINANCE), g("curator", COMPLIANCE))),
             new Person("daniel", "Daniel", List.of(g("compliance-officer", null))),
             new Person("elena", "Elena", List.of(g("admin", LIBRARY))),
-            new Person("nadia", "Nadia", List.of(g("privacy-officer", null))),
+            // Nadia reads Market Risk, so her DSAR case of stop 10 has places she reads and one (Credit Risk) routed to its owner
+            new Person("nadia", "Nadia", List.of(g("privacy-officer", null), g("reader", MARKET))),
             new Person("karl", "Karl", List.of(g("key-custodian", null))),
             new Person("vera", "Vera", List.of(g("model-validator", null))),
             new Person("victor", "Victor (second model validator)", List.of(g("model-validator", null))),
@@ -103,7 +106,8 @@ public final class PilotBank {
                 ---
                 # %s
 
-                The limit this desk works to, restated from the Market Risk Limits Policy.
+                The limit this desk works to, restated from the Market Risk Limits Policy. Questions about this sheet go to its data
+                steward, Dana Quill.
 
                 | Limit type | Portfolio | Scope | Amount | Currency |
                 |---|---|---|---|---|

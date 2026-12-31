@@ -351,6 +351,9 @@ public final class BundledProvider implements LlmProvider, LlmStatus, AutoClosea
                         false);
             }
             detail.putAll(launch.detail());
+            if (closed) {                                       // S18 review, non-blocking 4: no child is started once the close has come
+                throw new ProviderException(ProviderException.Kind.UNAVAILABLE, "The bundled language model is stopping with the server.");
+            }
             try {
                 started = Child.start(launch.command(), (port, key) -> arguments(model.path(), port, key), settings.keyFile(), settings.pidFile(),
                         settings.logFile(), launch.libraryDir());

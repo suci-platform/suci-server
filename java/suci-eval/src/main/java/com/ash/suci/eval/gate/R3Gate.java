@@ -35,8 +35,14 @@ import java.util.UUID;
  * <p>Foundation (S18 §0) gives the signatures and the plain reading; the gate lane (s18-gate) adds each item's own checks.
  *
  * <pre>
- *   R3Gate --out DIR --repo DIR --evidence DIR [--key-file FILE] [--commit SHA]
+ *   R3Gate --out DIR --repo DIR --evidence DIR --commit SHA [--key-file FILE]
  * </pre>
+ *
+ * <p>Hardened by the S18 review (B4): {@code --commit} is required and must be {@code git rev-parse HEAD} of {@code --repo} on a clean tree;
+ * {@code item-2.json} names, for each leakage verdict file, its SHA-256 and the commit of its run ({@code figures.verdicts.<file>.sha256},
+ * {@code .commit}), and for a SHARED one its {@code attempts} (3) and the LIMITS line of each undecided probe ({@code .limits}), each found in
+ * {@code docs/LIMITS.md}; only the versions with timing probes ({@link #TIMED}) may be SHARED; item 5 needs twelve stops passed on Linux and on
+ * Windows ({@code figures.linux.stops}, {@code .passed}); item 2 is NOT_RUN while the repository holds no leakage v11 or v12.
  *
  * Exit status: 0 every item passed, 1 an item failed or did not run, 2 the report could not be written.
  */
@@ -61,6 +67,13 @@ public final class R3Gate {
     /** The leakage verdict files item 2 needs, each one word. */
     public static final List<String> LEAKAGE_VERDICTS = List.of("leakage-v5.verdict", "leakage-v6.verdict", "leakage-v7.verdict", "leakage-v8.verdict",
             "leakage-v9.verdict", "leakage-v10.verdict", "leakage-v11.verdict", "leakage-v12.verdict");
+
+    /** The leakage versions with timing probes: only their verdicts may be SHARED (S18 review B4). v12 holds v11's timing family. */
+    public static final List<String> TIMED = List.of("leakage-v7.verdict", "leakage-v8.verdict", "leakage-v9.verdict", "leakage-v10.verdict",
+            "leakage-v11.verdict", "leakage-v12.verdict");
+
+    /** The attempts a SHARED verdict needs before it may stand (S18 contract §7: three attempts on three nights). */
+    public static final int SHARED_ATTEMPTS = 3;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -89,15 +102,16 @@ public final class R3Gate {
 
     private int gate(Map<String, String> o) throws Exception {
         Path dir = path(o, "out"), repo = path(o, "repo"), evidence = path(o, "evidence");
-        if (dir == null || repo == null || evidence == null) {
-            throw new IllegalArgumentException("The options --out, --repo and --evidence are required.");
+        if (dir == null || repo == null || evidence == null || o.get("commit") == null || o.get("commit").isBlank()) {
+            throw new IllegalArgumentException("The options --out, --repo, --evidence and --commit are required.");
         }
         refuseBench(evidence);
+        requireHead(repo, o.get("commit"));
         Files.createDirectories(dir);
         Instant started = Instant.now();
         Path schemaFile = repo.resolve("db/suci-schema.sql");
         String schemaSha = Files.isRegularFile(schemaFile) ? Hashes.sha256(Files.readAllBytes(schemaFile)) : null;
-        List<GateChecks.Item> items = items(evidence, o.get("commit"));
+        List<GateChecks.Item> items = items(evidence, o.get("commit"), repo);
         boolean passed = items.stream().allMatch(GateChecks.Item::passed);
         Map<String, Object> body = body(items, passed, o, schemaSha, started, inputs(evidence));
         String canonical = Hashes.canonical(body);
@@ -116,14 +130,58 @@ public final class R3Gate {
         return passed ? 0 : 1;
     }
 
-    /** The eight items judged from the evidence folder; {@code commit}, when given, is the one every item must name. */
-    static List<GateChecks.Item> items(Path evidence, String commit) throws IOException {
+    /**
+     * The commit must be the repository's HEAD on a clean tree (S18 review B4): evidence for a tag is evidence for the code as checked out.
+     */
+    static void requireHead(Path repo, String commit) throws IOException, InterruptedException {
+        String head = git(repo, "rev-parse", "HEAD").strip();
+        if (!head.equals(commit.strip())) {
+            throw new IllegalStateException("The commit " + commit + " is not the repository's HEAD (" + head + "), so the gate does not judge it.");
+        }
+        if (!git(repo, "status", "--porcelain").isBlank()) {
+            throw new IllegalStateException("The repository has changes that are not committed, so the gate does not judge it.");
+        }
+    }
+
+    private static String git(Path repo, String... args) throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>(List.of("git", "-C", repo.toString()));
+        cmd.addAll(List.of(args));
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String text = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (p.waitFor() != 0) {
+            throw new IllegalStateException("The repository " + repo + " could not be read with git.");
+        }
+        return text;
+    }
+
+    /** The eight items judged from the evidence folder; {@code commit} is the one every item must name; {@code repo} holds docs/LIMITS.md. */
+    static List<GateChecks.Item> items(Path evidence, String commit, Path repo) throws IOException {
         refuseBench(evidence);
         List<GateChecks.Item> items = new ArrayList<>();
         for (int n = 1; n <= ITEMS.size(); n++) {
-            items.add(n == 2 ? leakage(evidence, commit) : item(evidence, n, commit));
+            items.add(n == 2 ? leakage(evidence, commit, repo) : n == 5 ? pilot(evidence, commit) : item(evidence, n, commit));
         }
         return items;
+    }
+
+    /** Item 5: twelve stops, every one PASS, on Linux and on Windows (S18 review B4). */
+    static GateChecks.Item pilot(Path evidence, String commit) throws IOException {
+        GateChecks.Item base = item(evidence, 5, commit);
+        if (base.status().equals("NOT_RUN")) {
+            return base;
+        }
+        GateChecks.Builder b = new GateChecks.Builder(5, ITEMS.get(4));
+        base.figures().forEach(b::put);
+        base.failures().forEach(b::fail);
+        JsonNode figures = GateChecks.read(evidence.resolve("item-5.json")).path("figures");
+        for (String os : List.of("linux", "windows")) {
+            JsonNode f = figures.path(os);
+            if (f.path("stops").asInt(-1) != 12 || f.path("passed").asInt(-1) != 12) {
+                b.fail("The tour on " + os + " did not pass all twelve stops (stops " + f.path("stops").asText("none") + ", passed "
+                        + f.path("passed").asText("none") + ").");
+            }
+        }
+        return b.done();
     }
 
     /** One item read from {@code item-<n>.json}: NOT_RUN when absent, FAIL when it says so or names another commit, else PASS. */
@@ -148,11 +206,18 @@ public final class R3Gate {
     }
 
     /** Item 2: its own file, and the one-word verdict of every leakage version beside it; v7's timing may be SHARED under ruling 4 of S18. */
-    static GateChecks.Item leakage(Path evidence, String commit) throws IOException {
+    static GateChecks.Item leakage(Path evidence, String commit, Path repo) throws IOException {
         GateChecks.Item base = item(evidence, 2, commit);
         if (base.status().equals("NOT_RUN")) {
             return base;
         }
+        Path bin = repo.resolve("java/suci-eval/bin");
+        if (!Files.isRegularFile(bin.resolve("leakage-v11.sh")) || !Files.isRegularFile(bin.resolve("leakage-v12.sh"))) {
+            return new GateChecks.Builder(2, ITEMS.get(1)).notRun("Leakage v11 and v12 are not in this repository yet, so the item cannot run.");
+        }
+        JsonNode stated = GateChecks.read(evidence.resolve("item-2.json")).path("figures").path("verdicts");
+        Path limitsFile = repo.resolve("docs/LIMITS.md");
+        String limits = Files.isRegularFile(limitsFile) ? Files.readString(limitsFile, StandardCharsets.UTF_8) : "";
         GateChecks.Builder b = new GateChecks.Builder(2, ITEMS.get(1));
         base.figures().forEach(b::put);
         base.failures().forEach(b::fail);
@@ -164,9 +229,32 @@ public final class R3Gate {
                 missing.add(v);
                 continue;
             }
-            String word = Files.readString(f, StandardCharsets.UTF_8).strip().toUpperCase(Locale.ROOT);
+            byte[] bytes = Files.readAllBytes(f);
+            String word = new String(bytes, StandardCharsets.UTF_8).strip().toUpperCase(Locale.ROOT);
             verdicts.put(v, word);
-            if (!word.equals("PASS") && !word.equals("SHARED")) {
+            JsonNode s = stated.path(v);
+            if (!Hashes.sha256(bytes).equals(s.path("sha256").asText(""))) {
+                b.fail(v + " is not the file item-2.json names by its SHA-256.");
+            }
+            if (!s.path("commit").asText("").equals(commit)) {
+                b.fail(v + " was written by a run on commit " + s.path("commit").asText("(none named)") + ", not on " + commit + ".");
+            }
+            if (word.equals("SHARED")) {
+                if (!TIMED.contains(v)) {
+                    b.fail(v + " says SHARED, and that version has no timing probe that could refuse to judge.");
+                }
+                if (s.path("attempts").asInt(0) != SHARED_ATTEMPTS) {
+                    b.fail(v + " is SHARED after " + s.path("attempts").asInt(0) + " attempts, not " + SHARED_ATTEMPTS + ".");
+                }
+                if (s.path("limits").isEmpty()) {
+                    b.fail(v + " is SHARED and item-2.json names no LIMITS line for its undecided probes.");
+                }
+                for (JsonNode tag : s.path("limits")) {
+                    if (!limits.contains(tag.asText())) {
+                        b.fail(v + " names the LIMITS line " + tag.asText() + ", and docs/LIMITS.md does not hold it.");
+                    }
+                }
+            } else if (!word.equals("PASS")) {
                 b.fail(v + " says " + word + ".");
             }
         }

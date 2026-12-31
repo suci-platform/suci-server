@@ -439,6 +439,10 @@ HTTP and writes `report.json`, `report.md` and `report.sig.json`; `bin/suci-eval
 | `suci.exam.poll-seconds` | `5` | How often a node looks for queued runs |
 | `suci.exam.prepare-minutes` | `15` | How long acquiring the corpus into the exam Library may take |
 
+The exam Library's root node is made by the server when a run is queued, for every exam kind (S18), so the Library a signed report is read
+through exists before the first report. **Who reads reports is the bank's own maker-checker decision:** a read on the exam Library, granted
+and approved as any other; the pilot kit gives it to its model validator.
+
 ## Shelves: background work (Sprint 13)
 A dynamic or hybrid Shelf's rule is built by a backfill (`shelf.backfill` work, at most two at once in the installation, one per node) and
 then switched on in one step; new Editions are matched after publication by the matcher, which one node runs at a time under the

@@ -3,7 +3,6 @@ package com.ash.suci.app.pilot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.ash.suci.core.config.SuciConfig;
 import com.ash.suci.eval.pilot.PilotBank;
@@ -74,6 +73,8 @@ class PilotTourServerTest {
         name = "suci_s18kit_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
+            // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search of stop 10 refuses otherwise)
+            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
         }
         url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
@@ -198,10 +199,6 @@ class PilotTourServerTest {
     void stop(int stop) {
         PilotTour.Result r = tour.run(stop);
         System.out.println(r.line());
-        boolean restsOnS17 = List.of(3, 6, 8, 9, 10).contains(stop);
-        if (restsOnS17) {
-            assumeTrue(r.outcome() != PilotTour.Outcome.NOT_ON_THIS_SERVER, "S17 merge: " + r.sentence());
-        }
         assertEquals(PilotTour.Outcome.PASS, r.outcome(), r.line());
     }
 
@@ -223,6 +220,16 @@ class PilotTourServerTest {
             assertFalse(count("SELECT count(*) FROM audit_log WHERE coalesce(detail::text, '') || coalesce(target, '') LIKE '%"
                     + password + "%'") > 0, "a password is in the audit log");
         }
+    }
+
+    /** S18 review ruling 2: with the test ontology 0.2.0 bound, the gate holds FX Desk Limits and no other document. */
+    @Test
+    @Order(3)
+    void theOntologyHoldsFxDeskLimitsAndNoOtherDocument() throws Exception {
+        assertEquals(1, count("SELECT count(DISTINCT h.card_id) FROM hold_shelf h WHERE h.reason <> 'REVIEW'"), "one document held by the ontology");
+        assertEquals(1, count("SELECT count(*) FROM hold_shelf h JOIN catalog_cards cc ON cc.card_id = h.card_id JOIN library_nodes n "
+                + "ON n.node_id = cc.volume_node_id WHERE h.reason = 'SHACL' AND h.resolved_at IS NULL "
+                + "AND n.call_number = 'cn=FX Desk Limits,ou=Market Risk,ou=Risk,o=Bank of Example'"), "FX Desk Limits is held by the SHACL gate");
     }
 
     long count(String sql) throws Exception {

@@ -62,6 +62,16 @@ public class ExamLibrary {
         return new PgDirectory(ds).find(settings.library()).map(n -> n.id());
     }
 
+    /**
+     * Makes the exam Library's root node where missing and returns its id: called when a run is queued, for every exam kind, so the Library a
+     * signed report is read through exists before the first report does (S18 review ruling 4).
+     */
+    public UUID ensureRoot() {
+        PgDirectory dir = new PgDirectory(ds);
+        node(dir, settings.library(), NodeType.LIBRARY);
+        return dir.find(settings.library()).map(n -> n.id()).orElseThrow();
+    }
+
     /** Whether {@code who} reads the whole exam Library now: READ over its root and no denial anywhere in it. */
     public boolean readsWhole(String who) {
         SubtreeScope s = authority.scopeNow(authority.read(), who, Permission.READ);

@@ -44,6 +44,9 @@ public class IdentitySeed {
                             + "Fix: change its password or disable it, then start under production");
                 }
             }
+            if (!identities.demoUsernames().isEmpty()) {       // S18 review B1: demo sign-ins on this database
+                refusals.add("this database holds demo sign-ins, and production never runs demo data. Fix: use a fresh database");
+            }
             if (oidc.enabled() && !oidc.requireMfa()) {
                 refusals.add("sign-in with the provider does not require multi-factor sign-in (suci.auth.oidc.require-mfa=false). Fix: remove it");
             }

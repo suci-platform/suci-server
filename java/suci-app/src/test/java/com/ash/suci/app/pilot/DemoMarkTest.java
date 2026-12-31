@@ -48,7 +48,7 @@ class DemoMarkTest {
     void withoutTheMarkThePilotDoorsAnswerNotFound() {
         PilotController c = new PilotController(new DemoMark(new MockEnvironment()), null, null, null, null);
         Principal admin = new Principal("suci-dev-admin", List.of());
-        SuciException e = assertThrows(SuciException.class, () -> c.demoPassword("priya", admin));
+        SuciException e = assertThrows(SuciException.class, () -> c.demoPassword("priya", admin, null));
         assertEquals(404, e.errorCode().httpStatus());
         assertThrows(SuciException.class, () -> c.demoPeople(new Principal("console", List.of("service"))));
     }

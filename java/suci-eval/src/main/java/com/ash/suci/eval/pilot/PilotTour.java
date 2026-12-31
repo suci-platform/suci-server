@@ -191,8 +191,17 @@ public final class PilotTour {
         quoteTask("aisha", PilotBank.ESCALATION_SHEET);
         signIn("priya");
         requireAnswers("the two owners have their tasks, but Priya has no earlier answer to be told about.");
-        until("Priya's notice", () -> http.get("priya", "/api/v1/notices").need("the notices").path("items").size() > 0 ? Boolean.TRUE : null);
-        return "Marc and Aisha each have a task for a limit sheet restating EUR 12m; Priya has a notice on her earlier answer";
+        String seeded = state("priya-answer");
+        until("Priya's notice", () -> {
+            for (JsonNode n : http.get("priya", "/api/v1/notices").need("the notices").path("items")) {
+                // the notice is on the answer the seed asked for her, not on any answer (S18 review, non-blocking 6)
+                if (n.path("answerId").asText().equals(seeded)) {
+                    return Boolean.TRUE;
+                }
+            }
+            return null;
+        });
+        return "Marc and Aisha each have a task for a limit sheet whose table restates EUR 12m; Priya has a notice on her earlier answer";
     }
 
     private String wall() {
@@ -200,8 +209,10 @@ public final class PilotTour {
         signIn("elena");
         signIn("priya");
         String answer = currentAnswer();
+        List<String> quotes = answer == null ? List.of() : quotes(http.get("priya", "/api/v1/reading-rooms/answers/" + answer).need("her answer"));
+        check(answer == null || !quotes.isEmpty(), "her answer before the wall quotes nothing, so the wall's effect on it cannot be seen");
         JsonNode wall = http.post("elena", "/api/v1/walls",
-                Map.of("code", "TOUR-" + stamp(), "nodes", List.of(PilotBank.MARKET), "reason", "The tour's wall.")).need("opening the wall");
+                Map.of("code", "TOUR-" + stamp().toUpperCase(java.util.Locale.ROOT), "nodes", List.of(PilotBank.MARKET), "reason", "The tour's wall.")).need("opening the wall");
         String id = wall.path("wallId").asText();
         try {
             check(!volumes(search("priya", "Rates VaR limit", null)).contains(PilotBank.MRLP), "search still shows Priya the walled policy");
@@ -210,8 +221,9 @@ public final class PilotTour {
             String shelf = shelf("priya", PilotBank.SHELF_MARKET);
             check(!http.get("priya", "/api/v1/shelves/" + shelf + "/members").text().contains(PilotBank.MRLP), "her Shelf still shows the policy");
             if (answer != null) {
-                check(!http.get("priya", "/api/v1/reading-rooms/answers/" + answer).text().contains("12,000,000"),
-                        "her old answer still shows the walled words");
+                // the old answer is the missing one, or it shows none of the words it quoted (S18 review, non-blocking 6)
+                PilotClient.Reply old = http.get("priya", "/api/v1/reading-rooms/answers/" + answer);
+                check(old.status() == 404 || quotes.stream().noneMatch(q -> old.text().contains(q)), "her old answer still shows the walled words");
             }
         } finally {
             signIn(PilotBank.APPROVER);
@@ -247,7 +259,12 @@ public final class PilotTour {
         JsonNode asked = http.post("elena", "/api/v1/break-glass",
                 Map.of("node", PilotBank.MRLP, "reason", "The tour: an incident needs the limit.", "mode", "APPROVED")).need("asking to break glass");
         http.post(PilotBank.APPROVER, "/api/v1/admin/changes/" + asked.path("changeId").asText() + "/approve", null).need("Daniel's second");
-        http.get("elena", path).need("reading under break-glass");
+        String card = null;
+        for (JsonNode e : http.get("elena", path).need("reading under break-glass")) {
+            card = e.path("cardId").asText();
+        }
+        check(card != null, "the policy shows no Edition under the grant");
+        content("elena", card);                     // the text itself: the read a reviewer must see
         String grant = null;
         for (JsonNode g : http.get("elena", "/api/v1/break-glass/mine").need("her grants").path("items")) {
             if (g.path("closedBy").isNull()) {
@@ -284,7 +301,7 @@ public final class PilotTour {
         String acquisition = up.path("acquisition").path("acquisitionId").asText();
         until("the Dock", () -> http.get("aisha", "/api/v1/acquisitions/" + acquisition).need("the note").path("state").asText().equals("RUNNING")
                 ? null : Boolean.TRUE);
-        JsonNode matter = http.post("daniel", "/api/v1/holds", Map.of("code", "TOUR-" + stamp, "title", "The tour's matter",
+        JsonNode matter = http.post("daniel", "/api/v1/holds", Map.of("code", "TOUR-" + stamp.toUpperCase(java.util.Locale.ROOT), "title", "The tour's matter",
                 "scopes", List.of(Map.of("kind", "CARD", "card", card)), "custodians", List.of())).need("placing the hold");
         Map<String, Object> erase = Map.of("basis", "ORDER", "cards", List.of(card));
         PilotClient.Reply refused = http.post("nadia", "/api/v1/erasures", erase);
@@ -305,7 +322,7 @@ public final class PilotTour {
         requireS17("priya", "Nadia's DSAR case " + S17);
         signIn("nadia");
         signIn(PilotBank.APPROVER);
-        JsonNode made = http.post("nadia", "/api/v1/dsar/cases", Map.of("names", List.of("Head of Market Risk"), "reason", "The tour."))
+        JsonNode made = http.post("nadia", "/api/v1/dsar/cases", Map.of("names", List.of(PilotBank.DSAR_SUBJECT), "reason", "The tour."))
                 .need("opening the case");
         String id = made.path("caseId").asText();
         http.get(PilotBank.APPROVER, "/api/v1/dsar/cases/" + id + "/subject").need("reading the subject");
@@ -314,8 +331,21 @@ public final class PilotTour {
             JsonNode h = http.get("nadia", "/api/v1/dsar/cases/" + id + "/hits").need("the hits").path("hits");
             return h.size() > 0 ? h : null;
         });
+        // three places, two she may read, the third routed to its owner as a review (S18 review, non-blocking 6)
+        Set<String> places = new java.util.TreeSet<>(), readable = new java.util.TreeSet<>(), routed = new java.util.TreeSet<>();
+        for (JsonNode h : hits) {
+            String place = h.path("callNumber").asText() + "@" + h.path("edition").asText();
+            places.add(place);
+            if (h.path("readable").asBoolean()) {
+                readable.add(place);
+            } else if (!h.path("review").isMissingNode() && !h.path("review").isNull()) {
+                routed.add(place);
+            }
+        }
         http.post("nadia", "/api/v1/dsar/cases/" + id + "/close", null).need("closing the case");
-        return "Nadia's case finds " + hits.size() + " places, each named without its words unless she may read them";
+        check(places.size() == 3 && readable.size() == 2 && routed.size() == 1 && !readable.containsAll(routed),
+                "the case does not show three places, two readable and one routed to its owner: " + hits);
+        return "Nadia's case finds three places, reads two and routes the third to its owner, named without its words";
     }
 
     private String cardsAndReports() throws IOException {
@@ -358,6 +388,11 @@ public final class PilotTour {
         PilotClient.Reply room = http.post(agent, "/api/v1/reading-rooms/" + shelf + "/ask",
                 Map.of("question", PilotBank.VAR_QUESTION, "askKey", "tour-" + stamp()));
         check(room.status() == 404, "the agent was let into the Reading Room: " + room.status());
+        signIn(PilotBank.ADMIN);
+        for (JsonNode a : http.get(PilotBank.ADMIN, "/api/v1/admin/people/priya").need("Priya's roles").path("roles")) {
+            // the administrator's role the kit gave her to sponsor the agent has ended (S18 review ruling 5)
+            check(!(a.path("role").asText().equals("admin") && a.path("validTo").isNull()), "Priya still holds an administrator's role");
+        }
         return "Priya's agent finds what she finds less what it may not read, and is not let into the Reading Room";
     }
 
@@ -403,6 +438,19 @@ public final class PilotTour {
         String card = state("card:market-risk/market-risk-limits-policy/@5.md");
         check(card != null, "the new limits policy was never published: run seed");
         return card;
+    }
+
+    /** Every quote of an answer's sentences. */
+    private static List<String> quotes(JsonNode answer) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode sentence : answer.path("sentences")) {
+            for (JsonNode c : sentence.path("cites")) {
+                if (!c.path("quote").asText().isBlank()) {
+                    out.add(c.path("quote").asText());
+                }
+            }
+        }
+        return out;
     }
 
     private String currentAnswer() {

@@ -113,7 +113,7 @@ public class ExamsController {
             }
             cardSha = c[1];
         }
-        UUID run = runs.queue(exam.id(), exam.version(), exam.kind().name(), exam.sha256(), corpus.sha256(), library.nodeId().orElse(null), card, cardSha, who);
+        UUID run = runs.queue(exam.id(), exam.version(), exam.kind().name(), exam.sha256(), corpus.sha256(), library.ensureRoot(), card, cardSha, who);
         audit.record(who, RUN, exam.id() + " " + run, "ALLOWED", false);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("runId", run);

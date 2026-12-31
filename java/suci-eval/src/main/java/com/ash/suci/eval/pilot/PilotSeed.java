@@ -52,6 +52,9 @@ public final class PilotSeed {
         this.say = say;
     }
 
+    /** The one test document made to fail the ontology (a limit scope of DESK), which the gate must hold. */
+    public static final String FX_DESK = "market-risk/fx-desk-limits/@1.md";
+
     /** Seeds what is not seeded yet; returns what is owed, one sentence each. */
     public List<String> run() throws IOException {
         state = Files.isRegularFile(home.state()) ? (ObjectNode) PilotHome.JSON.readTree(home.state().toFile()) : PilotHome.JSON.createObjectNode();
@@ -157,22 +160,35 @@ public final class PilotSeed {
     }
 
     /**
-     * The test ontology is published but not bound: its shapes are closed and refuse the test bank's own front matter (call_number, edition,
-     * note), so binding it would hold every Edition, the good ones with the bad.
+     * The test ontology (suci-testdata 0.2.0) and its ERM module, published and bound at the bank's Library through maker-checker (S18 review
+     * ruling 2): its Document takes the test documents' own front matter (call_number, edition, note, change_note), so the gate holds only
+     * the document made to fail, FX Desk Limits (a limit scope of DESK, which the ontology does not allow). The ERM module declares the Risk
+     * Appetite Statement's class, so both are bound. Bound before the documents are acquired, so the Dock's gate judges every one of them.
      */
     private void ontology() {
-        owed.add("The test ontology is published but not bound, since its closed shapes refuse the test documents' own front matter; "
-                + "FX Desk Limits is therefore not held.");
         owed.add("The jurisdiction packs are skeletons with no content, so none is loaded.");
-        once("ontology", () -> {
-            byte[] bundle;
-            try (InputStream in = PilotSeed.class.getResourceAsStream("/pilot/suci-test-bundle.json")) {
-                bundle = in.readAllBytes();
-            } catch (IOException e) {
-                throw new IllegalStateException("the pilot's ontology is not packaged", e);
-            }
-            http.upload(ADMIN, "/api/v1/ontologies", "application/json", bundle, Map.of()).need("publishing the ontology");
-        });
+        for (String name : List.of("suci-test-bundle.json", "suci-test-erm-bundle.json")) {
+            once("ontology:" + name, () -> {
+                byte[] bundle;
+                try (InputStream in = PilotSeed.class.getResourceAsStream("/pilot/" + name)) {
+                    bundle = in.readAllBytes();
+                } catch (IOException | NullPointerException e) {
+                    throw new IllegalStateException("the pilot's ontology is not packaged", e);
+                }
+                JsonNode b;
+                try {
+                    b = PilotHome.JSON.readTree(bundle);
+                } catch (IOException e) {
+                    throw new IllegalStateException("the pilot's ontology cannot be read", e);
+                }
+                PilotClient.Reply published = http.upload(ADMIN, "/api/v1/ontologies", "application/json", bundle, Map.of());
+                if (published.status() != 409) {
+                    published.need("publishing the ontology");
+                }
+                apply(http.put(ADMIN, "/api/v1/stacks/ontologies", Map.of("at", PilotBank.LIBRARY, "ontologyIri", b.path("ontologyIri").asText(),
+                        "versionIri", b.path("versionIri").asText())), "binding the ontology");
+            });
+        }
     }
 
     // --------------------------------------------------------------------------------------------------------------------------- people
@@ -283,7 +299,9 @@ public final class PilotSeed {
         }
         if (last[0].equals("HELD")) {
             say.accept("  held by the Dock's gate: " + d.volume());
-            owed.add(d.volume() + " is held by the Dock's gate.");
+            if (!d.key().equals(FX_DESK)) {                 // FX Desk Limits is made to fail the ontology: its hold is the story, not a debt
+                owed.add(d.volume() + " is held by the Dock's gate.");
+            }
         }
         record("card:" + d.key(), up.path("cardId").asText());
         record("doc:" + d.key(), last[0]);
@@ -369,8 +387,8 @@ public final class PilotSeed {
                 approve("victor", r.need("proposing the model card").path("changeId").asText(), "the model card");
             }
         }
-        // a signed report opens only to someone who reads the whole exam Library, so that node is made and the validator given it
-        node(null, "o=Library Exam", "LIBRARY", "Library Exam");
+        // a signed report opens only to someone who reads the whole exam Library; the server made that node when the run was queued
+        // (S18 review ruling 4); who reads reports is the bank's own maker-checker decision, and the kit gives it to the validator
         grant("vera", "reader", "o=Library Exam");
         return true;
     }
@@ -424,14 +442,17 @@ public final class PilotSeed {
 
     /** Priya's question before the policy changes: her answer is the one that later receives the notice. */
     private void ask() {
-        once("priya-answer", () -> {
-            String shelf = shelfId(http, "priya", PilotBank.SHELF_MARKET);
-            JsonNode a = http.post("priya", "/api/v1/reading-rooms/" + shelf + "/ask",
-                    Map.of("question", PilotBank.VAR_QUESTION, "askKey", "pilot-seed-var")).need("Priya's first question");
-            if (!a.path("result").asText().equals("ANSWERED")) {
-                owed.add("Priya's first question was not answered (" + a.path("result").asText() + "), so no notice can reach her.");
-            }
-        });
+        if (done("priya-answer")) {
+            return;
+        }
+        String shelf = shelfId(http, "priya", PilotBank.SHELF_MARKET);
+        JsonNode a = http.post("priya", "/api/v1/reading-rooms/" + shelf + "/ask",
+                Map.of("question", PilotBank.VAR_QUESTION, "askKey", "pilot-seed-var")).need("Priya's first question");
+        if (!a.path("result").asText().equals("ANSWERED")) {
+            owed.add("Priya's first question was not answered (" + a.path("result").asText() + "), so no notice can reach her.");
+        }
+        // the answer's id, so stop 5 asserts the notice reaches this answer and no other (S18 review, non-blocking 6)
+        record("priya-answer", a.path("answerId").asText("done"));
     }
 
     // ------------------------------------------------------------------------------------------------------------------- the new policy
@@ -497,18 +518,29 @@ public final class PilotSeed {
     private void agent() {
         if (!done("agent")) {
             if (!http.get(ADMIN, "/api/v1/admin/people/" + PilotBank.AGENT).ok()) {
+                // a reader cannot sponsor an agent without an administrator's role (LIMITS): the kit grants it for this one step and
+                // always ends it, whatever the step does (S18 review ruling 5)
                 grant("priya", "admin", PilotBank.LIBRARY);
-                http.post("priya", "/api/v1/admin/people",
-                        Map.of("id", PilotBank.AGENT, "kind", "AGENT", "name", "Priya's assistant", "library", PilotBank.LIBRARY))
-                        .need("adding Priya's agent");
+                try {
+                    http.post("priya", "/api/v1/admin/people",
+                            Map.of("id", PilotBank.AGENT, "kind", "AGENT", "name", "Priya's assistant", "library", PilotBank.LIBRARY))
+                            .need("adding Priya's agent");
+                } finally {
+                    endAdmin();
+                }
             }
             record("agent", "done");
         }
+        endAdmin();
+        grant(PilotBank.AGENT, "reader", PilotBank.MARKET);
+    }
+
+    /** Ends Priya's one-step administrator role, if she holds it. */
+    private void endAdmin() {
         String admin = held("priya", "admin", PilotBank.LIBRARY);
         if (admin != null) {
             http.post(ADMIN, "/api/v1/admin/roles/assignments/" + admin + "/end", null).need("ending Priya's administrator role");
         }
-        grant(PilotBank.AGENT, "reader", PilotBank.MARKET);
     }
 
     // ---------------------------------------------------------------------------------------------------------------------- S17 items

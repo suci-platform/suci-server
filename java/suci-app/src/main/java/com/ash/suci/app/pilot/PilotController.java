@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -53,11 +54,17 @@ public class PilotController {
 
     /** Only an administrator over the whole installation, only for an active person, only under the demo mark. */
     @PostMapping("/api/v1/admin/people/{id}/demo-password")
-    public ResponseEntity<Map<String, Object>> demoPassword(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p) {
+    public ResponseEntity<Map<String, Object>> demoPassword(@PathVariable("id") String id, @RequestAttribute(Principal.ATTRIBUTE) Principal p,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         requireDemo();
         String who = entitlements.requireUser(p);
         if (!authority.holds(who, "role.assign", null)) {
+            audit.record(who, "principal.demo-password", id, "DENIED", false);          // S18 review, non-blocking 12
             throw new SuciException(ErrorCode.FORBIDDEN, "this needs role.assign over the installation");
+        }
+        if (idempotencyKey != null) {
+            // S18 review B2: a stored reply would keep the password in clear and replay it, so the door takes no key at all
+            throw new SuciException(ErrorCode.BAD_REQUEST, "a demo password is made once and never kept, so this request takes no Idempotency-Key");
         }
         String password = password();
         try {

@@ -118,4 +118,27 @@ class FirstApproverSeedTest {
         assertEquals(java.util.List.of(), new PgIdentities(ds).seededUsernames());
         assertFalse(new PgIdentities(ds).signsInWith("suci-dev-admin", "suci-dev-admin123"), "production never creates the development accounts");
     }
+
+    /** S18 review B1: under the demo mark the first two accounts are demo accounts, signing in only while the mark is on. */
+    @Test
+    void underTheDemoMarkTheFirstAccountsAreDemoAccounts() {
+        MockEnvironment demo = new MockEnvironment().withProperty("suci.demo", "true").withProperty("suci.identity.seed-password", "first-admin-long-pass")
+                .withProperty("suci.identity.seed-approver-password", "first-approver-long-pass");
+        new IdentitySeed(demo, new PgIdentities(ds, true), config(), new PgAccessControl(ds), OidcSettings.from(demo));
+        assertEquals(java.util.List.of("suci-dev-admin", "suci-dev-approver"), new PgIdentities(ds, true).demoUsernames());
+        assertTrue(new PgIdentities(ds, true).verify("suci-dev-admin", "first-admin-long-pass").isPresent(), "under the mark it signs in");
+        assertFalse(new PgIdentities(ds, false).verify("suci-dev-admin", "first-admin-long-pass").isPresent(), "without the mark it does not");
+        assertFalse(new PgIdentities(ds, false).verify("suci-dev-approver", "first-approver-long-pass").isPresent(), "nor the approver");
+    }
+
+    /** S18 review B1: production never starts on a database holding demo sign-ins. */
+    @Test
+    void productionRefusesADatabaseThatHoldsDemoSignIns() {
+        MockEnvironment demo = new MockEnvironment().withProperty("suci.demo", "true").withProperty("suci.identity.seed-password", "first-admin-long-pass")
+                .withProperty("suci.identity.seed-approver-password", "first-approver-long-pass");
+        new IdentitySeed(demo, new PgIdentities(ds, true), config(), new PgAccessControl(ds), OidcSettings.from(demo));
+        var e = assertThrows(IllegalStateException.class, () -> start(new MockEnvironment().withProperty("suci.profile", "production")));
+        assertTrue(e.getMessage().contains("this database holds demo sign-ins, and production never runs demo data. Fix: use a fresh database"),
+                e.getMessage());
+    }
 }

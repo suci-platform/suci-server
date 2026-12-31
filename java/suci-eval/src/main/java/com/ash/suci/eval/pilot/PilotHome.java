@@ -160,10 +160,23 @@ public final class PilotHome {
             if (view == null) {
                 return;
             }
-            UserPrincipal me = file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name"));
+            UserPrincipal me = currentUser(file, view);
             view.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(me)
                     .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
         }
+    }
+
+    /** The account this process runs as, not {@code user.name}; the file's owner when it cannot be looked up (S18 review, non-blocking 1). */
+    static UserPrincipal currentUser(Path file, AclFileAttributeView view) throws IOException {
+        java.util.Optional<String> user = ProcessHandle.current().info().user();
+        if (user.isPresent()) {
+            try {
+                return file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(user.get());
+            } catch (IOException | UnsupportedOperationException e) {
+                // the file's owner below
+            }
+        }
+        return view.getOwner();
     }
 
     /** Deletes a file or folder; lake files are read-only, so each is made writable first. Links are removed, never followed. */

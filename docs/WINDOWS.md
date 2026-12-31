@@ -109,6 +109,8 @@ environment.
   (`<home>\cache\runtime`) and the child's log (`<home>\logs\llm-bundled.log`) get an ACL naming only the account that runs the server,
   inherited by what is made inside; on Linux they are `rwx------` and `rw-------`. A runtime folder holding a file its `runtime.json` does not
   list is refused with one sentence, whoever unpacked it.
+  The ACL names the account the server runs as (the process's own user, not `user.name`). It does not yet stop a later inherited entry from
+  being added to it: **an installation made before S18 deletes `run\` and `cache\runtime` once**, and the server makes both again owner-only.
 - **Shutdown (item 19).** A stop never waits more than 10 s for a bundled model that is still loading: the server ends `llama-server.exe` by its
   process handle and stops.
 - Tests that check POSIX modes do so only where the file store has them; the timing suites' gate mode (the quiet leakage run) refuses to run
@@ -129,6 +131,9 @@ environment.
 - Ending a bundled model left by a killed server, by its process handle (`run\llm-bundled-<node>.pid`).
 - File replace under Defender with the exclusions of section 2.
 - Long paths under the lake folder.
+- That `run\`, `cache\runtime`, the key and the child's log carry only the server's account: `icacls <folder>` lists one entry and no
+  `(I)` inherited one. The tests' owner-only check (`PinnedFolder.ownerOnly`) is true wherever the store has no POSIX modes, so it proves
+  nothing on Windows and is no part of any Windows gate; this `icacls` check is.
 
 Each finding of the owner's Windows test is fixed in the code or written here as a difference.
 

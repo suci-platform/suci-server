@@ -192,5 +192,26 @@ class PilotDemoServerTest {
         mvc.perform(post("/api/v1/admin/people/nobody/demo-password").header("Authorization", token(ProductionProfile.BUILT_IN_ADMIN)))
                 .andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/auth/demo-people").header("Authorization", token("priya"))).andExpect(status().isForbidden());
+        // the refusal of someone without role.assign is audited DENIED (S18 review, non-blocking 12)
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM audit_log WHERE action = 'principal.demo-password' AND principal_id = 'priya' "
+                     + "AND target = 'gone' AND outcome = 'DENIED'")) {
+            rs.next();
+            assertEquals(1, rs.getInt(1));
+        }
+    }
+
+    /** S18 review B2: the door takes no Idempotency-Key, so no stored reply ever holds a password in clear. */
+    @Test
+    void theDemoPasswordDoorTakesNoIdempotencyKeyAndNoReplyIsKept() throws Exception {
+        String body = mvc.perform(post("/api/v1/admin/people/marc/demo-password").header("Authorization", token(ProductionProfile.BUILT_IN_ADMIN))
+                .header("Idempotency-Key", "demo-password-once")).andExpect(status().isBadRequest()).andReturn().getResponse().getContentAsString();
+        assertTrue(body.contains("a demo password is made once and never kept, so this request takes no Idempotency-Key"), body);
+        assertFalse(body.contains("\"password\""), body);
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM idempotency_keys WHERE row_to_json(idempotency_keys)::text ILIKE '%\"password\"%'")) {
+            rs.next();
+            assertEquals(0, rs.getInt(1), "no stored reply holds a password");
+        }
     }
 }
