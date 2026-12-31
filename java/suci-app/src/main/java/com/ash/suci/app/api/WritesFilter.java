@@ -48,6 +48,8 @@ public class WritesFilter extends OncePerRequestFilter {
     public static final String MIN_POSITION = "Suci-Min-Position";
     private static final Set<String> WRITES = Set.of("POST", "PUT", "PATCH", "DELETE");
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** Writes whose Idempotency-Key is matched on the path alone, never the body ({@link #hash}). */
+    static final Set<String> PATH_ONLY = Set.of("POST /api/v1/dsar/cases");
 
     private final PgIdempotency store;
     private final long editionMaxBytes;
@@ -193,12 +195,18 @@ public class WritesFilter extends OncePerRequestFilter {
         res.getOutputStream().write(JSON.writeValueAsBytes(p));
     }
 
-    private static String hash(Buffered req) {
+    /**
+     * What a key is matched on: the method, path, query and content type, and the body, except for a write whose body names a person (a DSAR
+     * case's names and identifiers, leakage v11 ruling 5), matched on the path alone so that no hash of the names is kept for a day.
+     */
+    static String hash(Buffered req) {
         try {
             MessageDigest d = MessageDigest.getInstance("SHA-256");
             d.update((req.getMethod() + "\n" + req.getRequestURI() + "\n" + (req.getQueryString() == null ? "" : req.getQueryString()) + "\n"
                     + (req.getContentType() == null ? "" : req.getContentType()) + "\n").getBytes(StandardCharsets.UTF_8));
-            d.update(req.body);
+            if (!PATH_ONLY.contains(req.getMethod() + " " + req.getRequestURI())) {
+                d.update(req.body);
+            }
             return HexFormat.of().formatHex(d.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);

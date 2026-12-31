@@ -121,8 +121,8 @@ class LibrarianSchemaTest {
         assertEquals("42501", state("UPDATE librarian_answers SET question_enc = NULL, response_enc = NULL, key_enc = NULL" + where), "forgetting says why");
         assertEquals("23514", state("UPDATE librarian_answers SET question_enc = NULL, purged = 'EXPIRED', purged_at = now()" + where),
                 "all of it or none");
-        assertTrue(message("UPDATE librarian_answer_passages SET used = false" + where).contains("append-only"));
-        assertTrue(message("DELETE FROM librarian_answer_passages" + where).contains("append-only"));
+        assertTrue(message("UPDATE librarian_answer_passages SET used = false" + where).contains("only loses its hash"));
+        assertTrue(message("DELETE FROM librarian_answer_passages" + where).contains("never deleted"));
         assertTrue(message("TRUNCATE librarian_answers CASCADE").contains("append-only"));
         try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
@@ -282,6 +282,38 @@ class LibrarianSchemaTest {
         assertEquals(List.of("SHREDDED|t"), strings("SELECT purged || '|' || (question_enc IS NULL AND response_enc IS NULL AND key_enc IS NULL)::text::char "
                 + "FROM librarian_answers WHERE answer_id = '" + id + "'"));
         assertEquals(List.of(H2), strings("SELECT question_mac FROM librarian_answers WHERE answer_id = '" + id + "'"), "its MAC stays");
+        assertEquals(List.of("t"), strings("SELECT (chunk_sha256 IS NULL)::text::char FROM librarian_answer_passages WHERE answer_id = '" + id + "'"),
+                "leakage v11 ruling 5: the shredded passage's hash, a fingerprint of its text, goes too");
+        assertEquals(List.of("1"), strings("SELECT count(*) FROM librarian_answer_passages WHERE answer_id = '" + id + "'"), "the row stays: it names the answer");
+        assertTrue(Long.parseLong(strings("SELECT count(*) FROM work_queue WHERE kind = 'shred-vacuum' AND payload->>'table' = 'librarian_answer_passages'")
+                .getFirst()) >= 1, "and a vacuum is asked for its old row versions");
+    }
+
+    /**
+     * Leakage v11 ruling 5: a passage's row only ever loses its hash, and only once its Edition is shredded; nothing else of it changes, and it
+     * is never deleted.
+     */
+    @Test
+    void anAnswersPassageOnlyLosesItsHashOnceItsEditionIsShredded() throws SQLException {
+        CallNumber volume = CallNumber.parse("cn=Forget,ou=S,ou=Risk,o=Bank");
+        new PgDirectory(db.ds).add(volume, NodeType.VOLUME, "Forget");
+        String forget = "ca4d0000-0000-4000-8000-0000000000f1";
+        card(forget, volume.toString());
+        String id = answer("forget-hash", "ANSWERED", true, List.of(forget));
+        String where = " WHERE answer_id = '" + id + "'";
+        try (Connection c = db.ds.getConnection(); Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            assertEquals("42501", state(c, "UPDATE librarian_answer_passages SET chunk_sha256 = NULL" + where), "not while the Edition stands");
+            st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + forget + "', 'SHREDDED', 'custodian')");
+            assertEquals("42501", state(c, "UPDATE librarian_answer_passages SET chunk_sha256 = '" + H1 + "'" + where), "never another hash");
+            assertEquals("42501", state(c, "UPDATE librarian_answer_passages SET chunk_sha256 = NULL, used = false" + where), "nothing else with it");
+            assertEquals("42501", state(c, "DELETE FROM librarian_answer_passages" + where), "never deleted, shredded or not");
+            assertEquals(List.of("1"), strings(c, "SELECT librarian_forget(ARRAY['" + forget + "']::uuid[])"), "the answer's text is forgotten");
+            assertEquals(List.of("t"), strings(c, "SELECT (chunk_sha256 IS NULL)::text::char FROM librarian_answer_passages" + where), "and the hash");
+            assertEquals("23514", state(c, "INSERT INTO librarian_answer_passages (answer_id, rank, card_id, ordinal, chunk_sha256, used) VALUES ('" + id
+                    + "', 9, '" + forget + "', 9, 'not-a-hash', true)"), "a hash, when there is one, is SHA-256 hex");
+            c.rollback();
+        }
     }
 
     @Test

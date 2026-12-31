@@ -23,8 +23,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class LibrarianStore {
 
-    /** One passage as recorded, in prompt order ({@code rank} 1 is passage 1 when used). */
+    /**
+     * One passage as recorded, in prompt order ({@code rank} 1 is passage 1 when used). {@code chunkSha256} is null once the passage's
+     * Edition is shredded ({@code librarian_forget}, leakage v11 ruling 5): its support is gone.
+     */
     public record PassageRow(int rank, UUID cardId, int ordinal, String chunkSha256, boolean used, boolean injectionSuspect) {
+
+        /** Whether the passage's Edition was shredded and its hash emptied with it. */
+        public boolean supportGone() {
+            return chunkSha256 == null;
+        }
     }
 
     /** An answer as recorded. Sealed parts are bytes; never printed. */

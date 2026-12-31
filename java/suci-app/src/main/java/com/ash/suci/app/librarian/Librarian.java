@@ -885,7 +885,7 @@ public class Librarian {
                 ps.setObject(1, p.cardId());
                 ps.setInt(2, p.ordinal());
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next() || !p.chunkSha256().equals(rs.getString(4))) {
+                    if (p.supportGone() || !rs.next() || !p.chunkSha256().equals(rs.getString(4))) {
                         return Optional.<String>empty();
                     }
                     String content = rs.getString(1);

@@ -2241,13 +2241,14 @@ CREATE INDEX librarian_answers_expiring ON librarian_answers (at)
 -- The passages the Librarian was given, in prompt order (rank 1 is passage 1 of the prompt), in S11's unit: the card, the passage's ordinal
 -- and the SHA-256 of its text. used: the passage went into the prompt; false when its nearest ANSWER policy is off (it is still listed,
 -- since the reader may read it). injection_suspect: the passage matched the injection patterns; it is kept and flagged, never dropped. A
--- shred keeps these rows: they hold ids and a hash, and say which answers to forget.
+-- shred keeps these rows, which say which answers to forget, and empties their chunk_sha256 (a fingerprint of the shredded text, leakage v11
+-- ruling 5): a passage with no hash is one whose support is gone.
 CREATE TABLE librarian_answer_passages (
   answer_id          UUID NOT NULL REFERENCES librarian_answers(answer_id),
   rank               INT NOT NULL CHECK (rank BETWEEN 1 AND 64),
   card_id            UUID NOT NULL REFERENCES catalog_cards(card_id),
   ordinal            INT NOT NULL CHECK (ordinal >= 0),
-  chunk_sha256       TEXT NOT NULL CHECK (chunk_sha256 ~ '^[0-9a-f]{64}$'),
+  chunk_sha256       TEXT CHECK (chunk_sha256 IS NULL OR chunk_sha256 ~ '^[0-9a-f]{64}$'),
   used               BOOLEAN NOT NULL,
   injection_suspect  BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (answer_id, rank));
@@ -2289,7 +2290,20 @@ BEGIN
 END $$;
 CREATE TRIGGER librarian_answers_people_only BEFORE INSERT ON librarian_answers FOR EACH ROW EXECUTE FUNCTION librarian_answers_people_only();
 CREATE TRIGGER librarian_answers_no_truncate BEFORE TRUNCATE ON librarian_answers FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
-CREATE TRIGGER librarian_answer_passages_append_only BEFORE UPDATE OR DELETE ON librarian_answer_passages FOR EACH ROW EXECUTE FUNCTION refuse_change();
+-- What may change of an answer's passage: its hash, only ever to nothing, and only once its card is shredded. Nothing else, and never a delete.
+CREATE FUNCTION librarian_answer_passages_only_forget() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'suci: an answer''s passages are never deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (to_jsonb(NEW) - 'chunk_sha256') <> (to_jsonb(OLD) - 'chunk_sha256') OR NEW.chunk_sha256 IS NOT NULL
+     OR NOT cards_shredded(ARRAY[OLD.card_id]) THEN
+    RAISE EXCEPTION 'suci: an answer''s passage only loses its hash, when its Edition is shredded' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER librarian_answer_passages_only_forget BEFORE UPDATE OR DELETE ON librarian_answer_passages FOR EACH ROW
+  EXECUTE FUNCTION librarian_answer_passages_only_forget();
 CREATE TRIGGER librarian_answer_passages_no_truncate BEFORE TRUNCATE ON librarian_answer_passages FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 
 -- The old row versions of forgotten answers still hold the text and the wrapped key until a vacuum: asks the shred-vacuum work for one
@@ -2303,16 +2317,21 @@ BEGIN
   END IF;
 END $$;
 
--- The shred rule: forgets the sealed text of every answer given any passage of these cards; returns how many answers it forgot. Called by
--- whatever erases what was read out of an Edition (PgEditionKeys.eraseDerived), in the shred's own transaction.
+-- The shred rule: forgets the sealed text of every answer given any passage of these cards, and empties the hashes of those passages of the
+-- cards that are shredded (leakage v11 ruling 5), asking a vacuum for each table; returns how many answers it forgot. Called by whatever
+-- erases what was read out of an Edition (PgEditionKeys.eraseDerived), in the shred's own transaction.
 CREATE FUNCTION librarian_forget(cards UUID[]) RETURNS INT LANGUAGE plpgsql SET search_path = suci AS $$
-DECLARE n INT;
+DECLARE n INT; m INT;
 BEGIN
   UPDATE librarian_answers a SET question_enc = NULL, response_enc = NULL, key_enc = NULL, purged = 'SHREDDED', purged_at = now()
    WHERE a.answer_id IN (SELECT p.answer_id FROM librarian_answer_passages p WHERE p.card_id = ANY (cards))
      AND (a.question_enc IS NOT NULL OR a.response_enc IS NOT NULL OR a.key_enc IS NOT NULL);
   GET DIAGNOSTICS n = ROW_COUNT;
   PERFORM librarian_vacuum(n);
+  UPDATE librarian_answer_passages p SET chunk_sha256 = NULL
+   WHERE p.card_id = ANY (ARRAY(SELECT x FROM unnest(cards) x WHERE cards_shredded(ARRAY[x]))) AND p.chunk_sha256 IS NOT NULL;
+  GET DIAGNOSTICS m = ROW_COUNT;
+  PERFORM shred_vacuum_ask('librarian_answer_passages', m);
   RETURN n;
 END $$;
 
@@ -2767,7 +2786,8 @@ CREATE TRIGGER answer_notices_check BEFORE INSERT ON answer_notices FOR EACH ROW
 CREATE FUNCTION shred_vacuum_ask(tbl TEXT, changed INT) RETURNS VOID LANGUAGE plpgsql SET search_path = suci AS $$
 DECLARE mark TEXT := 'suci.vacuum_' || tbl;
 BEGIN
-  IF tbl NOT IN ('tasks','answer_notices','edition_diffs','edition_diff_items','dsar_hits','disposition_items','workflow_runs') THEN
+  IF tbl NOT IN ('tasks','answer_notices','edition_diffs','edition_diff_items','dsar_hits','disposition_items','workflow_runs',
+                 'librarian_answer_passages') THEN
     RAISE EXCEPTION 'suci: % is not vacuumed for a shred', tbl USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF changed > 0 AND current_setting(mark, true) IS DISTINCT FROM pg_current_xact_id()::text THEN

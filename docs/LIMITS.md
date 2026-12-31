@@ -637,6 +637,7 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **The approver of a case reads its names first** at `GET /api/v1/dsar/cases/{id}/subject`; an approval without that audited read fails, and the officer proposes the case again.
 - **A case that runs out closes by itself.** Its open review tasks are dismissed (`EXPIRED`) and one audit line is written; nothing found is kept beyond the references.
 - **An erasure is per Edition and by key.** An Edition with no key cannot be erased, and every Edition sharing a key must be named in the same request. The newest readable Edition of a Volume is erased only after the older readable ones. Neither a request nor its approval takes a reason: the basis and the case say why.
+- For `POST /api/v1/dsar/cases` an Idempotency-Key is matched on the path alone: a retry with other names under the same key gets the first answer.
 
 - **`leakage-v11:r-sysadmin-dsar`** The system administrator holds `dsar.manage` and `content.read` everywhere (owner's rule), so a DSAR case run by
   them reads the subject's words wherever no wall stops them (foundation L14). Leakage v11 records it as a residual and does not judge it; the
