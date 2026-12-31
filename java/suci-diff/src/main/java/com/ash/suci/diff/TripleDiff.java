@@ -246,6 +246,9 @@ final class TripleDiff {
             Map<Integer, List<Ref.Quad>> parts = new TreeMap<>();
             for (Ref.Quad q : quads) {
                 Integer si = whole.index.get(q.subject()), oi = whole.index.get(q.object());
+                if (si == null && oi == null) {
+                    continue;                                             // a statement without a blank node is in no component
+                }
                 parts.computeIfAbsent(root(parent, si != null ? si : oi), k -> new ArrayList<>()).add(q);
             }
             try {

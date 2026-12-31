@@ -28,7 +28,7 @@ class DiffTypesTest {
         assertThrows(IllegalArgumentException.class, () -> new Ref.Fact(4, 0));
         assertThrows(IllegalArgumentException.class, () -> new Ref.Fact(1, -1));
         assertThrows(IllegalArgumentException.class, () -> new Ref.Passage(0, "VaR EUR 12m"), "a hash, never text");
-        assertThrows(IllegalArgumentException.class, () -> new Ref.Passage(0, H1.toUpperCase()));
+        assertThrows(IllegalArgumentException.class, () -> new Ref.Passage(0, "a".repeat(64).toUpperCase()));
     }
 
     @Test

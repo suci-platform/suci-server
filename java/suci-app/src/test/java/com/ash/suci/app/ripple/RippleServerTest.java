@@ -210,6 +210,15 @@ class RippleServerTest {
     }
 
     record Answer(int status, String text, JsonNode body) {
+        /** The answer without {@code instance}, which only echoes the caller's own request path: for comparing two refusals byte for byte. */
+        String same() {
+            if (body instanceof com.fasterxml.jackson.databind.node.ObjectNode o) {
+                com.fasterxml.jackson.databind.node.ObjectNode copy = o.deepCopy();
+                copy.remove("instance");
+                return copy.toString();
+            }
+            return text;
+        }
     }
 
     Answer send(String who, MockHttpServletRequestBuilder r) throws Exception {
@@ -306,11 +315,11 @@ class RippleServerTest {
         Answer notAnId = get("wally", "/api/v1/tasks/nope");
         assertEquals(404, hidden.status(), hidden.text());
         assertEquals("There is no such task.", hidden.body().path("detail").asText(), hidden.text());
-        assertEquals(hidden.text(), missing.text(), "a task the caller may not see answers as one that is not there");
-        assertEquals(hidden.text(), notAnId.text());
+        assertEquals(hidden.same(), missing.same(), "a task the caller may not see answers as one that is not there");
+        assertEquals(hidden.same(), notAnId.same());
         assertEquals(0, get("wally", "/api/v1/tasks").body().path("items").size(), "the walled owner has no task");
         Answer closing = post("wally", "/api/v1/tasks/" + task + "/close", "{\"state\":\"DONE\",\"note\":\"Not mine.\"}");
-        assertEquals(hidden.text(), closing.text(), "nor may they close it");
+        assertEquals(hidden.same(), closing.same(), "nor may they close it");
     }
 
     @Test
@@ -353,7 +362,7 @@ class RippleServerTest {
         Answer missing = get("hana", "/api/v1/editions/" + UUID.randomUUID() + "/affected");
         assertEquals(404, hidden.status());
         assertEquals("There is no such Edition.", hidden.body().path("detail").asText(), hidden.text());
-        assertEquals(hidden.text(), missing.text());
+        assertEquals(hidden.same(), missing.same());
     }
 
     @Test
@@ -368,7 +377,7 @@ class RippleServerTest {
         Answer missing = get("rita", "/api/v1/ripples/" + UUID.randomUUID());
         assertEquals(404, rita.status(), rita.text());
         assertEquals("There is no such ripple.", rita.body().path("detail").asText());
-        assertEquals(rita.text(), missing.text(), "anyone else gets the 404 of a missing run");
+        assertEquals(rita.same(), missing.same(), "anyone else gets the 404 of a missing run");
         assertFalse(rita.text().contains("withheld"));
     }
 
@@ -381,7 +390,7 @@ class RippleServerTest {
         Answer notAnId = post("owen", "/api/v1/notices/nope/seen", "{}");
         assertEquals(404, missing.status(), missing.text());
         assertEquals("There is no such notice.", missing.body().path("detail").asText());
-        assertEquals(missing.text(), notAnId.text());
+        assertEquals(missing.same(), notAnId.same());
     }
 
     @Test
@@ -397,7 +406,7 @@ class RippleServerTest {
         Answer missing = put("hana", "/api/v1/volumes/" + UUID.randomUUID() + "/owner", "{\"person\":\"hana\"}");
         assertEquals(404, hidden.status(), hidden.text());
         assertEquals("There is no such Volume.", hidden.body().path("detail").asText());
-        assertEquals(hidden.text(), missing.text());
+        assertEquals(hidden.same(), missing.same());
         Answer both = put("cara", "/api/v1/volumes/" + volume + "/owner", "{\"person\":\"owen\",\"group\":\"g\"}");
         assertEquals(400, both.status(), both.text());
         Answer set = put("cara", "/api/v1/volumes/" + volume + "/owner", "{\"person\":\"owen\"}");

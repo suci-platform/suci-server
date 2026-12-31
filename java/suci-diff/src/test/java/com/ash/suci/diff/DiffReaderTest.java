@@ -51,15 +51,15 @@ class DiffReaderTest {
         return CallNumber.parse("cn=" + name + ",ou=S,ou=Risk,o=Bank");
     }
 
-    /** A reader who may compare V, W and X, now and at every instant; H is beyond them. */
+    /** A reader who may compare V, W, X and Y, now and at every instant; H is beyond them. */
     static DiffViewer reader() {
-        DiffViewer.Covers compare = n -> V.contains(n) || W.contains(n) || X.contains(n);
+        DiffViewer.Covers compare = n -> V.contains(n) || W.contains(n) || X.contains(n) || Y.contains(n);
         return new DiffViewer("u1", null, false, compare, DiffViewer.Covers.NONE, (v, at) -> compare.covers(v), DiffViewer.Graphs.NONE);
     }
 
     /** The same reader, a curator at V as well. */
     static DiffViewer curator() {
-        DiffViewer.Covers compare = n -> V.contains(n) || W.contains(n) || X.contains(n);
+        DiffViewer.Covers compare = n -> V.contains(n) || W.contains(n) || X.contains(n) || Y.contains(n);
         return new DiffViewer("c1", null, false, compare, V::contains, (v, at) -> compare.covers(v), DiffViewer.Graphs.NONE);
     }
 

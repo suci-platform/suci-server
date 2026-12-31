@@ -337,9 +337,9 @@ class LeakageV10StoreServerTest {
                 found.add(doc + ": " + notices + " notice(s) of its runs are left");
             }
             for (String h : hashes) {
-                for (String table : List.of("edition_diff_items", "tasks", "answer_notices", "ripple_runs")) {
-                    if (V10Bank.count(ds, "SELECT count(*) FROM " + table + " x WHERE position('" + h + "' IN x::text) > 0") > 0) {
-                        found.add(doc + ": " + table + " holds the hash of one of its passages");
+                for (String t : List.of("edition_diff_items", "tasks", "answer_notices", "ripple_runs")) {
+                    if (V10Bank.count(ds, "SELECT count(*) FROM " + t + " x WHERE position('" + h + "' IN x::text) > 0") > 0) {
+                        found.add(doc + ": " + t + " holds the hash of one of its passages");
                     }
                 }
             }
