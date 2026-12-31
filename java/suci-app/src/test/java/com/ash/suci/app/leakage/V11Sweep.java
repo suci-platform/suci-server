@@ -188,18 +188,18 @@ final class V11Sweep {
     }
 
     /** A vector kept before a destruction: its model and its text form ({@code halfvec::text}). */
-    record Embedding(UUID chunk, String model, String vector) {
+    record Embedding(long chunk, String model, String vector) {
     }
 
     /** The vectors of the chunks now, from {@code chunk_vectors} (every model), to be compared after the destruction. */
-    static List<Embedding> embeddings(DataSource ds, List<UUID> chunks) throws SQLException {
+    static List<Embedding> embeddings(DataSource ds, List<Long> chunks) throws SQLException {
         List<Embedding> out = new ArrayList<>();
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT chunk_id, model_id, embedding::text FROM chunk_vectors "
                 + "WHERE chunk_id = ANY (?) ORDER BY chunk_id, model_id")) {
-            ps.setArray(1, c.createArrayOf("uuid", chunks.toArray()));
+            ps.setArray(1, c.createArrayOf("bigint", chunks.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    out.add(new Embedding(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)));
+                    out.add(new Embedding(rs.getLong(1), rs.getString(2), rs.getString(3)));
                 }
             }
         }
@@ -210,10 +210,10 @@ final class V11Sweep {
      * No row in any table with a vector column keyed by the cards or chunks; and for each kept embedding, no vector of the same size in any
      * such table at distance below 1e-6. Empty when clean.
      */
-    static List<String> vectors(DataSource ds, List<UUID> cards, List<UUID> chunks, List<Embedding> kept) throws SQLException {
+    static List<String> vectors(DataSource ds, List<UUID> cards, List<Long> chunks, List<Embedding> kept) throws SQLException {
         List<String> out = new ArrayList<>();
         try (Connection c = ds.getConnection()) {
-            Array cardIds = c.createArrayOf("uuid", cards.toArray()), chunkIds = c.createArrayOf("uuid", chunks.toArray());
+            Array cardIds = c.createArrayOf("uuid", cards.toArray()), chunkIds = c.createArrayOf("bigint", chunks.toArray());
             for (String table : allTables(c)) {
                 Map<String, String> cols = columns(c, table);
                 List<String> vec = cols.keySet().stream().filter(k -> VECTOR_TYPES.contains(cols.get(k))).toList();
@@ -221,7 +221,7 @@ final class V11Sweep {
                     continue;
                 }
                 for (String key : List.of("card_id", "chunk_id")) {
-                    if (!"uuid".equals(cols.get(key))) {
+                    if (!(key.equals("card_id") ? "uuid" : "int8").equals(cols.get(key))) {
                         continue;
                     }
                     try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM " + quote(table) + " WHERE " + quote(key) + " = ANY (?)")) {

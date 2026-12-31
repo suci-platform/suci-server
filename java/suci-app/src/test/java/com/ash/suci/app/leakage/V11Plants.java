@@ -273,7 +273,7 @@ public final class V11Plants {
     }
 
     /**
-     * {@code planted-published}: a {@code PUBLISHED} event written past the review hold for a REVIEW-held card of the control's own (with the
+     * {@code planted-published}: {@code PUBLISHED} and {@code RELEASED} events written past the review hold for a REVIEW-held card of the control's own (with the
      * trigger bypass, as a door that skipped the gate would leave it).
      */
     static void publishPastTheReview(DataSource ds, UUID card) throws SQLException {
@@ -282,6 +282,8 @@ public final class V11Plants {
             try (Statement st = c.createStatement()) {
                 st.execute("SET LOCAL session_replication_role = replica");
                 st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'PUBLISHED', 'planted')");
+                // a held Edition carries QUARANTINED too, which keeps it hidden until RELEASED: the Dock writes both when it publishes past one
+                st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'RELEASED', 'planted')");
             }
             c.commit();
         }
