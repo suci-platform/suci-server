@@ -880,6 +880,19 @@ class LeakageV7TimingTest {
         V7Timing.requireFinding("timing", r);
     }
 
+    /**
+     * The second control (S13 review item 3, before the quiet run): Rita's members door against itself in the same world, one side slowed by twice
+     * the gate. Found, the gate could see a 1 ms leak on this machine today; unseen, a SHARED run is VOID.
+     */
+    @Test
+    @Order(9)
+    @V7(control = true, timing = true, twiceGate = true)
+    void theGateFindsAPlantedShiftOfTwiceTheGate() throws Exception {
+        V7Timing.Result r = V7Timing.judgeTwiceGate("control: members against themselves, one side slowed by twice the gate",
+                () -> V7Timing.time(() -> members(0, RITA)), () -> V7Timing.time(() -> members(0, RITA)));
+        V7Timing.requireTwiceGate("timing", r);
+    }
+
     /** Probe 8 (v6's, kept): the catalogue with 50,000 hidden Editions, their passages, facts and graphs, and 1,000 hidden Shelves, against none. */
     @Test
     @Order(10)

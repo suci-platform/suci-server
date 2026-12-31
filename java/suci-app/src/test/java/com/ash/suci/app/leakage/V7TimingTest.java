@@ -45,8 +45,24 @@ class V7TimingTest {
         assertEquals(false, t.surelyOut());
         assertEquals(false, t.surelyIn());
         V7Timing.Result shared = new V7Timing.Result("noisy", V7Timing.Verdict.SHARED, List.of(t, t, t));
-        assertThrows(MachineShared.class, () -> V7Timing.require("timing", shared));
-        assertThrows(AssertionError.class, () -> V7Timing.require("timing", new V7Timing.Result("leak", V7Timing.Verdict.FINDING, List.of(t))));
+        assertEquals(V7Timing.Verdict.SHARED, shared.verdict());
+        // S13 review item 7: figures recorded while no v7 class is running would never be written, so they are refused
+        assertEquals("Leakage v7 figures were recorded while no v7 test class was running.",
+                assertThrows(IllegalStateException.class, () -> V7Timing.require("timing", shared)).getMessage());
+    }
+
+    @Test
+    void thePlantedShiftOfTwiceTheGateIsFoundOnSidesOfKnownCost() throws Exception {
+        assertEquals(1_000_000L, V7Timing.plantNanos(0.2), "twice the 0.5 ms floor");
+        assertEquals(2_000_000L, V7Timing.plantNanos(50), "twice 2% of a 50 ms call");
+        V7Timing.Result r = V7Timing.judgeTwiceGate("twice the gate", () -> spin(200_000), () -> spin(200_000));
+        assertEquals(V7Timing.Verdict.FINDING, r.verdict(), r.toString());
+    }
+
+    @Test
+    void aMachineSharedCarriesWhetherItWasOneSided() {
+        org.junit.jupiter.api.Assertions.assertTrue(new MachineShared("x", true).oneSided());
+        org.junit.jupiter.api.Assertions.assertFalse(new MachineShared("x").oneSided());
     }
 
     @Test
