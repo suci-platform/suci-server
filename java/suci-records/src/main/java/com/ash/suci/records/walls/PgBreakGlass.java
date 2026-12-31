@@ -63,12 +63,11 @@ public final class PgBreakGlass implements BreakGlass {
         String why = Barriers.sentence(reason, "The reason");
         BreakGlassMode m = mode == null ? BreakGlassMode.APPROVED : mode;
         return b.act(RecordsVocabulary.AUDIT_BREAKGLASS_OPEN, node == null ? null : node.toString(), actor, c -> {
-            if (!Barriers.person(c, actor)) {
-                throw new RecordsException(Kind.REFUSED, "Only a person may break the glass.");
-            }
-            // a node behind a wall the person is outside of is the missing node (S17 review B3): break-glass never names a wall
+            // a node behind a wall the person is outside of is the missing node (S17 review B3): break-glass never names a wall;
+            // an agent asking hears the same missing node (v11 ruling 1)
             Barriers.Node n = node == null ? null : Barriers.node(c, node);
-            if (n == null || !Barriers.holds(c, actor, RecordsVocabulary.BREAKGLASS_REQUEST, n.path()) || walled(c, actor, n.path())) {
+            if (n == null || !Barriers.person(c, actor) || !Barriers.holds(c, actor, RecordsVocabulary.BREAKGLASS_REQUEST, n.path())
+                    || walled(c, actor, n.path())) {
                 throw new RecordsException(Kind.MISSING, PgWalls.NO_NODE);
             }
             // the setting is told only to someone who may ask (review L5w)

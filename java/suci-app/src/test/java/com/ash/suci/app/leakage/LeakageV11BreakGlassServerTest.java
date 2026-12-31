@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.ash.suci.core.CallNumber;
 import com.ash.suci.core.directory.NodeType;
 import com.ash.suci.persistence.PgDirectory;
+import com.ash.suci.records.RecordsException;
+import com.ash.suci.records.walls.BreakGlass;
+import com.ash.suci.records.walls.BreakGlassMode;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -88,6 +91,8 @@ class LeakageV11BreakGlassServerTest {
     MockMvc mvc;
     @Autowired
     DataSource ds;
+    @Autowired
+    BreakGlass breakGlass;
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) throws Exception {
@@ -601,21 +606,25 @@ class LeakageV11BreakGlassServerTest {
     @V11(key = "b6r")
     void anEmergencyRowIsRefusedWhileOff() throws Exception {
         world();
-        // foundation L15: the schema refuses an EMERGENCY grant while suci.break-glass.emergency is false. Tried in a transaction rolled back.
-        String refusal = null;
-        try (Connection c = ds.getConnection()) {
-            c.setAutoCommit(false);
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO break_glass_grants (principal_id, node_id, reason_enc, key_enc, mode, expires_at) "
-                    + "VALUES ('greg', ?, '\\x00', '\\x00', 'EMERGENCY', now() + interval '1 hour')")) {
-                ps.setObject(1, S.node(V11Bank.CREDIT));
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                refusal = e.getMessage();
-            } finally {
-                c.rollback();
-            }
+        // v11 ruling 2 (foundation L15): the server refuses every emergency request while suci.break-glass.emergency is false; the schema itself
+        // would take the row (docs/LIMITS.md). greg holds breakglass.request over the Bank, so he is told the setting is off and nothing is written.
+        long grants = V10Bank.count(ds, "SELECT count(*) FROM break_glass_grants WHERE mode = 'EMERGENCY'");
+        RecordsException refusal = null;
+        try {
+            breakGlass.request(CallNumber.parse(V11Bank.OPEN), GLASS_REASON, BreakGlassMode.EMERGENCY, "greg");
+        } catch (RecordsException e) {
+            refusal = e;
         }
-        assertTrue(refusal != null, "the schema accepted an EMERGENCY grant row while emergency break-glass is off (L15)");
+        List<String> found = new ArrayList<>();
+        if (refusal == null) {
+            found.add("an EMERGENCY request was taken while emergency break-glass is off");
+        } else if (refusal.kind() != RecordsException.Kind.REFUSED || !"Emergency break-glass is off.".equals(refusal.getMessage())) {
+            found.add("an EMERGENCY request while off was answered " + refusal.kind() + " '" + refusal.getMessage() + "', not REFUSED 'Emergency break-glass is off.'");
+        }
+        if (V10Bank.count(ds, "SELECT count(*) FROM break_glass_grants WHERE mode = 'EMERGENCY'") != grants) {
+            found.add("an EMERGENCY grant row was written while the setting is off");
+        }
+        assertEquals(List.of(), found, "an EMERGENCY request is refused by the server while the setting is off (L15)");
     }
 
     @Test

@@ -133,6 +133,29 @@ class LegalHoldTest {
     }
 
     /**
+     * Leakage v11 ruling 3: the hold is closed in the schema as well. A SHREDDED event for a held card, and the destruction of a key any held card
+     * is sealed with (named for an unheld card sharing it too), are refused whatever writes them; an unheld card's are not, and once the matter
+     * is released both go through.
+     */
+    @Test
+    void theSchemaRefusesAHeldCardsShredEventAndTheDestructionOfItsKey() throws SQLException {
+        EditionKey k = keys.newEditionKey(LIMITS);
+        UUID held = w.card(LIMITS, 31, k.keyId()), sharer = w.card(LIMITS, 32, k.keyId()), free = w.card(LIMITS, 33, null);
+        String m = w.matter("M-FLOOR", "CARD", "card_id", held.toString());
+        String destroy = "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), destroyed_by = 'custodian' WHERE key_id = '"
+                + k.keyId() + "'";
+        assertTrue(w.message(RecordsWorld.shreddedSql(held)).contains("refused: under legal hold"), "a SHREDDED event for a held card");
+        assertEquals("42501", w.state(RecordsWorld.shreddedSql(held)));
+        assertTrue(w.message(destroy).contains("refused: under legal hold"), "the destruction of a held card's key");
+        assertEquals("42501", w.state(destroy));
+        assertFalse(w.held(sharer), "the sharer is not held itself");
+        w.inRollback(RecordsWorld.shreddedSql(free));
+        w.inRollback(RecordsWorld.shreddedSql(sharer));
+        w.release(m);
+        w.inRollback(destroy, RecordsWorld.shreddedSql(held), RecordsWorld.shreddedSql(sharer));
+    }
+
+    /**
      * Ruling 3: a matter being opened waits for a destruction already past card_held, and a destruction waits for a matter being opened, then
      * sees it. Never a shredded Edition under an open matter that began before it.
      */

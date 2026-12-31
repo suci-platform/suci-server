@@ -615,6 +615,10 @@ Not on the Time Machine's rule, by design: the change feed (event history, the r
 - **A shred during a run** writes nothing about the shredded Edition: a run whose source or previous Edition is shredded before it is written fails with one sentence, and an edge into a shredded dependent is dropped.
 - **`leakage-v10:t3`** An owner's task list with 10,000 withheld edges around their documents, against none: on the shared machine every measurement lay above the gate (+1.6 ms against 0.5 ms, load 24–49; rerun with the development administrator present, +1.3 to +1.7 ms, load 27–32). Withheld edges are not stored, so the suspect is the heavy world's 10,000 extra documents under the scope and node joins of the list, not the tasks. Not located, and not a pass: the quiet run (`leakage-v10.sh --gate`) settles it before the pilot bank (S18). If it holds there it is a finding.
 
+## Information walls and break-glass (S17)
+
+- **Emergency break-glass is switched off in the server, not in the database.** `suci.break-glass.emergency=false` makes the server refuse every emergency request; the schema itself would take an EMERGENCY row written by someone with write access to the database, and allows one unreviewed at a time.
+
 ## Legal holds, retention and disposition (S17)
 
 - **Opening a matter waits at most 10 seconds** for a destruction already past its hold check (the hold lock); past that it is refused with one sentence and can be tried again. Adding a scope waits the same.

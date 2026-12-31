@@ -661,10 +661,11 @@ class LeakageV11HoldServerTest {
     @V11(key = "h0-closed")
     void withoutTheBypassTheSchemaRefusesTheSameStatements() throws Exception {
         world();
-        assertTrue(held(cards.get(SCRATCH2)));
-        String refusal = V11Plants.destroyRefusedBySchema(ds, cards.get(SCRATCH2));
-        assertNotNull(refusal, "a SHREDDED event and the passages' deletion for a held card went through without the bypass: the schema does not refuse them");
-        assertWhole(SCRATCH2, "the refused statements");
+        // v11 ruling 3: a sealed held Edition (the untouched one, held by the Wing's matter): its SHREDDED event and its key's destruction
+        assertTrue(held(cards.get(UNTOUCHED)));
+        List<String> through = V11Plants.destroyRefusedBySchema(ds, cards.get(UNTOUCHED));
+        assertEquals(List.of(), through, "without the bypass the schema must refuse a held card's SHREDDED event and its key's destruction");
+        assertWhole(UNTOUCHED, "the refused statements");
     }
 
     @Test

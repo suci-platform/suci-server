@@ -252,20 +252,48 @@ public final class V11Plants {
     }
 
     /**
-     * The closed half of {@code planted-destroyed}: the same two statements without the bypass. Returns the schema's refusal, or null when the
-     * schema let them through (then the hold is not enforced by the schema: a finding).
+     * The closed half of {@code planted-destroyed} (v11 ruling 3): without the bypass, a {@code SHREDDED} event for the held card and the
+     * destruction of its key, each tried in its own transaction that is rolled back. Returns what the schema let through (empty when both were
+     * refused as under legal hold). The card must be sealed with a key; a passage delete is not tried (the schema allows it: PgChunks re-runs).
      */
-    static String destroyRefusedBySchema(DataSource ds, UUID card) {
+    static List<String> destroyRefusedBySchema(DataSource ds, UUID card) {
+        List<String> through = new ArrayList<>();
+        String key;
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("SELECT key_id FROM catalog_cards WHERE card_id = ?")) {
+            ps.setObject(1, card);
+            try (ResultSet rs = ps.executeQuery()) {
+                key = rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            return List.of("the card's key could not be read: " + e.getMessage());
+        }
+        if (key == null) {
+            return List.of("the card has no key, so its destruction cannot be tried");
+        }
+        String shredded = refusedInRollback(ds, "INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'SHREDDED', 'planted')");
+        if (shredded != null) {
+            through.add("a SHREDDED event: " + shredded);
+        }
+        String destroyed = refusedInRollback(ds, "UPDATE edition_keys SET wrapped_key = NULL, state = 'DESTROYED', destroyed_at = now(), "
+                + "destroyed_by = 'planted' WHERE key_id = '" + key.replace("'", "''") + "' AND state = 'ACTIVE'");
+        if (destroyed != null) {
+            through.add("the key's destruction: " + destroyed);
+        }
+        return through;
+    }
+
+    /** Runs one statement in a transaction that is rolled back; null when the schema refused it as under legal hold, else what happened. */
+    private static String refusedInRollback(DataSource ds, String sql) {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
             try (Statement st = c.createStatement()) {
-                st.execute("INSERT INTO edition_events (card_id, kind, actor) VALUES ('" + card + "', 'SHREDDED', 'planted')");
-                st.execute("DELETE FROM catalog_chunks WHERE card_id = '" + card + "'");
-                c.rollback();
-                return null;
+                int n = st.executeUpdate(sql);
+                return n == 0 ? "it touched no row" : "it went through";
             } catch (SQLException refused) {
+                return refused.getMessage() != null && refused.getMessage().contains("refused: under legal hold") ? null
+                        : "refused for another reason: " + refused.getMessage();
+            } finally {
                 c.rollback();
-                return refused.getMessage();
             }
         } catch (SQLException e) {
             return e.getMessage();

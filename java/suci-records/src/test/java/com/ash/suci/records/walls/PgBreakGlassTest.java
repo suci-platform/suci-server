@@ -116,8 +116,10 @@ class PgBreakGlassTest {
         assertEquals(RecordsException.Kind.MISSING, assertThrows(RecordsException.class,
                 () -> w.breakGlass.request(PROCEDURE, "A reader learns nothing of the setting.", BreakGlassMode.EMERGENCY, "analyst")).kind(),
                 "review L5w: the right is checked before the setting is told");
-        assertEquals(RecordsException.Kind.REFUSED, assertThrows(RecordsException.class,
-                () -> w.breakGlass.request(PROCEDURE, "An agent asks for itself.", BreakGlassMode.APPROVED, "adabot")).kind());
+        RecordsException agent = assertThrows(RecordsException.class,
+                () -> w.breakGlass.request(PROCEDURE, "An agent asks for itself.", BreakGlassMode.APPROVED, "adabot"));
+        assertEquals(RecordsException.Kind.MISSING, agent.kind(), "v11 ruling 1: an agent hears the missing node");
+        assertEquals(PgWalls.NO_NODE, agent.getMessage());
         RecordsException hidden = assertThrows(RecordsException.class,
                 () -> w.breakGlass.request(PROCEDURE, "A reader may not ask for this.", BreakGlassMode.APPROVED, "analyst"));
         assertEquals(RecordsException.Kind.MISSING, hidden.kind(), "without breakglass.request: the 404 of a missing node");

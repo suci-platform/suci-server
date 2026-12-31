@@ -3251,6 +3251,25 @@ BEGIN
   RETURN EXISTS (SELECT 1 FROM card_holds(card));
 END $$;
 
+-- The hold, closed in the schema too (leakage v11 ruling 3): a SHREDDED event for a held card, or a key destroyed while any card sealed with it
+-- is held, is refused whatever path writes it. Every destroying path judged card_held already, under the key's lock; this is the floor beneath
+-- them. A passage delete is not refused (PgChunks re-runs an Edition's passages).
+CREATE FUNCTION hold_refuses_destruction() RETURNS trigger LANGUAGE plpgsql SET search_path = suci AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'edition_events' THEN
+    IF card_held(NEW.card_id) THEN
+      RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  ELSIF EXISTS (SELECT 1 FROM catalog_cards c WHERE c.key_id = NEW.key_id AND card_held(c.card_id)) THEN
+    RAISE EXCEPTION 'suci: refused: under legal hold' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER edition_events_hold BEFORE INSERT ON edition_events FOR EACH ROW WHEN (NEW.kind = 'SHREDDED')
+  EXECUTE FUNCTION hold_refuses_destruction();
+CREATE TRIGGER edition_keys_hold BEFORE UPDATE ON edition_keys FOR EACH ROW WHEN (OLD.state = 'ACTIVE' AND NEW.state = 'DESTROYED')
+  EXECUTE FUNCTION hold_refuses_destruction();
+
 -- A move out of a held node (B5 of the records review): a NODE or VOLUME scope follows the node's live path, so moving a Volume out from under
 -- an OPEN matter's node would lift the hold with directory.manage alone, which only matter.release (two people) may do. A move takes the hold
 -- lock exclusively (so it waits for a destruction past card_held, and a destruction waits for it), and is refused while the old place is held
