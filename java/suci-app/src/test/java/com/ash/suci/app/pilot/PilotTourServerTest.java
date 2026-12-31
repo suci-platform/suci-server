@@ -74,7 +74,15 @@ class PilotTourServerTest {
         try (Connection c = DriverManager.getConnection(admin, user, pw); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
             // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search of stop 10 refuses otherwise)
-            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
+            try {
+                st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
+            } catch (java.sql.SQLException e) {
+                if (!"42501".equals(e.getSQLState())) {
+                    throw e;
+                }
+                st.execute("DROP DATABASE " + name);
+                throw new IllegalStateException(com.ash.suci.eval.pilot.PilotKit.NO_SUPERUSER, e);
+            }
         }
         url = admin.replaceFirst("/[^/?]*(\\?|$)", "/" + name + "$1");
         try (Connection c = DriverManager.getConnection(url, user, pw)) {

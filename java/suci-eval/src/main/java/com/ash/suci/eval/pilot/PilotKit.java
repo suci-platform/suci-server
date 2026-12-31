@@ -41,6 +41,10 @@ public final class PilotKit {
 
     static final int DEFAULT_PORT = 19590;
     static final String ANSWER_MODEL = "phi-4-mini-instruct-q4km";
+    /** SQLSTATE insufficient_privilege: a database user that is not a superuser may not set log_parameter_max_length. */
+    static final String INSUFFICIENT_PRIVILEGE = "42501";
+    /** The one sentence when it may not (v11 ruling 13). */
+    public static final String NO_SUPERUSER = "The pilot's database user cannot set log_parameter_max_length; run the install as a PostgreSQL superuser.";
     private static final Duration START_WAIT = Duration.ofMinutes(10);
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -147,7 +151,19 @@ public final class PilotKit {
         try (Connection c = DriverManager.getConnection(in.dbUrl(), in.dbUser(), password); Statement st = c.createStatement()) {
             st.execute("CREATE DATABASE " + name);
             // CONFIGURATION: Sūci's sessions never log statement parameters (the DSAR search refuses to run otherwise)
-            st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
+            try {
+                st.execute("ALTER DATABASE " + name + " SET log_parameter_max_length = 0");
+            } catch (SQLException e) {
+                if (!INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                    throw e;
+                }
+                try {
+                    st.execute("DROP DATABASE " + name);              // the half-made database is not left behind
+                } catch (SQLException ignored) {
+                    // the refusal below is what the person needs to hear
+                }
+                throw new IllegalStateException(NO_SUPERUSER, e);
+            }
         }
         try {
             Files.createDirectories(home.pilot());
