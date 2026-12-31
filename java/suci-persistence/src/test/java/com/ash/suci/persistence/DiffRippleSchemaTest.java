@@ -115,7 +115,7 @@ class DiffRippleSchemaTest {
                         + "ORDER BY (table_name || '.' || column_name || '|' || udt_name) COLLATE \"C\""), "runs and notices: ids, counts and states");
         String item = "INSERT INTO edition_diff_items (diff_id, section, ordinal, kind, a_tier, a_ordinal, a_sha256, a_quad, b_tier, b_ordinal, b_sha256, b_quad) "
                 + "VALUES ('" + diffV + "', ";
-        for (String text : List.of("'VaR EUR 12m'", "'" + H1.toUpperCase() + "'", "'" + H1 + " '")) {
+        for (String text : List.of("'VaR EUR 12m'", "'" + "a".repeat(64).toUpperCase() + "'", "'" + H1 + " '")) {
             assertEquals("23514", state(item + "'TEXT', 90, 'ADDED', NULL, NULL, NULL, NULL, NULL, 0, " + text + ", NULL)"), "a hash, never text: " + text);
         }
         String insert = "INSERT INTO edition_diffs (volume_node_id, card_a, card_b, algo, state, readings_a, readings_b, diff_sha256, counts, computed_at) "

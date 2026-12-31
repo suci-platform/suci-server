@@ -36,6 +36,22 @@ final class V10Bank {
     private V10Bank() {
     }
 
+    /**
+     * Back-dates the seed's role history in transaction time to when each grant or revocation was valid, as if it had been recorded then: an
+     * as-of read (S14's rule) asks what was known at the instant, and a seed writes every grant now. An open grant is known from its start; a
+     * revocation from its end, the version it replaced known until then.
+     */
+    static void grantsRecordedWhenValid(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("UPDATE role_assignments x SET tx_from = x.valid_from, tx_to = COALESCE((SELECT min(y.valid_to) FROM role_assignments y WHERE "
+                    + "y.principal_id = x.principal_id AND y.role_id = x.role_id AND y.scope_path = x.scope_path AND y.tx_to IS NULL AND y.valid_to IS NOT NULL), "
+                    + "x.tx_to) "
+                    + "WHERE x.tx_to IS NOT NULL");
+            st.execute("UPDATE role_assignments SET tx_from = valid_to WHERE tx_to IS NULL AND valid_to IS NOT NULL");
+            st.execute("UPDATE role_assignments SET tx_from = valid_from WHERE tx_to IS NULL AND valid_to IS NULL");
+        }
+    }
+
     /** The test signing key every Edition here names. */
     static void signingKey(Connection c, String node) throws SQLException {
         exec(c, "INSERT INTO signing_keys (key_id, node_id, ml_dsa_public, ed25519_public, provider) VALUES ('" + KEY + "', '" + node
@@ -68,7 +84,7 @@ final class V10Bank {
             ps.setInt(1, version);
             ps.setString(2, "v=" + version + "," + volume);
             ps.setString(3, KEY);
-            ps.setString(4, "urn:dn:" + volume + "@" + version);
+            ps.setString(4, com.ash.suci.app.editions.EditionService.graphUri(volume + "@" + version));   // percent-encoded, as a publish names it
             ps.setTimestamp(5, effectiveAt == null ? null : Timestamp.from(effectiveAt));
             ps.setString(6, volume);
             try (ResultSet rs = ps.executeQuery()) {

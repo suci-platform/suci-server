@@ -88,6 +88,8 @@ class LeakageV10RippleServerTest {
         registry.add("suci.diff.compute-millis", () -> "200");
         registry.add("suci.ripple.match-millis", () -> "200");
         registry.add("suci.ripple.run-millis", () -> "200");
+        // no development system-admin: it curates and reads everything, so every hidden dependent would count to it and none be withheld
+        registry.add("suci.identity.seed-admin", () -> "false");
         registry.add("suci.search.embed.models-dir", () -> F.home.resolve("no-models").toString());
     }
 

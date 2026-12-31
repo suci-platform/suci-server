@@ -129,6 +129,7 @@ class LeakageV10DiffServerTest {
             ac.assignRole("hbot", "agent", CallNumber.parse(BANK), past, "setup");
             try (Connection c = ds.getConnection()) {
                 c.setAutoCommit(true);
+                V10Bank.grantsRecordedWhenValid(c);                  // the grants above were made "in the past": known since then too
                 V10Bank.signingKey(c, "leakv10-diff-1");
                 UUID v1 = committed(c, V, 1, t.minus(Duration.ofHours(10)));
                 V10Bank.passages(c, v1, TITLE, S12);
