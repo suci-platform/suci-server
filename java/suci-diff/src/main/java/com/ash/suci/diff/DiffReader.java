@@ -643,34 +643,38 @@ public final class DiffReader {
     /**
      * Edition {@code n}: the one given now; or readable now and shown by the as-of rule for a stretch at either end of which this caller's card
      * reached the Volume; or held, never shredded, for a curator at the Volume. Every Edition number, there or not, takes the same three
-     * statements (this one, then {@link #shownTo}'s two, with a null card when there is none), and the answer is decided after them, so the reads
-     * tell a reader of the Volume nothing of an Edition they may not have (S16 §2, "by the same reads").
+     * statements (this one, then {@link #shownTo}'s two) and the same curator check, and the answer is decided after them, so the reads tell a
+     * reader of the Volume nothing of an Edition they may not have (S16 §2, "by the same reads"). An absent Edition is probed with {@link #NONE}
+     * and an absent key with the empty id, never with NULL, so each sub-read descends its index as it does for a card that is there (a NULL key
+     * ends an index scan before it starts: leakage v10, t1h).
      */
     private static Optional<Resolved> byNumber(Connection c, DiffViewer who, CallNumber call, UUID volume, int n) throws SQLException {
         UUID card = null;
         boolean readable = false, held = false, shredded = false;
-        try (PreparedStatement ps = c.prepareStatement("SELECT cc.card_id, " + ReaderSql.readableNow("cc.card_id") + ", "
-                + "EXISTS (SELECT 1 FROM hold_shelf h WHERE h.card_id = cc.card_id AND h.resolved_at IS NULL), "
-                + "EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = cc.card_id AND e.kind = 'SHREDDED') "
-                + "OR EXISTS (SELECT 1 FROM edition_keys k WHERE k.key_id = cc.key_id AND k.state = 'DESTROYED') "
-                + "FROM catalog_cards cc WHERE cc.volume_node_id = ? AND cc.version_num = ?")) {
+        // one row whether or not the Edition is there; the sub-reads run on a probe id that is never NULL
+        try (PreparedStatement ps = c.prepareStatement("SELECT cc.card_id, " + ReaderSql.readableNow("p.probe") + ", "
+                + "EXISTS (SELECT 1 FROM hold_shelf h WHERE h.card_id = p.probe AND h.resolved_at IS NULL), "
+                + "EXISTS (SELECT 1 FROM edition_events e WHERE e.card_id = p.probe AND e.kind = 'SHREDDED') "
+                + "OR EXISTS (SELECT 1 FROM edition_keys k WHERE k.key_id = p.key AND k.state = 'DESTROYED') "
+                + "FROM (SELECT ?::uuid AS vol, ?::int AS n) q LEFT JOIN catalog_cards cc ON cc.volume_node_id = q.vol AND cc.version_num = q.n "
+                + "CROSS JOIN LATERAL (SELECT COALESCE(cc.card_id, '" + NONE + "'::uuid) AS probe, COALESCE(cc.key_id, '') AS key) p")) {
             ps.setObject(1, volume);
             ps.setInt(2, n);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    card = rs.getObject(1, UUID.class);
-                    readable = rs.getBoolean(2);
-                    held = rs.getBoolean(3);
-                    shredded = rs.getBoolean(4);
-                }
+                rs.next();
+                card = rs.getObject(1, UUID.class);
+                readable = card != null && rs.getBoolean(2);
+                held = card != null && rs.getBoolean(3);
+                shredded = card != null && rs.getBoolean(4);
             }
         }
         boolean shown = shownTo(c, who.then(), call, volume, card);          // always run, whatever the first statement found
+        boolean curates = who.curate().covers(call);                         // always asked, there or not, held or not
         if (card == null || shredded) {
             return Optional.empty();
         }
         if (!readable) {
-            return held && who.curate().covers(call) ? Optional.of(new Resolved(card, n, true)) : Optional.empty();
+            return held && curates ? Optional.of(new Resolved(card, n, true)) : Optional.empty();
         }
         return shown ? Optional.of(new Resolved(card, n, false)) : Optional.empty();
     }
@@ -689,7 +693,7 @@ public final class DiffReader {
         List<Boolean> given = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(stretchesSql())) {
             ps.setObject(1, volume);
-            card(ps, 2, card);
+            ps.setObject(2, card == null ? NONE : card);                    // a NULL card would end the per-instant comparisons early
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     at.add(rs.getTimestamp(1).toInstant());
@@ -722,20 +726,14 @@ public final class DiffReader {
         return false;
     }
 
-    /** Binds a card id, or a typed null when there is none. */
-    private static void card(PreparedStatement ps, int at, UUID card) throws SQLException {
-        if (card == null) {
-            ps.setNull(at, java.sql.Types.OTHER);
-        } else {
-            ps.setObject(at, card);
-        }
-    }
+    /** The id an absent Edition is probed with: no card has it (card ids are random), so it finds nothing, by the same reads as a card that is there. */
+    static final UUID NONE = new UUID(0L, 0L);
 
     /** Whether the card is the one the as-of rule gives a reader of the Volume now. */
     private static boolean current(Connection c, UUID volume, UUID card) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(" + ReaderSql.editionAsOf("?::uuid", "now()", "now()") + " = ?::uuid, FALSE)")) {
             ps.setObject(1, volume);
-            card(ps, 2, card);
+            ps.setObject(2, card == null ? NONE : card);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getBoolean(1);

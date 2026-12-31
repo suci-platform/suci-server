@@ -46,7 +46,6 @@ final class V10World implements AutoCloseable {
         p.put("suci.diff.compute-millis", "200");
         p.put("suci.ripple.match-millis", "200");
         p.put("suci.ripple.run-millis", "200");
-        p.put("suci.identity.seed-admin", "false");               // no development system-admin: it would read every hidden dependent
         String[] args = p.entrySet().stream().map(e -> "--" + e.getKey() + "=" + e.getValue()).toArray(String[]::new);
         app = new SpringApplicationBuilder(SuciApplication.class)
                 .initializers(ctx -> ctx.getBeanFactory().registerSingleton("leakageV10NoTestBeans", new V9World.NoTestBeans())).run(args);

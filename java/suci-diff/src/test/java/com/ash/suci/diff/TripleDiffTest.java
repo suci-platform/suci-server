@@ -71,6 +71,39 @@ class TripleDiffTest {
         assertFalse(r.coarse());
     }
 
+    /**
+     * Ground statements beside a blank-node component are compared on their own: a changed ground object is the only item, and the component,
+     * the same on both sides but for its names, is none (the labeller once threw on a ground statement in a graph with blank nodes).
+     */
+    @Test
+    void groundStatementsBesideBlankNodesAreComparedOnTheirOwn() {
+        Terms multi = Fx.terms(Set.of(91L, 81L), Set.of()), single = Fx.terms(Set.of(91L, 81L), Set.of(Q));
+        List<Ref.Quad> a = List.of(qa(S, Q, O1), qa(S, P, 91), qa(91, Q, O1));
+        List<Ref.Quad> b = List.of(qb(S, Q, O2), qb(S, P, 81), qb(81, Q, O1));
+        TripleDiff.Result r = TripleDiff.diff(a, b, multi);
+        assertFalse(r.coarse());
+        assertEquals(List.of(new TripleDiff.Pending(ItemKind.REMOVED, qa(S, Q, O1), null), new TripleDiff.Pending(ItemKind.ADDED, null, qb(S, Q, O2))),
+                r.items(), "only the ground change; nothing for the blank component");
+        TripleDiff.Result c = TripleDiff.diff(a, b, single);
+        assertFalse(c.coarse());
+        assertEquals(List.of(new TripleDiff.Pending(ItemKind.CHANGED, qa(S, Q, O1), qb(S, Q, O2))), c.items(), "a single-valued predicate: CHANGED");
+    }
+
+    /** The mirror: the ground statements equal, one statement of the blank component changed: only the blank items, nothing for the ground ones. */
+    @Test
+    void aChangedBlankStatementBesideEqualGroundStatementsIsTheOnlyItem() {
+        Terms t = Fx.terms(Set.of(91L, 81L), Set.of());
+        List<Ref.Quad> a = List.of(qa(S, Q, O1), qa(S, P, 91), qa(91, Q, O1));
+        List<Ref.Quad> b = List.of(qb(S, Q, O1), qb(S, P, 81), qb(81, Q, O2));
+        TripleDiff.Result r = TripleDiff.diff(a, b, t);
+        assertFalse(r.coarse());
+        assertFalse(r.items().isEmpty());
+        for (TripleDiff.Pending p : r.items()) {
+            Ref.Quad q = p.a() != null ? p.a() : p.b();
+            assertTrue(q.subject() == 91 || q.subject() == 81 || q.object() == 91 || q.object() == 81, "a blank statement only: " + p);
+        }
+    }
+
     /** A blank node added elsewhere leaves an untouched component's labels alone: one addition, nothing removed (S16 review B2). */
     @Test
     void anUntouchedBlankNodeComponentKeepsItsLabels() {

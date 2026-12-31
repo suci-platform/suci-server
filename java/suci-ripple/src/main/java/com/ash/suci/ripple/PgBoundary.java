@@ -12,9 +12,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -26,7 +28,9 @@ import java.util.UUID;
  * <li>for a pin (no owner: {@code owner} is null), at least one of the Shelf's editors does: a holder of content.curate at a homed Shelf's
  * home, a Study Table's owner when a person, or anyone with a current EDIT share.</li>
  * </ul>
- * An agent or a service never makes an edge count, nor does a principal no longer active. The rule reads Library Cards only, never what the
+ * A holder of {@code system-admin} (directly or through a group) never counts as such a curator, for the no-owner rule or a homed Shelf's
+ * home: its reach is privileged, not a duty to curate (ruling, S16 review). A named owner, a Study Table's owner and an EDIT share still count,
+ * administrator or not. An agent or a service never makes an edge count, nor does a principal no longer active. The rule reads Library Cards only, never what the
  * dependent says, so how many dependents there are changes what it reads, not what it answers.
  *
  * <p>{@link #forRun()} gives the {@link Boundary} of one run, which remembers the cards it has read for the run's length: one thread, one run.
@@ -62,6 +66,8 @@ public final class PgBoundary {
         private final Map<String, Boolean> eligible = new HashMap<>();
         private final Map<String, CardScope> reads = new HashMap<>(), curates = new HashMap<>();
         private final Map<String, Boolean> curatorReads = new HashMap<>();
+        /** Who holds system-admin now, directly or through a group (its members, to any depth): read once per run. */
+        private Set<String> admins;
 
         RunBoundary(AccessControl access) {
             this.access = access;
@@ -160,7 +166,10 @@ public final class PgBoundary {
             while (!found && seen < MOST_CANDIDATES) {
                 List<String> page = access.candidates(node, Permission.CURATE, asOf, null, after, PAGE);
                 for (String p : page) {
-                    seen++;
+                    seen++;                                       // an administrator still counts toward the candidates looked at
+                    if (admins(c).contains(p)) {
+                        continue;
+                    }
                     if (eligible(c, p) && curates(p, node) && reads(c, p, source)) {
                         found = true;
                         break;
@@ -173,6 +182,28 @@ public final class PgBoundary {
             }
             curatorReads.put(key, found);
             return found;
+        }
+
+        private Set<String> admins(Connection c) throws SQLException {
+            if (admins != null) {
+                return admins;
+            }
+            Set<String> direct = access.holders("system-admin", asOf);
+            Set<String> out = new HashSet<>(direct);
+            if (!direct.isEmpty()) {
+                try (PreparedStatement ps = c.prepareStatement("WITH RECURSIVE m(id, depth) AS (SELECT unnest(?::text[]), 0 UNION "
+                        + "SELECT gm.member_id, m.depth + 1 FROM group_members gm JOIN m ON gm.group_id = m.id WHERE m.depth < 16 AND gm.tx_to IS NULL "
+                        + "AND gm.valid_from <= now() AND (gm.valid_to IS NULL OR gm.valid_to > now())) SELECT DISTINCT id FROM m")) {
+                    ps.setArray(1, c.createArrayOf("text", direct.toArray()));
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            out.add(rs.getString(1));
+                        }
+                    }
+                }
+            }
+            admins = out;
+            return out;
         }
 
         /** At least one of the Shelf's editors reads the source now. */
